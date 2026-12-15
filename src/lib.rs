@@ -17,3 +17,5 @@ pub fn probe(root: &Path) -> Vec<(&'static str, bool)> {
         ("patches", root.join("patches").is_dir()),
     ]
 }
+
+pub use xray_physics as physics;

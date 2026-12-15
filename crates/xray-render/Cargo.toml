@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-gpu = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck", "dep:glam"]
+gpu = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck", "dep:glam", "dep:xray-physics"]
 
 [dependencies]
 wgpu = { version = "=0.19.4", optional = true }
@@ -14,3 +14,4 @@ winit = { version = "=0.29.15", optional = true }
 pollster = { version = "0.3", optional = true }
 bytemuck = { version = "1.16", features = ["derive"], optional = true }
 glam = { version = "0.27", optional = true }
+xray-physics = { path = "../xray-physics", optional = true }

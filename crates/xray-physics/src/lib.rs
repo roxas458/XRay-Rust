@@ -1,0 +1,150 @@
+#![forbid(unsafe_code)]
+//! Static collision geometry and a fixed-step kinematic character.
+use rapier3d::{prelude::*, control::{KinematicCharacterController, CharacterAutostep, CharacterLength}, parry::shape::Capsule};
+
+pub const DT:f32=1.0/60.0;
+const RADIUS:f32=0.28;
+const STAND:f32=1.78;
+const CROUCH:f32=1.15;
+const GAP:f32=0.025;
+
+pub struct CollisionWorld {
+    bodies:RigidBodySet,
+    colliders:ColliderSet,
+    queries:QueryPipeline,
+    min:[f32;3],
+    max:[f32;3],
+    pub triangles:usize,
+    pub rejected:usize,
+}
+fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
+impl CollisionWorld {
+    pub fn new(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>)->Result<Self,String>{
+        if vertices.is_empty()||faces.is_empty()||vertices.len()>4_000_000||faces.len()>6_000_000{return Err("collision mesh count outside budget".into());}
+        if vertices.iter().any(|&v|!finite(v)){return Err("invalid collision coordinates".into());}
+        let mut min=[f32::INFINITY;3];let mut max=[f32::NEG_INFINITY;3];
+        let points:Vec<Point<Real>>=vertices.into_iter().map(|p|{
+            for i in 0..3{min[i]=min[i].min(p[i]);max[i]=max[i].max(p[i]);}
+            point![p[0],p[1],p[2]]
+        }).collect();
+        let count=faces.len();
+        let mut valid=Vec::with_capacity(count);
+        for f in faces {
+            if f.iter().any(|&i|i as usize>=points.len()){return Err("collision index out of bounds".into());}
+            let a=points[f[0] as usize];let b=points[f[1] as usize];let c=points[f[2] as usize];
+            if (b-a).cross(&(c-a)).norm_squared()>1.0e-12{valid.push(f);}
+        }
+        let triangles=valid.len();if triangles==0{return Err("no nondegenerate collision faces".into());}
+        let bodies=RigidBodySet::new();
+        let mut colliders=ColliderSet::new();
+        colliders.insert(ColliderBuilder::trimesh(points,valid).build());
+        let mut queries=QueryPipeline::new();queries.update(&colliders);
+        Ok(Self{bodies,colliders,queries,min,max,triangles,rejected:count-triangles})
+    }
+    fn clear(&self,feet:[f32;3],height:f32)->bool{
+        let pose=pose(feet,height);
+        self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose,&capsule(height),QueryFilter::default()).is_none()
+    }
+    fn ground(&self,origin:[f32;3],distance:f32)->Option<[f32;3]>{
+        let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
+        let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,distance,false,QueryFilter::default())?;
+        if hit.normal.y<0.65{return None;}
+        let feet=[origin[0],origin[1]-hit.time_of_impact+GAP*2.,origin[2]];
+        self.clear(feet,STAND).then_some(feet)
+    }
+    /// Prefer authored level.game respawn candidates. These are not campaign start records.
+    /// Fallback is a deterministic overhead survey of the collision bounds.
+    pub fn spawn(&self,candidates:&[[f32;3]])->Result<[f32;3],String>{
+        for &p in candidates.iter().take(4096){
+            if finite(p){if let Some(feet)=self.ground([p[0],p[1]+0.5,p[2]],6.){return Ok(feet);}}
+        }
+        let span=self.max[1]-self.min[1]+4.;
+        for (u,v) in [(0.5,0.5),(0.45,0.5),(0.55,0.5),(0.5,0.45),(0.5,0.55),(0.35,0.35),(0.65,0.35),(0.35,0.65),(0.65,0.65),(0.25,0.5),(0.75,0.5),(0.5,0.25),(0.5,0.75)]{
+            let x=self.min[0]+(self.max[0]-self.min[0])*u;
+            let z=self.min[2]+(self.max[2]-self.min[2])*v;
+            if let Some(feet)=self.ground([x,self.max[1]+2.,z],span){return Ok(feet);}
+        }
+        Err("no clear standing position found in collision mesh".into())
+    }
+    pub fn below_world(&self,feet:[f32;3])->bool{!finite(feet)||feet[1]<self.min[1]-20.}
+}
+fn capsule(height:f32)->Capsule{Capsule::new_y(height*0.5-RADIUS,RADIUS)}
+fn pose(feet:[f32;3],height:f32)->Isometry<Real>{Isometry::translation(feet[0],feet[1]+height*0.5,feet[2])}
+
+#[derive(Clone,Copy,Debug,Default)]
+pub struct Input{pub move_x:f32,pub move_z:f32,pub sprint:bool,pub crouch:bool,pub jump:bool}
+pub struct Player{pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3]}
+impl Player{
+    pub fn new(feet:[f32;3])->Self{Self{feet,grounded:false,crouched:false,vertical:0.,spawn:feet}}
+    pub fn reset(&mut self){*self=Self::new(self.spawn);}
+    pub fn eye(&self)->[f32;3]{[self.feet[0],self.feet[1]+if self.crouched{1.02}else{1.62},self.feet[2]]}
+    pub fn step(&mut self,world:&CollisionWorld,input:Input){
+        if world.below_world(self.feet){self.reset();return;}
+        if input.crouch{self.crouched=true;}
+        else if self.crouched&&world.clear(self.feet,STAND){self.crouched=false;}
+        let height=if self.crouched{CROUCH}else{STAND};
+        let shape=capsule(height);let position=pose(self.feet,height);
+        let mut horizontal=vector![input.move_x,0.,input.move_z];
+        if !horizontal.iter().all(|v|v.is_finite()){horizontal=Vector::zeros();}
+        if horizontal.norm_squared()>1.{horizontal=horizontal.normalize();}
+        let speed=if self.crouched{1.5}else if input.sprint{5.5}else{3.};
+        if input.jump&&self.grounded&&!self.crouched{self.vertical=4.5;self.grounded=false;}
+        self.vertical=(self.vertical-9.81*DT).max(-35.);
+        let desired=horizontal*(speed*DT)+vector![0.,self.vertical*DT,0.];
+        let controller=KinematicCharacterController{
+            offset:CharacterLength::Absolute(GAP),
+            slide:true,
+            autostep:if self.grounded&&self.vertical<=0.{Some(CharacterAutostep{max_height:CharacterLength::Absolute(0.30),min_width:CharacterLength::Absolute(0.20),include_dynamic_bodies:false})}else{None},
+            max_slope_climb_angle:45f32.to_radians(),
+            min_slope_slide_angle:50f32.to_radians(),
+            snap_to_ground:if self.vertical<=0.{Some(CharacterLength::Absolute(0.18))}else{None},
+            ..Default::default()
+        };
+        let movement=controller.move_shape(DT,&world.bodies,&world.colliders,&world.queries,&shape,&position,desired,QueryFilter::default(),|_|{});
+        for i in 0..3{self.feet[i]+=movement.translation[i];}
+        self.grounded=movement.grounded&&self.vertical<=0.;
+        if self.grounded || (self.vertical>0.&&movement.translation.y<desired.y*0.5){self.vertical=0.;}
+    }
+}
+pub struct Session{pub world:CollisionWorld,pub player:Player,accumulator:f32,pending_jump:bool}
+impl Session{
+    pub fn new(world:CollisionWorld,candidates:&[[f32;3]])->Result<Self,String>{
+        let spawn=world.spawn(candidates)?;
+        Ok(Self{world,player:Player::new(spawn),accumulator:0.,pending_jump:false})
+    }
+    pub fn reset(&mut self){self.player.reset();self.accumulator=0.;self.pending_jump=false;}
+    pub fn advance(&mut self,elapsed:f32,mut input:Input){
+        if !elapsed.is_finite()||elapsed<0.{return;}
+        self.pending_jump|=input.jump;
+        self.accumulator=(self.accumulator+elapsed.min(0.1)).min(0.1);
+        while self.accumulator>=DT{
+            input.jump=std::mem::take(&mut self.pending_jump);
+            self.player.step(&self.world,input);
+            self.accumulator-=DT;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn floor()->CollisionWorld{
+        CollisionWorld::new(vec![[-20.,0.,-20.],[-20.,0.,20.],[20.,0.,20.],[20.,0.,-20.]],vec![[0,1,2],[0,2,3]]).unwrap()
+    }
+    fn settled(w:&CollisionWorld)->Player{
+        let mut p=Player::new(w.spawn(&[[0.,1.,0.]]).unwrap());
+        for _ in 0..120{p.step(w,Input::default());}p
+    }
+    #[test]fn rejects_bad_index(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,1,0]]).is_err());}
+    #[test]fn rejects_degenerate(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,0,0]]).is_err());}
+    #[test]fn rejects_nan(){assert!(CollisionWorld::new(vec![[f32::NAN,0.,0.]],vec![[0,0,0]]).is_err());}
+    #[test]fn gravity_and_ground(){let w=floor();let p=settled(&w);assert!(p.grounded);assert!(p.feet[1].abs()<0.15);}
+    #[test]fn walk(){let w=floor();let mut p=settled(&w);for _ in 0..60{p.step(&w,Input{move_x:1.,..Default::default()});}assert!(p.feet[0]>2.5&&p.feet[0]<3.2);}
+    #[test]fn jump(){let w=floor();let mut p=settled(&w);p.step(&w,Input{jump:true,..Default::default()});for _ in 0..12{p.step(&w,Input::default());}assert!(p.feet[1]>0.3);for _ in 0..120{p.step(&w,Input::default());}assert!(p.grounded);}
+    #[test]fn crouch_eye(){let w=floor();let mut p=settled(&w);let old=p.eye()[1];p.step(&w,Input{crouch:true,..Default::default()});assert!(p.crouched&&p.eye()[1]<old);}
+    #[test]fn wall_stops_player(){
+        let w=CollisionWorld::new(vec![[-20.,0.,-20.],[-20.,0.,20.],[20.,0.,20.],[20.,0.,-20.],[2.,0.,-5.],[2.,5.,-5.],[2.,5.,5.],[2.,0.,5.]],vec![[0,1,2],[0,2,3],[4,5,6],[4,6,7]]).unwrap();
+        let mut p=settled(&w);for _ in 0..120{p.step(&w,Input{move_x:1.,..Default::default()});}assert!(p.feet[0]<1.9);
+    }
+    #[test]fn reset(){let w=floor();let mut p=settled(&w);p.feet[1]=-100.;p.step(&w,Input::default());assert!(p.feet[1]>-1.);}
+}

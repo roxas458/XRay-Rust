@@ -143,3 +143,34 @@ mod tests{
     #[test]fn level_names(){assert!(level_name("zaton").is_ok());assert!(level_name("jupiter_underground").is_ok());assert!(level_name("../zaton").is_err());}
     #[test]fn tree_translation(){let m=[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,12.,3.,-4.,1.];assert_eq!(transform([1.,2.,3.],&m),[13.,5.,-1.]);}
 }
+
+
+pub struct CollisionData {
+    pub vertices:Vec<[f32;3]>,
+    pub faces:Vec<[u32;3]>,
+    pub candidates:Vec<[f32;3]>,
+}
+impl Installation {
+    pub fn load_collision(&self,name:&str)->Result<CollisionData,String>{
+        level_name(name)?;
+        let base=format!("levels\\{name}");
+        let bytes=self.level_bytes(&format!("{base}\\level.cform"))?;
+        if bytes.len()<36{return Err("truncated collision form header".into());}
+        let read32=|offset:usize|u32::from_le_bytes(bytes[offset..offset+4].try_into().unwrap());
+        if read32(0)!=4{return Err("unsupported CFORM version".into());}
+        let vertices=u64::from(read32(4));let faces=u64::from(read32(8));
+        if vertices==0||faces==0||vertices>4_000_000||faces>6_000_000||36+vertices*12+faces*16!=bytes.len() as u64{return Err("invalid CFORM counts or length".into());}
+        let (_,geometry)=xrf_level::LevelCformFile::read_with_geometry_from_bytes(bytes).map_err(err)?;
+        let vertices=geometry.get_vertices().iter().map(|v|[v.x,v.y,v.z]).collect();
+        let faces=geometry.get_faces().iter().map(|f|f.vertices).collect();
+        drop(geometry);
+        let game=format!("{base}\\level.game");
+        let candidates=if self.search.read_size(&game).is_some(){
+            match self.level_bytes(&game).and_then(|b|xrf_level::LevelGameFile::read_from_bytes(b).map_err(err)){
+                Ok(g)=>g.rpoints.iter().take(4096).map(|p|[p.position.x,p.position.y,p.position.z]).collect(),
+                Err(e)=>{eprintln!("optional respawn candidates unavailable: {e}");Vec::new()}
+            }
+        }else{Vec::new()};
+        Ok(CollisionData{vertices,faces,candidates})
+    }
+}

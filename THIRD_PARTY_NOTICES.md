@@ -22,3 +22,7 @@ Optional Cargo dependencies: wgpu 0.19.4, winit 0.29.15, glam 0.27, pollster 0.3
 ## Material integration (0.7.0)
 
 Optional xrf-material dependency at the existing pinned XRF Tools revision fdf3e918bf42819250881fe12a6335ae63340d9b. Original upstream license retained; no upstream history or game assets imported. Review resolved transitive licenses before distributing binaries.
+
+## Physics integration (0.8.0)
+
+Rapier3D 0.22.0 (Dimforge and contributors), Apache-2.0, used as a Cargo dependency. Upstream: https://github.com/dimforge/rapier/tree/v0.22.0. Original license text in licenses/Rapier-Apache-2.0.txt. No upstream commit history imported. Review resolved transitive dependencies before binary redistribution.

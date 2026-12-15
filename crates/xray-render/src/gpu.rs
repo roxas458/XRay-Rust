@@ -1,4 +1,5 @@
 use crate::{Scene, Vertex};
+use xray_physics::{Session,Input as PlayerInput};
 use glam::{Mat4, Vec3};
 use std::{sync::Arc, collections::HashSet, time::Instant};
 use wgpu::util::DeviceExt;
@@ -13,7 +14,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,
-    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant,
+    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool,
 }
 fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
@@ -21,7 +22,7 @@ fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
         usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
 }
 impl State {
-    async fn new(window:Arc<Window>,scene:Scene,free:bool)->Result<Self,String>{
+    async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>)->Result<Self,String>{
         let (center,radius)=scene.bounds()?;
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
         let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
@@ -77,7 +78,9 @@ impl State {
         }
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
-        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye:Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6),held:HashSet::new(),looking:false,last:Instant::now()})
+        let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
+        let playing=player.is_some();
+        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -98,6 +101,16 @@ impl State {
     fn tick(&mut self){
         let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
         if !self.free{return;}
+        if let Some(session)=self.player.as_mut(){
+            let forward=Vec3::new(-self.yaw.sin(),0.,-self.yaw.cos());
+            let right=forward.cross(Vec3::Y);
+            let mut direction=Vec3::ZERO;
+            for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right)]{
+                if self.held.contains(&key){direction+=axis;}
+            }
+            session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft),crouch:self.held.contains(&KeyCode::ControlLeft),jump:std::mem::take(&mut self.jump)});
+            self.eye=Vec3::from_array(session.player.eye());return;
+        }
         let forward=self.forward();let right=forward.cross(Vec3::Y).normalize_or_zero();
         let mut move_dir=Vec3::ZERO;
         for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right),(KeyCode::Space,Vec3::Y),(KeyCode::ControlLeft,-Vec3::Y)]{
@@ -112,7 +125,7 @@ impl State {
         let aspect=self.config.width as f32/self.config.height as f32;
         let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
         let vp=if self.free {
-            Mat4::perspective_rh(70f32.to_radians(),aspect,0.2,(self.radius*8.).max(2000.))
+            Mat4::perspective_rh(70f32.to_radians(),aspect,if self.player.is_some(){0.06}else{0.2},(self.radius*8.).max(2000.))
                 *Mat4::look_at_rh(self.eye,self.eye+self.forward(),Vec3::Y)
         }else{
             Mat4::perspective_rh(50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
@@ -138,12 +151,13 @@ impl State {
         self.queue.submit(Some(enc.finish()));frame.present();Ok(())
     }
 }
-pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false)}
-pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true)}
-fn run_mode(scene:Scene,free:bool)->Result<(),String>{
+pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false,None)}
+pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true,None)}
+pub fn play_world(scene:Scene,session:Session)->Result<(),String>{run_mode(scene,true,Some(session))}
+fn run_mode(scene:Scene,free:bool,player:Option<Session>)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
     let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Scene preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
-    let mut state=pollster::block_on(State::new(window.clone(),scene,free))?;
+    let mut state=pollster::block_on(State::new(window.clone(),scene,free,player))?;
     let mut first_frame=true;
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_fatal=Arc::clone(&fatal);
@@ -165,13 +179,19 @@ fn run_mode(scene:Scene,free:bool)->Result<(),String>{
             match event{
                 WindowEvent::CloseRequested=>target.exit(),
                 WindowEvent::Resized(s)=>{state.resize(s.width,s.height);window.request_redraw();}
-                WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;}
+                WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;state.jump=false;}
                 WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed;}
                 WindowEvent::KeyboardInput{event,..}=>{
                     if let PhysicalKey::Code(k)=event.physical_key{
                         if event.state==ElementState::Pressed{
                             if k==KeyCode::Escape{target.exit();}
-                            else if state.free{state.held.insert(k);}
+                            else if state.free{
+                                let fresh=state.held.insert(k);
+                                if fresh && state.player.is_some(){
+                                    if k==KeyCode::Space{state.jump=true;}
+                                    if k==KeyCode::KeyR{if let Some(s)=state.player.as_mut(){s.reset();state.eye=Vec3::from_array(s.player.eye());}}
+                                }
+                            }
                             else{state.key(k);window.request_redraw();}
                         }else{state.held.remove(&k);}
                     }
