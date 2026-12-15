@@ -66,3 +66,42 @@ impl Clock{
         self.seconds=value;Ok(())
     }
 }
+
+
+#[derive(Clone,Debug)]
+pub struct LocalEnvironment{
+    pub position:[f32;3],pub radius:f32,pub power:f32,pub distance:f32,pub fog:[f32;3],pub density:f32,
+    pub ambient:[f32;3],pub sky:[f32;3],pub hemi:[f32;3],pub flags:u16,
+}
+impl LocalEnvironment{
+    pub fn valid(&self)->bool{
+        self.radius.is_finite()&&self.radius>0.&&self.radius<=10000.&&self.power.is_finite()&&self.power>=0.&&
+        self.position.iter().chain(&self.fog).chain(&self.ambient).chain(&self.sky).chain(&self.hemi).all(|x|x.is_finite()&&x.abs()<1.0e6)&&self.distance.is_finite()&&self.density.is_finite()
+    }
+    pub fn weight(&self,p:[f32;3])->f32{
+        if !self.valid()||p.iter().any(|x|!x.is_finite()){return 0.;}
+        let d=self.position.iter().zip(p).map(|(a,b)|(a-b).powi(2)).sum::<f32>().sqrt();
+        (1.-d/self.radius).clamp(0.,1.)*self.power.min(32.)
+    }
+}
+/// Bounded weighted preview blend, not a byte-for-byte retail mixer.
+pub fn local_sample(mut s:Sample,p:[f32;3],mods:&[LocalEnvironment])->Sample{
+    let mix=|flag:u16,base:f32,get:&dyn Fn(&LocalEnvironment)->f32|{
+        let mut total=1.;let mut sum=base;
+        for m in mods.iter().take(4096){if m.flags&flag==0{continue;}let w=m.weight(p);if w<=0.{continue;}sum+=get(m)*w;total+=w;}
+        sum/total
+    };
+    s.fog_distance=mix(1,s.fog_distance,&|m|m.distance).clamp(10.,10000.);
+    s.fog_density=mix(4,s.fog_density,&|m|m.density).clamp(0.,1.);
+    for i in 0..3{
+        s.fog[i]=mix(2,s.fog[i],&|m|m.fog[i]).clamp(0.,2.);
+        s.sky[i]=mix(16,s.sky[i],&|m|m.sky[i]).clamp(0.,2.);
+        s.ambient[i]=mix(8,s.ambient[i],&|m|m.ambient[i]).clamp(0.,2.);
+    }
+    s
+}
+#[cfg(test)]
+mod local_tests{
+    use super::*;
+    #[test]fn distance_weight(){let m=LocalEnvironment{position:[0.;3],radius:10.,power:1.,distance:100.,fog:[0.;3],density:0.,ambient:[0.;3],sky:[0.;3],hemi:[0.;3],flags:1};assert_eq!(m.weight([5.,0.,0.]),0.5);assert_eq!(m.weight([11.,0.,0.]),0.);}
+}

@@ -14,7 +14,7 @@ pub mod ui;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: wgpu::Texture, _params:wgpu::Buffer, transparent:bool, center:Vec3,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool, center:Vec3,
 }
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
@@ -63,6 +63,7 @@ impl State {
             multisample:Default::default(),multiview:None});
         let pipeline=make_pipeline(false);let transparent_pipeline=make_pipeline(true);
         let mut meshes=Vec::new();
+        let mut texture_cache=std::collections::HashMap::<(u32,u32,u64),Arc<wgpu::Texture>>::new();
         for m in scene.meshes {
             let transparent=m.material.mode.transparent();
             let values=m.material.mode.params(free);
@@ -71,10 +72,16 @@ impl State {
             let t=m.material.texture;
             if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
-            let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1,sample_count:1,
-                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+            use std::hash::{Hash,Hasher};
+            let mut hasher=std::collections::hash_map::DefaultHasher::new();
+            t.rgba.hash(&mut hasher);
+            let key=(t.width,t.height,hasher.finish());
+            let texture=if let Some(cached)=texture_cache.get(&key){Arc::clone(cached)}else{
+            let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1,sample_count:1,
+                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
             queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
                 &t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+            texture_cache.insert(key,Arc::clone(&texture));texture};
             let view=texture.create_view(&Default::default());
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&material_layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
@@ -85,6 +92,8 @@ impl State {
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
             meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_params:params,transparent,center:mesh_center});
         }
+        println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
+        drop(texture_cache);
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
         let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
@@ -188,8 +197,8 @@ impl State {
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
         let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.]];
-        if let Some(e)=self.environment.as_ref(){
-            let s=e.sample();
+        if let Some(e)=self.environment.as_mut(){
+            e.set_observer(self.eye.to_array());let s=e.sample();
             // The authored sky color is a multiplier, so use a neutral sky base.
             clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
             env=[[s.fog[0],s.fog[1],s.fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),s.fog_distance,s.rain,1.],

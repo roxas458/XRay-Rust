@@ -1,16 +1,18 @@
 use xray_audio::{Bank,Footsteps,weather::{Cycle,Clock,Sample},playback::Audio};
 pub struct EnvironmentView{
     cycle:Cycle,clock:Clock,bank:Bank,audio:Option<Audio>,steps:Footsteps,
-    step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,volume:f32,
+    step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,volume:f32,modifiers:Vec<xray_audio::weather::LocalEnvironment>,observer:[f32;3],
 }
 impl EnvironmentView{
     pub fn new(cycle:Cycle,clock:Clock,bank:Bank,step:Option<String>,interaction:Option<String>,voice:Option<String>)->Self{
         let audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};
-        Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0,volume:0.65}
+        Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0,volume:0.65,modifiers:Vec::new(),observer:[0.;3]}
     }
-    pub fn sample(&self)->Sample{self.cycle.sample(self.clock.seconds())}
+    pub fn sample(&self)->Sample{xray_audio::weather::local_sample(self.cycle.sample(self.clock.seconds()),self.observer,&self.modifiers)}
+    pub fn set_modifiers(&mut self,mods:Vec<xray_audio::weather::LocalEnvironment>){self.modifiers=mods;}
+    pub fn set_observer(&mut self,p:[f32;3]){self.observer=p;}
     pub fn advance(&mut self,dt:f32,eye:[f32;3],yaw:f32,feet:[f32;3],grounded:bool){
-        self.clock.advance(dt);
+        self.observer=eye;self.clock.advance(dt);
         let sample=self.sample();
         if let Some(audio)=self.audio.as_mut(){
             audio.listener(eye,yaw);

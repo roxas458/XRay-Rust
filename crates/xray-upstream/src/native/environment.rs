@@ -51,3 +51,18 @@ impl Installation{
         Cycle::new(name.into(),keys)
     }
 }
+
+
+impl Installation{
+    pub fn local_environment(&self,level:&str)->Result<Vec<xray_audio::weather::LocalEnvironment>,String>{
+        if level.is_empty()||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid level".into());}
+        let path=format!("levels\\{level}\\level.env_mod");
+        if self.search.read_size(&path).is_none(){return Ok(vec![]);}
+        let data=xrf_level::LevelEnvModFile::read_from_bytes(self.read(&path,4*1024*1024)?).map_err(err)?;
+        Ok(data.modifiers.into_iter().take(4096).map(|m|xray_audio::weather::LocalEnvironment{
+            position:[m.position.x,m.position.y,m.position.z],radius:m.radius,power:m.power,distance:m.far_plane,
+            fog:[m.fog_color.x,m.fog_color.y,m.fog_color.z],density:m.fog_density,ambient:[m.ambient.x,m.ambient.y,m.ambient.z],
+            sky:[m.sky_color.x,m.sky_color.y,m.sky_color.z],hemi:[m.hemi_color.x,m.hemi_color.y,m.hemi_color.z],flags:m.use_flags.unwrap_or(u16::MAX)
+        }).filter(|m|m.valid()).collect())
+    }
+}

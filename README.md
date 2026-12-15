@@ -168,3 +168,5 @@ Import explicit startup squads from local simulation.ltx, look up character prof
 ## 0.15.4 — Advanced Retail World & NPC Compatibility
 
 Initial detail vegetation preview uses original level.details models and slots, collision-ground placement and bounded mesh/texture budgets. Windows workflow remains manual-only. No compilation or retail test has been run for this revision.
+
+0.15.4 also improves NPC profile matching, interpolates sampled original animations, adds level.env_mod local overrides and shares GPU textures by content hash. See [retail world preview](docs/retail-world-preview.md).

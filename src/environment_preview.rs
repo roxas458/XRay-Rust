@@ -13,5 +13,7 @@ pub fn attach(install:&Installation,level:&str,cycle:&str,hour:f32,clips:[Option
         }
     }
     println!("XRAY_ENVIRONMENT: cycle={}; keyframes={}; cached_sounds={}; decoded_bytes={}; unresolved_unique_sounds={failed}",cycle.name,cycle.keys().len(),bank.len(),bank.bytes());
-    Ok(EnvironmentView::new(cycle,Clock::new(hour,60.)?,bank,step,interaction,voice))
+    let mut view=EnvironmentView::new(cycle,Clock::new(hour,60.)?,bank,step,interaction,voice);
+    match install.local_environment(level){Ok(m)=>{println!("XRAY_ENV_MOD: count={}",m.len());view.set_modifiers(m);},Err(e)=>eprintln!("XRAY_ENV_MOD: {e}")}
+    Ok(view)
 }
