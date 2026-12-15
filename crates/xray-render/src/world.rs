@@ -102,10 +102,18 @@ pub fn terrain(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],s
     for y in 0..side{for x in 0..side{
         let uv=[(x as f32+0.5)/side as f32,(y as f32+0.5)/side as f32];
         let weights=pixel(mask,uv,false);
+        let sample_detail=|t:&Texture,uv:[f32;2]|-> [f32;4]{
+            let x=uv[0].rem_euclid(1.)*t.width as f32-0.5;
+            let y=uv[1].rem_euclid(1.)*t.height as f32-0.5;
+            let x0=x.floor() as i32;let y0=y.floor() as i32;
+            let a=x-x.floor();let b=y-y.floor();
+            let at=|xx:i32,yy:i32,k:usize|f32::from(t.rgba[((yy.rem_euclid(t.height as i32) as u32*t.width+xx.rem_euclid(t.width as i32) as u32)*4) as usize+k]);
+            std::array::from_fn(|k|(at(x0,y0,k)*(1.-a)+at(x0+1,y0,k)*a)*(1.-b)+(at(x0,y0+1,k)*(1.-a)+at(x0+1,y0+1,k)*a)*b)
+        };
         let mut sum=0.;let mut rgb=[0.;3];
         for i in 0..4{if let Some(t)=layers[i]{
-            let c=pixel(t,[uv[0]*16.,uv[1]*16.],true);let w=f32::from(weights[i]);sum+=w;
-            for k in 0..3{rgb[k]+=w*f32::from(c[k]);}
+            let c=sample_detail(t,[uv[0]*16.,uv[1]*16.]);let w=f32::from(weights[i]);sum+=w;
+            for k in 0..3{rgb[k]+=w*c[k];}
         }}
         let b=base.map(|t|pixel(t,uv,false)).unwrap_or([100,108,76,255]);
         for k in 0..3{rgba.push(if sum>0.{let detail=rgb[k]/sum;if base.is_some(){(detail*0.65+f32::from(b[k])*0.35) as u8}else{detail as u8}}else{b[k]});}

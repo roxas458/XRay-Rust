@@ -41,7 +41,7 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
     pub(super) fn character_visuals(&self)->BTreeMap<String,String>{
-        let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::new();let mut used=0usize;
+        let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
             p.starts_with("configs\\gameplay\\")&&p.ends_with(".xml")&&(p.contains("character_desc")||p.contains("npc_profile"))
@@ -54,16 +54,21 @@ impl Installation{
             let Ok((doc,_))=parse_xml(&text) else{continue;};
             for c in doc.elements_named("specific_character"){
                 if let (Some(id),Some(v))=(c.find_attribute("id"),c.children_named("visual").next()){
-                    let v=v.get_text().trim();if !v.is_empty(){visuals.insert(id.to_owned(),v.to_owned());}
+                    let v=v.get_text().trim();if !v.is_empty(){visuals.insert(id.to_owned(),v.to_owned());for class in c.children_named("class"){classes.entry(class.get_text().trim().to_owned()).or_default().push(id.to_owned());}}
                 }
             }
             for c in doc.elements_named("character"){
+                if let (Some(id),Some(class))=(c.find_attribute("id"),c.children_named("class").next()){profile_classes.insert(id.to_owned(),class.get_text().trim().to_owned());}
                 if let (Some(id),Some(v))=(c.find_attribute("id"),c.children_named("specific_character").next()){
                     let v=v.get_text().trim();if !v.is_empty(){profiles.insert(id.to_owned(),v.to_owned());}
                 }
             }
         }
         for (profile,id) in profiles{if let Some(v)=visuals.get(&id).cloned(){visuals.entry(profile).or_insert(v);}}
+        for (profile,class) in profile_classes{
+            if visuals.contains_key(&profile){continue;}
+            if let Some(ids)=classes.get_mut(&class){ids.sort();ids.dedup();if let Some(v)=ids.iter().find_map(|id|visuals.get(id).cloned()){visuals.insert(profile,v);}}
+        }
         println!("XRAY_CHARACTER_PROFILES: visual_ids={}",visuals.len());visuals
     }
 }

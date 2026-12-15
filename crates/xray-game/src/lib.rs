@@ -50,7 +50,11 @@ pub fn locomotion(speed:f32)->Motion{
 /// Prototype clip matching, not the original game's animation graph.
 pub fn select_clip<'a>(names:&'a [String],motion:Motion)->Option<&'a str>{
     let tags=match motion{Motion::Idle=>["idle","stand"],Motion::Walk=>["walk","move"],Motion::Run=>["run","sprint"]};
-    tags.into_iter().find_map(|tag|names.iter().find(|n|n.to_ascii_lowercase().contains(tag)).map(String::as_str))
+    tags.into_iter().find_map(|tag|names.iter().filter(|n|{
+        let s=n.to_ascii_lowercase();s.contains(tag)&&!["death","dead","attack","hit","wounded","reload","fire","shoot","turn","back","left","right"].iter().any(|v|s.contains(v))
+    }).min_by_key(|n|{
+        let s=n.to_ascii_lowercase();let penalty=if s.contains("fwd")||s.contains("forward"){0}else{1};(penalty,s.len())
+    }).map(String::as_str))
 }
 
 #[cfg(test)]
@@ -65,3 +69,6 @@ mod tests{
 }
 
 pub mod inventory;
+
+#[cfg(test)]
+mod clip_compat_tests{use super::*;#[test]fn forward_not_turn(){let n=vec!["walk_turn".into(),"walk_fwd".into(),"walk".into()];assert_eq!(select_clip(&n,Motion::Walk),Some("walk_fwd"));}}

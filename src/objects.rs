@@ -15,7 +15,8 @@ pub(crate) fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:
     let vertices=p.positions.iter().copied().zip(p.uv.iter().copied()).map(|(position,uv)|Vertex{
         position:e.map(|e|e.transform_point(position)).unwrap_or(position),uv,light:1.
     }).collect();
-    let m=Mesh{vertices,indices:p.indices.clone(),material:Material{name:path,texture,mode:DrawMode::Opaque}};
+    let mode=if texture.rgba.chunks_exact(4).any(|p|p[3]<32)&&texture.rgba.chunks_exact(4).any(|p|p[3]>200){DrawMode::Cutout(96)}else{DrawMode::Opaque};
+    let m=Mesh{vertices,indices:p.indices.clone(),material:Material{name:path,texture,mode}};
     m.validate()?;Ok(m)
 }
 pub fn animation_scene(install:&Installation,parts:&[PreviewMesh])->Result<Scene,String>{
@@ -30,7 +31,7 @@ pub fn populate_mode(install:&Installation,level:&str,scene:&mut Scene,session:&
     let budget=scene.remaining_bytes().min(32*1024*1024);
     let mut report=install.load_entities(level)?;
     let center=session.player.feet;
-    report.registry.activate(center,180.);
+    report.registry.activate(center,240.);
     let mut models:BTreeMap<String,Option<Arc<Vec<PreviewMesh>>>>=BTreeMap::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;
     let mut model_bytes=0usize;let mut added_bytes=0usize;
@@ -38,7 +39,7 @@ pub fn populate_mode(install:&Installation,level:&str,scene:&mut Scene,session:&
     let mut entities=report.registry.iter().filter(|e|e.drawable()&&(!unified||!matches!(e.kind,Kind::Npc|Kind::Item|Kind::Squad))).collect::<Vec<_>>();
     let dist=|e:&Entity|e.position.iter().zip(center).map(|(a,b)|(a-b).powi(2)).sum::<f32>();
     entities.sort_by(|a,b|dist(a).total_cmp(&dist(b)));
-    for e in entities.into_iter().take(128){
+    for e in entities.into_iter().take(256){
         let reference=e.visual.as_deref().unwrap_or_default();
         let path=match install.resolve_model(reference){Ok(p)=>p,Err(_)=>{failed+=1;continue;}};
         if !models.contains_key(&path){

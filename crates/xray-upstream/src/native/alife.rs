@@ -55,10 +55,12 @@ impl Installation{
         let system=configs.system_ltx().map_err(err);
         let squad_cfg=configs.config_path("misc\\squad_descr.ltx").and_then(|p|configs.read_resolution(&p)).ok();
         let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
+        let short=match level{"zaton"=>"zat","jupiter"=>"jup","pripyat"=>"pri",v=>v};
+        let short_cfg=configs.config_path(&format!("misc\\squad_descr_{short}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
         let profiles=self.character_visuals();
         if let Err(e)=&system{eprintln!("system config unavailable: {e}");}
         let field=|section:&str,key:&str|->Option<String>{
-            regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
+            regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||short_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
         };
         let visual_for=|section:&str|field(section,"visual").filter(|s|!s.trim().is_empty())
             .or_else(||field(section,"character_profile").and_then(|id|profiles.get(id.trim()).cloned()))
@@ -109,11 +111,12 @@ impl Installation{
         let initial=configs.config_path("misc\\simulation.ltx").and_then(|p|configs.read_resolution(&p)).ok();
         let start_section=format!("start_position_{level}");
         if let Some(initial)=initial.as_ref(){
-            if let Some(rows)=initial.ltx.section(&start_section){
+            if let Some(rows)=initial.ltx.section(&start_section).or_else(||initial.ltx.section(&format!("start_position_{short}"))).or_else(||initial.ltx.section("start_position")){
                 for (idx,(section,target)) in rows.iter().take(1024).enumerate(){
                     if seeds.len()>=128{break;}
                     let target=target.trim().trim_matches('"');
-                    let Some(terrain)=terrains.iter().find(|t|t.name.eq_ignore_ascii_case(target)) else{startup_missing+=1;continue;};
+                    let Some((terrain,section))=terrains.iter().find(|t|t.name.eq_ignore_ascii_case(target)).map(|t|(t,section))
+                        .or_else(||terrains.iter().find(|t|t.name.eq_ignore_ascii_case(section)).map(|t|(t,target))) else{startup_missing+=1;continue;};
                     let mut members=field(section,"npc").map(|v|list(&v)).unwrap_or_default();
                     if members.is_empty(){
                         let choices=field(section,"npc_random").map(|v|list(&v)).unwrap_or_default();

@@ -7,11 +7,12 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)));
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
-    for index in order.into_iter().take(16){
+    let mut missing_visual=0;let mut missing_model=0;let mut baked_clips=0;
+    for index in order{if visuals.len()>=16{break;}
         let a=&sim.agents[index];
         let reference=a.seed.visual.as_deref().or(fallback);
-        let Some(reference)=reference else{continue;};
-        let Ok(path)=install.resolve_model(reference) else{continue;};
+        let Some(reference)=reference else{missing_visual+=1;continue;};
+        let Ok(path)=install.resolve_model(reference.trim().trim_matches('"')) else{missing_model+=1;continue;};
         if !models.contains_key(&path){
             let value=(||{
                 let parts=install.object_meshes(&path).ok()?;
@@ -25,7 +26,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     if animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
                     let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
                     if frame_bytes+bytes>32*1024*1024{continue;}
-                    frame_bytes+=bytes;
+                    frame_bytes+=bytes;baked_clips+=1;
                     clips[i]=Some(Clip{frames:animation.frames,seconds:animation.seconds});
                 }
                 Some((Arc::new(parts),Arc::new(Model{rest,clips})))
@@ -43,6 +44,6 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);
-    println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}",sim.agents.len(),visuals.len());
+    println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
     Ok(LivePreview{sim,visuals,upload_clock:0.})
 }
