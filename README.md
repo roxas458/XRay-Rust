@@ -170,3 +170,7 @@ Import explicit startup squads from local simulation.ltx, look up character prof
 Initial detail vegetation preview uses original level.details models and slots, collision-ground placement and bounded mesh/texture budgets. Windows workflow remains manual-only. No compilation or retail test has been run for this revision.
 
 0.15.4 also improves NPC profile matching, interpolates sampled original animations, adds level.env_mod local overrides and shares GPU textures by content hash. See [retail world preview](docs/retail-world-preview.md).
+
+## 0.15.5 — Retail World Validation & Rendering Stability
+
+Restores the material loader after a malformed source edit, retains foliage and sampler improvements, adds check-details and five-second presentation FPS diagnostics. GPU payload estimates include known vertex, index, unique texture and material uniform bytes only, not actual driver memory, render targets or UI. Explicit Windows build request; ordinary source pushes do not trigger CI. See docs/retail-validation-0155.md.

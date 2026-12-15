@@ -1,2 +1,2 @@
-0.15.2
-Explicit Windows validation request for retail spawn resolution fix.
+0.15.5
+Explicit Windows validation requested for accumulated retail compatibility changes. Ordinary source edits do not trigger builds.

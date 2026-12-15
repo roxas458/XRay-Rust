@@ -281,6 +281,18 @@ fn run() -> Result<(), String> {
             for t in tasks.iter().take(200){println!("{}; title={:?}; status_functor={:?}",t.id,t.title,t.status_functor);}
         }
         #[cfg(feature="native-xrf")]
+        Some("check-details")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level")?;
+            let level=level.to_str().ok_or("invalid level")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let entities=install.load_entities(level)?;
+            let origin=entities.registry.iter().find(|e|e.kind==xray_rust::game::Kind::Actor).map(|e|e.position).ok_or("authored actor missing")?;
+            let data=install.detail_preview(level,origin,35.,2200)?;
+            println!("XRAY_DETAILS_CHECK: planted_slots={}; authored_models={}; resolved_models={}; sampled_plants={}",data.planted_slots,data.models.len(),data.models.iter().flatten().count(),data.plants.len());
+            println!("XRAY_DETAILS_CHECK: no GPU or terrain placement validation");
+        }
+        #[cfg(feature="native-xrf")]
         Some("check-alife")=>{
             let root=args.next().ok_or("missing game directory")?;
             let level=args.next().ok_or("missing level name")?;
@@ -485,7 +497,7 @@ fn run() -> Result<(), String> {
             println!("XRAY_RUNTIME: synthetic inventory, Lua and save roundtrip passed (no retail assets or GPU)");
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | check-runtime | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | native-xrf: list-sounds <game> [filter] | list-weather <game> | check-sound <game> <ogg> | viewer+native-xrf: play-environment <game> <level> <quality> <cycle> <hour> [step|-] [interaction|-] [voice|-] | native-xrf: list-ui <game> | check-ui <game> <xml> | viewer+native-xrf: play-session <game> <level> <quality> <cycle> <hour> <file.xrsave> [background|-] [dialog-xml dialog-id] | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | check-runtime | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife/check-details <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | native-xrf: list-sounds <game> [filter] | list-weather <game> | check-sound <game> <ogg> | viewer+native-xrf: play-environment <game> <level> <quality> <cycle> <hour> [step|-] [interaction|-] [voice|-] | native-xrf: list-ui <game> | check-ui <game> <xml> | viewer+native-xrf: play-session <game> <level> <quality> <cycle> <hour> <file.xrsave> [background|-] [dialog-xml dialog-id] | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

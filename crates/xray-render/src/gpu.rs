@@ -62,6 +62,7 @@ impl State {
             depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:!transparent,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),
             multisample:Default::default(),multiview:None});
         let pipeline=make_pipeline(false);let transparent_pipeline=make_pipeline(true);
+        let mut payload=crate::diagnostics::GpuPayload::default();
         let mut meshes=Vec::new();
         let mut texture_cache=std::collections::HashMap::<(u32,u32,u64),Arc<wgpu::Texture>>::new();
         for m in scene.meshes {
@@ -69,6 +70,9 @@ impl State {
             let values=m.material.mode.params(free);
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&values),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
+            payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;
+            payload.indices+=(m.indices.len()*4) as u64;
+            payload.uniforms+=16;
             let t=m.material.texture;
             if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
@@ -81,6 +85,7 @@ impl State {
                 dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
             queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
                 &t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+            payload.textures+=t.rgba.len() as u64;
             texture_cache.insert(key,Arc::clone(&texture));texture};
             let view=texture.create_view(&Default::default());
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&material_layout,entries:&[
@@ -93,6 +98,7 @@ impl State {
             meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_params:params,transparent,center:mesh_center});
         }
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
+        println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
         drop(texture_cache);
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
@@ -252,6 +258,10 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
     let mut state=pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment,ui_config))?;
     let mut first_frame=true;
     let mut title_time=Instant::now();
+    let mut perf_time=Instant::now();
+    let mut previous_frame:Option<Instant>=None;
+    let mut frame_stats=crate::diagnostics::FrameStats::default();
+    let mut performance_label=String::new();
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_fatal=Arc::clone(&fatal);
     window.request_redraw();
@@ -269,8 +279,8 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                     if title_time.elapsed().as_secs_f32()>=0.25{
                         title_time=Instant::now();
                         if let (Some(i),Some(p))=(state.inventory.as_ref(),state.player.as_ref()){
-                            window.set_title(&i.title(p.player.vitals.health(),p.player.vitals.stamina()));
-                        }else if let Some(e)=state.environment.as_ref(){window.set_title(&e.title());}
+                            window.set_title(&format!("{}{}",i.title(p.player.vitals.health(),p.player.vitals.stamina()),performance_label));
+                        }else if let Some(e)=state.environment.as_ref(){window.set_title(&format!("{}{}",e.title(),performance_label));}
                     }
                     if state.drawable{window.request_redraw();}
                 },
@@ -310,7 +320,24 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                     }
                 }
                 WindowEvent::RedrawRequested=>match state.draw(&window){
-                    Ok(())=>{if state.ui.as_ref().is_some_and(|u|u.quit){target.exit();}if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }},
+                    Ok(())=>{
+                        if state.ui.as_ref().is_some_and(|u|u.quit){target.exit();}
+                        if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }
+                        let active=state.drawable&&!state.ui.as_ref().is_some_and(|u|u.panels.paused());
+                        let now=Instant::now();
+                        if active{
+                            if let Some(last)=previous_frame.replace(now){frame_stats.record(now.duration_since(last).as_secs_f64());}
+                            if now.duration_since(perf_time).as_secs_f64()>=5.{
+                                if let Some(r)=frame_stats.report(){
+                                    let visible=state.meshes.iter().filter(|m|!m.hidden).count();
+                                    let triangles:u64=state.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum();
+                                    println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
+                                    performance_label=format!(" | {:.0} FPS",r.fps);
+                                }
+                                frame_stats.reset();perf_time=now;
+                            }
+                        }else{previous_frame=None;frame_stats.reset();perf_time=now;performance_label.clear();}
+                    },
                     Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
                     Err(wgpu::SurfaceError::Timeout)=>eprintln!("surface timeout"),
                     Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();}

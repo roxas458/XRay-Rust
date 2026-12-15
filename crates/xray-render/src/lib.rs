@@ -92,3 +92,5 @@ mod budget_tests{
     use super::*;
     #[test]fn remaining_scene_budget(){let s=Scene::demo();assert_eq!(s.estimated_bytes()+s.remaining_bytes(),SCENE_BUDGET);}
 }
+
+pub mod diagnostics;
