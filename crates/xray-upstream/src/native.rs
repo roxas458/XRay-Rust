@@ -173,3 +173,5 @@ pub mod world;
 pub mod entities;
 
 pub mod alife;
+
+pub mod story;

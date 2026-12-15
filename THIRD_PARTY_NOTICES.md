@@ -34,3 +34,7 @@ Optional xrf-spawn, xrf-chunk and xrf-visual dependencies at the existing pinned
 ## A-Life integration (0.10.0)
 
 Optional xrf-ltx-project dependency from the existing pinned XRF Tools revision fdf3e918bf42819250881fe12a6335ae63340d9b resolves inherited configuration sections from the mounted game data. Original upstream license and authorship remain intact. No imported upstream history or retail assets.
+
+## Story integration (0.11.0)
+
+mlua 0.9.9 (MIT; https://github.com/mlua-rs/mlua/tree/v0.9.9) with vendored LuaJIT (MIT; https://luajit.org/). Optional xrf-dialog and xrf-xml from the existing pinned XRF revision fdf3e918bf42819250881fe12a6335ae63340d9b. Dependencies are fetched by Cargo, not copied into this repository. Preserve all resolved third-party copyright and license notices before binary redistribution. No upstream commit import or original game scripts/text bundled.

@@ -1,0 +1,75 @@
+#![forbid(unsafe_code)]
+pub mod lua;
+pub mod dialogue;
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
+
+pub const MAX_EVENTS:usize=4096;
+fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=256&&!id.chars().any(char::is_control)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TaskState{Active,Completed,Failed}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum Event{Info{key:String,present:bool},Task{key:String,state:TaskState},Signal(String)}
+#[derive(Clone,Default)]
+pub struct Story{
+    info:BTreeSet<String>,tasks:BTreeMap<String,TaskState>,events:VecDeque<Event>,
+}
+impl Story{
+    pub fn has(&self,key:&str)->bool{self.info.contains(key)}
+    pub fn info_count(&self)->usize{self.info.len()}
+    pub fn task(&self,key:&str)->Option<TaskState>{self.tasks.get(key).copied()}
+    pub fn tasks(&self)->impl Iterator<Item=(&str,TaskState)>+'_ {self.tasks.iter().map(|(k,v)|(k.as_str(),*v))}
+    pub fn emit(&mut self,event:Event)->Result<(),String>{
+        if self.events.len()>=MAX_EVENTS{return Err("event queue full".into());}
+        self.events.push_back(event);Ok(())
+    }
+    pub fn set_info(&mut self,key:&str,present:bool)->Result<(),String>{
+        if !valid_id(key){return Err("invalid info portion".into());}
+        if self.has(key)==present{return Ok(());}
+        if present&&self.info.len()>=32768{return Err("info portion budget exceeded".into());}
+        self.emit(Event::Info{key:key.into(),present})?;
+        if present{self.info.insert(key.into());}else{self.info.remove(key);}
+        Ok(())
+    }
+    pub fn set_task(&mut self,key:&str,state:TaskState)->Result<(),String>{
+        if !valid_id(key){return Err("invalid task id".into());}
+        let old=self.task(key);
+        if old==Some(state){return Ok(());}
+        if !matches!((old,state),(None,TaskState::Active)|(Some(TaskState::Active),TaskState::Completed|TaskState::Failed)){return Err("invalid task transition".into());}
+        if self.tasks.len()>=8192&&old.is_none(){return Err("task budget exceeded".into());}
+        self.emit(Event::Task{key:key.into(),state})?;
+        self.tasks.insert(key.into(),state);Ok(())
+    }
+    pub fn signal(&mut self,name:&str)->Result<(),String>{
+        if !valid_id(name){return Err("invalid signal".into());}self.emit(Event::Signal(name.into()))
+    }
+    pub fn drain(&mut self)->Vec<Event>{self.events.drain(..).collect()}
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum Effect{Give(String),Remove(String),Task(String,TaskState),Signal(String)}
+impl Effect{pub fn apply(&self,s:&mut Story)->Result<(),String>{
+    match self{Self::Give(k)=>s.set_info(k,true),Self::Remove(k)=>s.set_info(k,false),Self::Task(k,v)=>s.set_task(k,*v),Self::Signal(k)=>s.signal(k)}
+}}
+pub struct Trigger{pub event:Event,pub effects:Vec<Effect>,pub once:bool,pub fired:bool}
+/// Event batches are processed transactionally and bounded. Newly generated events
+/// are returned for the caller's next update, never recursively dispatched here.
+pub fn dispatch(story:&mut Story,triggers:&mut [Trigger],events:&[Event])->Result<usize,String>{
+    if triggers.len()>1024||events.len()>MAX_EVENTS{return Err("trigger budget exceeded".into());}
+    let mut next=story.clone();let mut fired=Vec::new();
+    for event in events{
+        for (i,t) in triggers.iter().enumerate(){
+            if &t.event!=event||t.once&&(t.fired||fired.contains(&i)){continue;}
+            if fired.len()>=1024{return Err("trigger dispatch limit exceeded".into());}
+            for effect in &t.effects{effect.apply(&mut next)?;}
+            fired.push(i);
+        }
+    }
+    *story=next;for &i in &fired{triggers[i].fired=true;}Ok(fired.len())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn info_idempotent(){let mut s=Story::default();s.set_info("a",true).unwrap();s.set_info("a",true).unwrap();assert_eq!(s.drain().len(),1);s.set_info("a",false).unwrap();assert!(!s.has("a"));}
+    #[test]fn task_transitions(){let mut s=Story::default();assert!(s.set_task("a",TaskState::Completed).is_err());s.set_task("a",TaskState::Active).unwrap();s.set_task("a",TaskState::Completed).unwrap();assert!(s.set_task("a",TaskState::Active).is_err());}
+    #[test]fn trigger_once(){let mut s=Story::default();let e=Event::Signal("enter".into());let mut t=[Trigger{event:e.clone(),effects:vec![Effect::Give("started".into())],once:true,fired:false}];assert_eq!(dispatch(&mut s,&mut t,&[e.clone(),e]).unwrap(),1);assert!(s.has("started"));}
+    #[test]fn trigger_atomic(){let mut s=Story::default();let e=Event::Signal("enter".into());let mut t=[Trigger{event:e.clone(),effects:vec![Effect::Give("a".into()),Effect::Task("missing".into(),TaskState::Completed)],once:true,fired:false}];assert!(dispatch(&mut s,&mut t,&[e]).is_err());assert!(!s.has("a"));assert!(!t[0].fired);}
+}

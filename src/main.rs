@@ -1,3 +1,5 @@
+#[cfg(feature="native-xrf")]
+mod story_preview;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod objects;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
@@ -169,6 +171,65 @@ fn run() -> Result<(), String> {
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
         }
         #[cfg(feature="native-xrf")]
+        Some("check-story")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level name")?;
+            let level=level.to_str().ok_or("invalid level name")?.to_ascii_lowercase();
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let c=install.story_catalog();
+            println!("XRAY_STORY: scripts={}; dialogue_files={}; task_candidates={}; info_files={}",c.scripts.len(),c.dialogues.len(),c.tasks.len(),c.info.len());
+            for p in c.dialogues.iter().chain(&c.tasks).chain(&c.scripts).filter(|p|p.to_ascii_lowercase().contains(&level)||level=="zaton"&&p.to_ascii_lowercase().contains("zat_")).take(80){println!("{p}");}
+            story_preview::lua_demo()?;
+        }
+        #[cfg(feature="native-xrf")]
+        Some("check-script")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let name=args.next().ok_or("missing script name")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let (path,bytes)=install.script_bytes(name.to_str().ok_or("invalid script name")?)?;
+            xray_rust::script::lua::compile(&path,&bytes)?;
+            println!("XRAY_LUA: source compiled, not executed: {path}");
+        }
+        #[cfg(feature="native-xrf")]
+        Some("check-story-alife")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level name")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let data=install.load_alife(level.to_str().ok_or("invalid level name")?)?;
+            let npcs=xray_rust::script::lua::snapshot(&data.simulation);
+            let mut s=xray_rust::script::Story::default();
+            xray_rust::script::lua::execute("snapshot",b"assert(type(xray.npcs)=='table'); if #xray.npcs>0 then xray.give_info('preview_npcs_present') end",&mut s,&npcs)?;
+            println!("XRAY_STORY_ALIFE: snapshot_npcs={}; info={}",npcs.len(),s.info_count());
+        }
+        #[cfg(feature="native-xrf")]
+        Some("list-dialogs")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let path=args.next().ok_or("missing gameplay XML path")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let file=install.dialog_file(path.to_str().ok_or("invalid XML path")?)?;
+            println!("Dialogs: {}; phrases: {}; issues: {}",file.get_dialogs().len(),file.sum_phrases(),file.get_issues().len());
+            for d in file.get_dialogs().iter().take(200){println!("{}",d.get_id());}
+        }
+        #[cfg(feature="native-xrf")]
+        Some("dialog-preview")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let path=args.next().ok_or("missing gameplay XML path")?;
+            let id=args.next().ok_or("missing dialog id")?;
+            let language=args.next().ok_or("missing language")?;
+            let initial=args.map(|a|a.into_string().map_err(|_|"invalid info portion")).collect::<Result<Vec<_>,_>>()?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            return story_preview::run_dialog(&install,path.to_str().ok_or("invalid XML path")?,id.to_str().ok_or("invalid dialog id")?,language.to_str().ok_or("invalid language")?,&initial);
+        }
+        #[cfg(feature="native-xrf")]
+        Some("list-tasks")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let path=args.next().ok_or("missing task LTX path")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let tasks=install.task_sections(path.to_str().ok_or("invalid LTX path")?)?;
+            println!("Task-like sections: {}",tasks.len());
+            for t in tasks.iter().take(200){println!("{}; title={:?}; status_functor={:?}",t.id,t.title,t.status_functor);}
+        }
+        #[cfg(feature="native-xrf")]
         Some("check-alife")=>{
             let root=args.next().ok_or("missing game directory")?;
             let level=args.next().ok_or("missing level name")?;
@@ -317,7 +378,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

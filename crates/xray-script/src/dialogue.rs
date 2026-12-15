@@ -1,0 +1,53 @@
+use std::collections::BTreeMap;
+use crate::{Story,Effect};
+#[derive(Clone,Debug,Default)]
+pub struct Gate{pub required:Vec<String>,pub absent:Vec<String>,pub unsupported:Vec<String>}
+impl Gate{pub fn permits(&self,s:&Story)->bool{self.unsupported.is_empty()&&self.required.iter().all(|k|s.has(k))&&self.absent.iter().all(|k|!s.has(k))}}
+#[derive(Clone,Debug)]
+pub struct Phrase{pub id:String,pub text:Option<String>,pub next:Vec<String>,pub gate:Gate,pub effects:Vec<Effect>,pub final_line:bool}
+#[derive(Clone,Debug)]
+pub struct Dialog{pub id:String,pub gate:Gate,pub phrases:BTreeMap<String,Phrase>}
+impl Dialog{
+    pub fn validate(&self)->Result<(),String>{
+        if self.phrases.is_empty()||self.phrases.len()>4096||!self.phrases.contains_key("0"){return Err("dialog has no supported entry or exceeds budget".into());}
+        for (id,p) in &self.phrases{
+            if id!=&p.id||p.next.iter().any(|n|!self.phrases.contains_key(n)){return Err("invalid dialog reference".into());}
+        }
+        Ok(())
+    }
+}
+pub struct Conversation<'a>{dialog:&'a Dialog,current:String,pub finished:bool}
+impl<'a> Conversation<'a>{
+    pub fn start(dialog:&'a Dialog,story:&mut Story)->Result<Self,String>{
+        dialog.validate()?;
+        if !dialog.gate.permits(story){return Err("dialog condition unavailable or unsatisfied".into());}
+        let p=&dialog.phrases["0"];
+        // Preview deliberately refuses unsupported entry callbacks rather than skipping them.
+        if !p.gate.permits(story){return Err("entry condition unavailable or unsatisfied".into());}
+        let mut next=story.clone();for e in &p.effects{e.apply(&mut next)?;}*story=next;
+        Ok(Self{dialog,current:"0".into(),finished:p.final_line||p.next.is_empty()})
+    }
+    pub fn phrase(&self)->&Phrase{&self.dialog.phrases[&self.current]}
+    pub fn options(&self,story:&Story)->Vec<&Phrase>{
+        if self.finished{return Vec::new();}
+        self.phrase().next.iter().filter_map(|id|self.dialog.phrases.get(id)).filter(|p|p.gate.permits(story)).collect()
+    }
+    pub fn choose(&mut self,id:&str,story:&mut Story)->Result<(),String>{
+        if !self.options(story).iter().any(|p|p.id==id){return Err("phrase is not an available choice".into());}
+        let p=&self.dialog.phrases[id];
+        let mut next=story.clone();for e in &p.effects{e.apply(&mut next)?;}*story=next;
+        self.current=id.into();self.finished=p.final_line||p.next.is_empty();Ok(())
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn dialog()->Dialog{
+        let a=Phrase{id:"0".into(),text:None,next:vec!["1".into()],gate:Gate::default(),effects:vec![],final_line:false};
+        let b=Phrase{id:"1".into(),text:None,next:vec![],gate:Gate{required:vec!["ready".into()],..Default::default()},effects:vec![Effect::Give("done".into())],final_line:true};
+        Dialog{id:"demo".into(),gate:Gate::default(),phrases:[(a.id.clone(),a),(b.id.clone(),b)].into_iter().collect()}
+    }
+    #[test]fn gated_choice(){let d=dialog();let mut s=Story::default();let mut c=Conversation::start(&d,&mut s).unwrap();assert!(c.options(&s).is_empty());s.set_info("ready",true).unwrap();c.choose("1",&mut s).unwrap();assert!(s.has("done")&&c.finished);}
+    #[test]fn unsupported_fails_closed(){let mut d=dialog();d.gate.unsupported.push("original.callback".into());assert!(Conversation::start(&d,&mut Story::default()).is_err());}
+    #[test]fn broken_link(){let mut d=dialog();d.phrases.remove("1");assert!(d.validate().is_err());}
+}

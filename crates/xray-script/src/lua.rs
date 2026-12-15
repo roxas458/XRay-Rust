@@ -1,0 +1,77 @@
+//! Explicit, trusted-source preview. Not a security sandbox or a full X-Ray API.
+use std::{cell::{Cell,RefCell},rc::Rc};
+use mlua::{Lua,LuaOptions,StdLib,HookTriggers,ChunkMode,Error,Value};
+use crate::{Story,TaskState};
+
+const SOURCE_LIMIT:usize=2*1024*1024;
+fn runtime(e:impl ToString)->Error{Error::RuntimeError(e.to_string())}
+fn err(e:impl ToString)->String{e.to_string()}
+fn text_only(bytes:&[u8])->Result<(),String>{
+    if bytes.len()>SOURCE_LIMIT||bytes.starts_with(b"\x1b")||bytes.contains(&0){return Err("script must be bounded Lua source, not bytecode".into());}Ok(())
+}
+#[derive(Clone,Debug)]
+pub struct Npc{pub id:u32,pub section:String,pub position:[f32;3],pub online:bool}
+pub fn snapshot(sim:&xray_alife::Simulation)->Vec<Npc>{
+    sim.agents.iter().take(128).map(|a|Npc{id:a.seed.id,section:a.seed.section.clone(),position:a.position,online:a.online}).collect()
+}
+pub fn vm()->Result<Lua,String>{
+    let lua=Lua::new_with(StdLib::TABLE|StdLib::STRING|StdLib::MATH|StdLib::JIT,LuaOptions::default()).map_err(err)?;
+    // Turn JIT off before installing the interpreter instruction hook.
+    lua.load("jit.off(); jit.flush()").exec().map_err(err)?;
+    for name in ["jit","ffi","package","require","io","os","debug","coroutine","dofile","loadfile","load","loadstring","getfenv","setfenv","pcall","xpcall","collectgarbage","print"]{
+        lua.globals().set(name,Value::Nil).map_err(err)?;
+    }
+    lua.set_memory_limit(32*1024*1024).map_err(err)?;
+    Ok(lua)
+}
+pub fn compile(name:&str,bytes:&[u8])->Result<(),String>{
+    text_only(bytes)?;
+    let lua=vm()?;
+    lua.load(bytes).set_name(name).set_mode(ChunkMode::Text).into_function().map_err(err)?;
+    Ok(())
+}
+/// Execute an explicitly requested trusted script in a fresh VM. Script writes to
+/// story state are committed only when execution returns successfully.
+pub fn execute(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc])->Result<(),String>{
+    text_only(bytes)?;
+    let lua=vm()?;
+    let state=Rc::new(RefCell::new(story.clone()));
+    let steps=Rc::new(Cell::new(0u32));
+    let ticks=steps.clone();
+    lua.set_hook(HookTriggers::new().every_nth_instruction(1000),move |_,_|{
+        ticks.set(ticks.get().saturating_add(1));
+        if ticks.get()>1000{Err(runtime("instruction budget exceeded"))}else{Ok(())}
+    });
+    let api=lua.create_table().map_err(err)?;
+    let s=state.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(s.borrow().has(&key))).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("give_info",lua.create_function(move |_,key:String|s.borrow_mut().set_info(&key,true).map_err(runtime)).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("disable_info",lua.create_function(move |_,key:String|s.borrow_mut().set_info(&key,false).map_err(runtime)).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("signal",lua.create_function(move |_,key:String|s.borrow_mut().signal(&key).map_err(runtime)).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("set_task",lua.create_function(move |_,(key,status):(String,String)|{
+        let status=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("unknown task status"))};
+        s.borrow_mut().set_task(&key,status).map_err(runtime)
+    }).map_err(err)?).map_err(err)?;
+    let rows=lua.create_table().map_err(err)?;
+    for (i,n) in npcs.iter().take(128).enumerate(){
+        let t=lua.create_table().map_err(err)?;
+        t.set("id",n.id).map_err(err)?;t.set("section",n.section.as_str()).map_err(err)?;t.set("online",n.online).map_err(err)?;
+        t.set("x",n.position[0]).map_err(err)?;t.set("y",n.position[1]).map_err(err)?;t.set("z",n.position[2]).map_err(err)?;
+        rows.set(i+1,t).map_err(err)?;
+    }
+    api.set("npcs",rows).map_err(err)?;
+    lua.globals().set("xray",api).map_err(err)?;
+    // Small actor-like compatibility surface. This is not a game object binding.
+    lua.load("db = {actor = {has_info = function(self,k) return xray.has_info(k) end, give_info_portion = function(self,k) xray.give_info(k) end, disable_info_portion = function(self,k) xray.disable_info(k) end}}").exec().map_err(err)?;
+    lua.load(bytes).set_name(name).set_mode(ChunkMode::Text).exec().map_err(err)?;
+    *story=state.borrow().clone();Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn compile_only(){compile("demo",b"function test() return 1 end").unwrap();assert!(compile("bad",b"function (").is_err());}
+    #[test]fn story_binding(){let mut s=Story::default();execute("demo",b"db.actor:give_info_portion('intro'); xray.set_task('t','active')",&mut s,&[]).unwrap();assert!(s.has("intro"));assert_eq!(s.task("t"),Some(TaskState::Active));}
+    #[test]fn failed_script_rolls_back(){let mut s=Story::default();assert!(execute("demo",b"xray.give_info('x'); error('fail')",&mut s,&[]).is_err());assert!(!s.has("x"));}
+    #[test]fn host_libraries_removed(){let mut s=Story::default();execute("demo",b"assert(io==nil and os==nil and require==nil and jit==nil)",&mut s,&[]).unwrap();}
+    #[test]fn instruction_limit(){let mut s=Story::default();assert!(execute("loop",b"while true do end",&mut s,&[]).is_err());}
+    #[test]fn no_bytecode(){assert!(compile("bytecode",b"\x1bLua").is_err());}
+}

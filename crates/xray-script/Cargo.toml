@@ -1,0 +1,9 @@
+[package]
+name = "xray-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mlua = { version = "=0.9.9", features = ["luajit", "vendored"] }
+xray-alife = { path = "../xray-alife" }

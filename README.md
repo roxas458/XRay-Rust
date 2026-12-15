@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.10.0 — Native A-Life Simulation & NPC Artificial Intelligence (experimental).**
+**0.11.0 — Native Lua Scripting, Dialogue & Quest Systems (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -19,6 +19,7 @@ First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planne
 | xray-physics | Static collision scene and kinematic player controller |
 | xray-game | Entity registry, lifecycle and animation selection |
 | xray-alife | Level navigation, graph routes and bounded NPC simulation |
+| xray-script | LuaJIT bridge, info portions, task state and dialogue preview |
 | xray-rust | CLI and compatibility re-exports |
 
 Existing parser and VFS code has been moved rather than duplicated. LTX supports UTF-8/Windows-1251, inheritance and quoted includes via the resource manager. The optional native-xrf feature links pinned XRF libraries for DB/XDB reads, decompression, fsgame-based mounting, DDS decoding and typed OGF/OMF parsing. APIs reviewed, but not compiled or retail-tested. The base mode still offers loose-file reads and header inspection. An optional desktop model preview now has a wgpu pipeline, depth buffer, orbit camera, texture upload and GPU buffers; not yet compiled or launched.
@@ -112,3 +113,11 @@ Select a real model that contains bones and motion references. The populated pre
     xray-rust.exe play-alife "C:/Games/STALKER" zaton low
 
 The optional fourth argument after the command is an existing OGF preview model reference (after quality), used only for agents without a visual field. The reader imports the game graph embedded in all.spawn, level.ai and authored patrols. Simulation is level-local and non-combat. It is not retail A-Life, and the 0.9 populated-object preview remains separate. See [A-Life notes](docs/alife-preview.md). No build has been run for 0.10.0.
+
+## Story preview (experimental)
+
+    xray-rust.exe check-story "C:/Games/STALKER" zaton
+    xray-rust.exe check-script "C:/Games/STALKER" xr_logic
+    xray-rust.exe check-story-alife "C:/Games/STALKER" zaton
+
+Use the discovered paths with list-dialogs, list-tasks and dialog-preview. The latter is a console conversation, not an in-world NPC UI. Original scripts are syntax-checked only; the engine's full Lua object API and retail quest logic are not implemented. See [story notes](docs/story-preview.md). No build has been run for 0.11.0.

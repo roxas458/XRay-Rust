@@ -23,3 +23,5 @@ pub use xray_physics as physics;
 pub use xray_game as game;
 
 pub use xray_alife as alife;
+
+pub use xray_script as script;
