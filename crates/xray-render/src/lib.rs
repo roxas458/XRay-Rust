@@ -43,7 +43,14 @@ impl Mesh {
         self.material.texture.validate()
     }
 }
+pub const SCENE_BUDGET:usize=384*1024*1024;
 pub struct Scene { pub meshes:Vec<Mesh> }
+impl Scene {
+    pub fn estimated_bytes(&self)->usize{
+        self.meshes.iter().fold(0usize,|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
+    }
+    pub fn remaining_bytes(&self)->usize{SCENE_BUDGET.saturating_sub(self.estimated_bytes())}
+}
 impl Scene {
     pub fn bounds(&self) -> Result<([f32;3],f32),String> {
         if self.meshes.is_empty() || self.meshes.len()>4096 { return Err("invalid scene mesh count".into()); }
@@ -52,7 +59,7 @@ impl Scene {
         for m in &self.meshes {
             m.validate()?;
             total=total.checked_add(m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
-            if total>384*1024*1024 { return Err("scene exceeds memory budget".into()); }
+            if total>SCENE_BUDGET { return Err("scene exceeds memory budget".into()); }
             for v in &m.vertices { for i in 0..3 { min[i]=min[i].min(v.position[i]); max[i]=max[i].max(v.position[i]); } }
         }
         let center=std::array::from_fn(|i|(min[i]+max[i])*0.5);
@@ -79,3 +86,9 @@ mod tests {
 }
 
 pub mod world;
+
+#[cfg(test)]
+mod budget_tests{
+    use super::*;
+    #[test]fn remaining_scene_budget(){let s=Scene::demo();assert_eq!(s.estimated_bytes()+s.remaining_bytes(),SCENE_BUDGET);}
+}

@@ -375,7 +375,18 @@ fn run() -> Result<(), String> {
             let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife"|"play-inventory"|"play-environment"|"play-session")){
                 let data=install.load_collision(level)?;
                 let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
-                let session=xray_rust::physics::Session::new(collision,&data.candidates)?;
+                let mut candidates=data.candidates;
+                if session_mode{
+                    match install.load_entities(level){
+                        Ok(report)=>{
+                            let actor=report.registry.iter().find(|e|e.kind==xray_rust::game::Kind::Actor&&!e.attached);
+                            if let Some(actor)=actor{candidates.insert(0,actor.position);println!("XRAY_SPAWN: authored actor candidate found; collision clearance will be checked");}
+                            else{println!("XRAY_SPAWN: no authored actor; using respawn/geometry fallback");}
+                        },
+                        Err(e)=>eprintln!("XRAY_SPAWN: authored actor unavailable: {e}"),
+                    }
+                }
+                let session=xray_rust::physics::Session::new(collision,&candidates)?;
                 println!("XRAY_PHYSICS: static triangles={}; spawn={:?}",session.world.triangles,session.player.feet);
                 Some(session)
             }else{None};

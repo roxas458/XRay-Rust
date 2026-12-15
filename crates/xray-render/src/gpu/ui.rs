@@ -29,18 +29,34 @@ impl GameUi{
         let live=s.live.as_ref().ok_or("no A-Life")?;let e=s.environment.as_ref().ok_or("no weather")?;
         Save{format:FORMAT,level:self.config.level.clone(),cycle:e.cycle_name().into(),feet:p.player.feet,yaw:s.yaw,pitch:s.pitch,
             health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),
-            npc_nodes:live.sim.saved_nodes(),settings:self.panels.settings.clone()}.write(&self.config.path)
+            npc_nodes:live.sim.saved_nodes(),settings:self.panels.settings.clone(),crouched:p.player.crouched,doors:s.doors.iter().map(|d|(d.id,d.open)).collect()}.write(&self.config.path)
     }
     fn load(&mut self,s:&mut State)->Result<(),String>{
         let data=Save::read(&self.config.path)?;
         if data.level!=self.config.level||s.environment.as_ref().is_none_or(|e|e.cycle_name()!=data.cycle){return Err("save level or weather does not match this session".into());}
         let p=s.player.as_ref().ok_or("no player")?;
-        p.validate_restore(data.feet,data.health,data.stamina)?;
+        let _=p;
+        if data.doors.len()!=s.doors.len()||s.doors.iter().any(|d|!data.doors.iter().any(|r|r.0==d.id)){return Err("saved door roster differs from session".into());}
         let i=s.inventory.as_ref().ok_or("no inventory")?;
         let mut inventory=i.inventory.clone();inventory.restore(&data.inventory)?;
         let mut story=i.story.clone();story.restore(&data.story)?;
         s.live.as_ref().ok_or("no A-Life")?.sim.validate_nodes(&data.npc_nodes)?;
-        s.player.as_mut().unwrap().restore(data.feet,data.health,data.stamina)?;
+        // Validate the target pose with target door colliders, rolling back if invalid.
+        let previous=s.doors.iter().map(|d|d.open).collect::<Vec<_>>();
+        let player=s.player.as_mut().unwrap();
+        let change=(||->Result<(),String>{
+            for d in &s.doors{
+                let open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;
+                if !player.world.set_object_enabled(d.collider,!open){return Err("saved door collider missing".into());}
+            }
+            player.restore_pose(data.feet,data.health,data.stamina,data.crouched)
+        })();
+        if let Err(e)=change{
+            for (d,open) in s.doors.iter().zip(previous){let _=player.world.set_object_enabled(d.collider,!open);}
+            return Err(e);
+        }
+        for d in &mut s.doors{d.open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;}
+        s.apply_door_visuals();
         let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.clear_last();i.refresh(&mut s.meshes,&s.queue);
         s.live.as_mut().unwrap().sim.restore_nodes(&data.npc_nodes)?;
         s.environment.as_mut().unwrap().restore_time(data.time)?;
@@ -91,11 +107,12 @@ impl GameUi{
                 Action::Save=>self.save(s),Action::Load=>self.load(s),
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
-                Action::StartDialogue=>self.start_dialogue(s),Action::Choose(id)=>self.choose(s,&id),
+                Action::StartDialogue=>{self.current=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
                 Action::Quit=>{self.quit=true;Ok(())}
             };
             self.panels.status=match result{Ok(())=>self.panels.settings.language.text("Done","Готово").into(),Err(e)=>e};
         }
+        if let Some(i)=s.inventory.as_mut(){for e in i.story.drain(){println!("XRAY_STORY: {e:?}");}}
         if self.panels.paused(){s.held.clear();s.looking=false;s.jump=false;}
         if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.settings.volume);}
         let mode=if self.panels.settings.vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};

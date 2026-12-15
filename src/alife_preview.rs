@@ -2,6 +2,7 @@ use xray_rust::{alife::{Simulation,distance},game::Motion,render::{Scene,Vertex,
 use std::{collections::BTreeMap,sync::Arc};
 
 pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
+    let budget=scene.remaining_bytes().min(24*1024*1024);
     let mut order=(0..sim.agents.len()).collect::<Vec<_>>();
     order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)));
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
@@ -34,7 +35,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
         let Some((parts,model))=models.get(&path).and_then(Option::as_ref) else{continue;};
         let Ok(mut meshes)=parts.iter().map(|p|crate::objects::mesh(install,p,None,&mut textures,&mut texture_bytes)).collect::<Result<Vec<_>,_>>() else{continue;};
         let cost:usize=meshes.iter().map(|m|m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).sum();
-        if geometry_bytes+cost>24*1024*1024||scene.meshes.len()+meshes.len()>4096{continue;}
+        if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}
         for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=a.position[i];}}}
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
         visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),elapsed:0.,motion:Motion::Idle});

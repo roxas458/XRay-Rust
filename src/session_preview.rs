@@ -1,9 +1,11 @@
 use xray_rust::{render::{Scene,Texture,gpu::ui::UiConfig,world::shrink},physics::Session,upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
 use std::path::PathBuf;
-pub fn run(install:&Installation,level:&str,scene:&mut Scene,session:Session,cycle:&str,hour:f32,save:PathBuf,background:Option<String>,dialog:Option<(String,String)>)->Result<(),String>{
+pub fn run(install:&Installation,level:&str,scene:&mut Scene,mut session:Session,cycle:&str,hour:f32,save:PathBuf,background:Option<String>,dialog:Option<(String,String)>)->Result<(),String>{
     let inv=crate::item_world::attach(install,level,scene,session.player.feet)?;
     let data=install.load_alife(level)?;
     let live=crate::alife_preview::attach(install,data.simulation,scene,session.player.feet,None)?;
+    let doors=crate::objects::populate_mode(install,level,scene,&mut session,true)?;
+    println!("XRAY_SESSION: scene_meshes={}; estimated_scene_bytes={}; remaining_scene_bytes={}; doors={}",scene.meshes.len(),scene.estimated_bytes(),scene.remaining_bytes(),doors.len());
     let env=crate::environment_preview::attach(install,level,cycle,hour,[None,None,None])?;
     let background=background.map(|p|->Result<Texture,String>{
         if !install.ui_paths().contains(&p){return Err("select an original UI DDS from list-ui".into());}
@@ -15,5 +17,5 @@ pub fn run(install:&Installation,level:&str,scene:&mut Scene,session:Session,cyc
     let text_ru=install.text_table("rus").unwrap_or_else(|e|{eprintln!("Russian text unavailable: {e}");Default::default()});
     let config=UiConfig{level:level.into(),path:save,background,dialog,text_en,text_ru};
     let scene=std::mem::replace(scene,Scene{meshes:Vec::new()});
-    xray_rust::render::gpu::play_session(scene,session,live,inv,env,config)
+    xray_rust::render::gpu::play_session(scene,session,doors,live,inv,env,config)
 }

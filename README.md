@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.14.0 — Native Main Menu, HUD & Save System (experimental).**
+**0.15.0 — Unified Game Runtime & Full Engine Integration (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -148,3 +148,7 @@ Replace placeholders with discovered retail references. Optional step, interacti
     xray-rust.exe play-session "C:/Games/STALKER" zaton low <cycle> 18 session.xrsave
 
 Select a real cycle from list-weather. The menu appears after loading level resources; start the session, press I for inventory and Esc for pause, save/load and settings. Optional UI DDS and explicit dialogue XML/id can follow the save path. Russian/English menu text; original string tables where available. See [UI and save notes](docs/ui-save-preview.md). No build has been run for 0.14.0.
+
+## Unified runtime 0.15.0
+
+The play-session mode adds static props and interactive door proxies while excluding duplicate NPC/item visuals. The initial player spawn prefers the original actor record, with clearance-tested fallback. Saves use format 2 (crouch and door state; format 1 is rejected explicitly). The Windows x64 workflow remains manual-only, now with all-target checks and duplicate dependency diagnostics. See [integration audit](docs/runtime-audit.md). No build or original campaign test has been run for this revision.

@@ -5,7 +5,7 @@ use xray_game::inventory::InventorySave;
 use xray_script::StorySave;
 #[cfg(feature="gui")]
 pub mod panels;
-pub const FORMAT:u32=1;
+pub const FORMAT:u32=2;
 pub const MAX_SAVE:usize=24*1024*1024;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub enum Language{English,Russian}
@@ -22,6 +22,7 @@ impl Settings{pub fn validate(&self)->Result<(),String>{
 pub struct Save{
     pub format:u32,pub level:String,pub cycle:String,pub feet:[f32;3],pub yaw:f32,pub pitch:f32,pub health:f32,pub stamina:f32,pub time:f32,
     pub inventory:InventorySave,pub story:StorySave,pub npc_nodes:Vec<(u32,u32,f32)>,pub settings:Settings,
+    pub crouched:bool,pub doors:Vec<(u32,bool)>,
 }
 impl Save{
     pub fn validate(&self)->Result<(),String>{
@@ -29,6 +30,7 @@ impl Save{
         self.feet.iter().any(|v|!v.is_finite()||v.abs()>1.0e6)||!self.yaw.is_finite()||!self.pitch.is_finite()||self.pitch.abs()>1.45||
         !self.health.is_finite()||!(0.0..=1.).contains(&self.health)||!self.stamina.is_finite()||!(0.0..=1.).contains(&self.stamina)||
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
+        validate_doors(&self.doors)?;
         self.settings.validate()
     }
     pub fn read(path:&Path)->Result<Self,String>{
@@ -54,10 +56,22 @@ impl Save{
 mod tests{
     use super::*;
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
-        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},npc_nodes:vec![],settings:Settings::default()}}
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},npc_nodes:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
-    #[test]fn format_mismatch(){let mut s=sample();s.format=2;assert!(s.validate().is_err());}
+    #[test]fn format_mismatch(){let mut s=sample();s.format=1;assert!(s.validate().is_err());}
     #[test]fn invalid_position(){let mut s=sample();s.feet[0]=f32::NAN;assert!(s.validate().is_err());}
     #[test]fn bad_settings(){let mut s=Settings::default();s.volume=2.;assert!(s.validate().is_err());}
     #[test]fn language(){assert_eq!(Language::Russian.text("New game","Новая игра"),"Новая игра");}
+}
+
+
+pub fn validate_doors(doors:&[(u32,bool)])->Result<(),String>{
+    if doors.len()>4096{return Err("door state budget exceeded".into());}
+    let mut ids=std::collections::BTreeSet::new();
+    if doors.iter().any(|(id,_)|!ids.insert(*id)){return Err("duplicate saved door id".into());}Ok(())
+}
+#[cfg(test)]
+mod door_tests{
+    use super::*;
+    #[test]fn duplicate_door_rejected(){assert!(validate_doors(&[(7,true),(7,false)]).is_err());}
 }

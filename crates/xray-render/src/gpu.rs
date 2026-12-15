@@ -90,6 +90,7 @@ impl State {
         let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
         let playing=player.is_some();
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
+        window.set_cursor_visible(true);
         Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
@@ -110,7 +111,7 @@ impl State {
     }
     fn tick(&mut self){
         let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
-        if self.ui.as_ref().is_some_and(|u|u.panels.paused()){return;}
+        if !self.drawable||self.ui.as_ref().is_some_and(|u|u.panels.paused()){return;}
         if let Some(a)=self.animation.as_mut(){
             a.elapsed=(a.elapsed+dt).rem_euclid(a.seconds);
             let index=((a.elapsed/a.seconds)*a.frames.len() as f32) as usize;
@@ -131,7 +132,7 @@ impl State {
             for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right)]{
                 if self.held.contains(&key){direction+=axis;}
             }
-            session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft),crouch:self.held.contains(&KeyCode::ControlLeft),jump:std::mem::take(&mut self.jump)});
+            session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight),crouch:self.held.contains(&KeyCode::ControlLeft)||self.held.contains(&KeyCode::ControlRight),jump:std::mem::take(&mut self.jump)});
             self.eye=Vec3::from_array(session.player.eye());
             if let Some(e)=self.environment.as_mut(){e.advance(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded);}
             if let Some(live)=self.live.as_mut(){live.advance(dt,session.player.feet,&mut self.meshes,&self.queue);}
@@ -142,7 +143,7 @@ impl State {
         for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right),(KeyCode::Space,Vec3::Y),(KeyCode::ControlLeft,-Vec3::Y)]{
             if self.held.contains(&key){move_dir+=axis;}
         }
-        let speed=if self.held.contains(&KeyCode::ShiftLeft){80.}else{20.};
+        let speed=if self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight){80.}else{20.};
         self.eye+=move_dir.normalize_or_zero()*speed*dt;
     }
     fn inventory_key(&mut self,key:KeyCode){
@@ -171,6 +172,7 @@ impl State {
             println!("XRAY_DOOR: id={}; open={open}",door.id);
         }
     }
+    fn apply_door_visuals(&mut self){for door in &self.doors{for &index in &door.meshes{if let Some(m)=self.meshes.get_mut(index){m.hidden=door.open;}}}}
     fn draw(&mut self,window:&Window)->Result<(),wgpu::SurfaceError>{
         if !self.drawable{return Ok(());}
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
@@ -231,8 +233,8 @@ pub fn play_populated(scene:Scene,session:Session,doors:Vec<DoorPreview>)->Resul
 pub fn play_alife(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,Some(live),None,None,None)}
 pub fn play_inventory(scene:Scene,session:Session,view:inventory::InventoryView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,Some(view),None,None)}
 pub fn play_environment(scene:Scene,session:Session,view:environment::EnvironmentView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,Some(view),None)}
-pub fn play_session(scene:Scene,session:Session,live:live::LivePreview,inventory:inventory::InventoryView,environment:environment::EnvironmentView,config:ui::UiConfig)->Result<(),String>{
-    run_mode(scene,true,Some(session),None,Vec::new(),Some(live),Some(inventory),Some(environment),Some(config))
+pub fn play_session(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview,inventory:inventory::InventoryView,environment:environment::EnvironmentView,config:ui::UiConfig)->Result<(),String>{
+    run_mode(scene,true,Some(session),None,doors,Some(live),Some(inventory),Some(environment),Some(config))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
@@ -271,7 +273,7 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
             match event{
                 WindowEvent::CloseRequested=>target.exit(),
                 WindowEvent::Resized(s)=>{state.resize(s.width,s.height);window.request_redraw();}
-                WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;state.jump=false;}
+                WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;state.jump=false;if let Some(u)=state.ui.as_mut(){if !u.panels.paused(){u.panels.screen=xray_ui::panels::Screen::Pause;}}}
                 WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed&&!state.ui.as_ref().is_some_and(|u|u.panels.paused());}
                 WindowEvent::KeyboardInput{event,..}=>{
                     if let PhysicalKey::Code(k)=event.physical_key{

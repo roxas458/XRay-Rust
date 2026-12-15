@@ -74,6 +74,8 @@ pub fn execute_with_inventory(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc]
     lua.globals().set("xray",api).map_err(err)?;
     // Small actor-like compatibility surface. This is not a game object binding.
     lua.load("db = {actor = {has_info = function(self,k) return xray.has_info(k) end, give_info_portion = function(self,k) xray.give_info(k) end, disable_info_portion = function(self,k) xray.disable_info(k) end}}").exec().map_err(err)?;
+    // Common X-Ray information aliases. Unknown engine API stays unresolved.
+    lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; db.actor.has_info_portion = db.actor.has_info").exec().map_err(err)?;
     lua.load(bytes).set_name(name).set_mode(ChunkMode::Text).exec().map_err(err)?;
     *story=state.borrow().clone();Ok(())
 }
@@ -86,4 +88,10 @@ mod tests{
     #[test]fn host_libraries_removed(){let mut s=Story::default();execute("demo",b"assert(io==nil and os==nil and require==nil and jit==nil)",&mut s,&[]).unwrap();}
     #[test]fn instruction_limit(){let mut s=Story::default();assert!(execute("loop",b"while true do end",&mut s,&[]).is_err());}
     #[test]fn no_bytecode(){assert!(compile("bytecode",b"\x1bLua").is_err());}
+}
+
+#[cfg(test)]
+mod compatibility_tests{
+    use super::*;
+    #[test]fn info_aliases(){let mut s=Story::default();execute("compat",b"assert(dont_has_alife_info('a')); db.actor:give_info_portion('a'); assert(has_alife_info('a') and db.actor:has_info_portion('a'))",&mut s,&[]).unwrap();}
 }

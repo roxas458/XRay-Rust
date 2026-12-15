@@ -42,7 +42,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo tree --workspace --all-features | Set-Content -Encoding utf8 validation/cargo-tree.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo tree --workspace --all-features --duplicates | Set-Content -Encoding utf8 validation/cargo-duplicates.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item Cargo.lock validation/
+      - name: Check all native targets
+        run: cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc
       - name: Test base workspace
         run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
       - name: Test native libraries and renderer
@@ -74,6 +78,6 @@ jobs:
       - name: Upload experimental Windows x64
         uses: actions/upload-artifact@v4
         with:
-          name: XRay-Rust-0.14.0-Windows-x64-experimental
+          name: XRay-Rust-0.15.0-Windows-x64-experimental
           path: package/
           if-no-files-found: error

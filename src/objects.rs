@@ -24,6 +24,10 @@ pub fn animation_scene(install:&Installation,parts:&[PreviewMesh])->Result<Scene
     let scene=Scene{meshes};scene.bounds()?;Ok(scene)
 }
 pub fn populate(install:&Installation,level:&str,scene:&mut Scene,session:&mut Session)->Result<Vec<DoorPreview>,String>{
+    populate_mode(install,level,scene,session,false)
+}
+pub fn populate_mode(install:&Installation,level:&str,scene:&mut Scene,session:&mut Session,unified:bool)->Result<Vec<DoorPreview>,String>{
+    let budget=scene.remaining_bytes().min(32*1024*1024);
     let mut report=install.load_entities(level)?;
     let center=session.player.feet;
     report.registry.activate(center,180.);
@@ -31,7 +35,7 @@ pub fn populate(install:&Installation,level:&str,scene:&mut Scene,session:&mut S
     let mut textures=BTreeMap::new();let mut texture_bytes=0;
     let mut model_bytes=0usize;let mut added_bytes=0usize;
     let mut doors=Vec::new();let mut added=0;let mut npcs=0;let mut failed=0;let mut proxies=0;
-    let mut entities=report.registry.iter().filter(|e|e.drawable()).collect::<Vec<_>>();
+    let mut entities=report.registry.iter().filter(|e|e.drawable()&&(!unified||!matches!(e.kind,Kind::Npc|Kind::Item|Kind::Squad))).collect::<Vec<_>>();
     let dist=|e:&Entity|e.position.iter().zip(center).map(|(a,b)|(a-b).powi(2)).sum::<f32>();
     entities.sort_by(|a,b|dist(a).total_cmp(&dist(b)));
     for e in entities.into_iter().take(128){
@@ -47,7 +51,7 @@ pub fn populate(install:&Installation,level:&str,scene:&mut Scene,session:&mut S
         let Some(parts)=models.get(&path).and_then(|p|p.as_ref()) else{failed+=1;continue;};
         let ms=match parts.iter().map(|p|mesh(install,p,Some(e),&mut textures,&mut texture_bytes)).collect::<Result<Vec<_>,_>>(){Ok(m)=>m,Err(_)=>{failed+=1;continue;}};
         let cost:usize=ms.iter().map(|m|m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).sum();
-        if added_bytes+cost>32*1024*1024||scene.meshes.len()+ms.len()>4096{failed+=1;continue;}
+        if added_bytes+cost>budget||scene.meshes.len()+ms.len()>4096{failed+=1;continue;}
         let mut min=[f32::INFINITY;3];let mut max=[f32::NEG_INFINITY;3];
         for v in ms.iter().flat_map(|m|m.vertices.iter()){for i in 0..3{min[i]=min[i].min(v.position[i]);max[i]=max[i].max(v.position[i]);}}
         let base=scene.meshes.len();

@@ -76,7 +76,7 @@ pub struct Input{pub move_x:f32,pub move_z:f32,pub sprint:bool,pub crouch:bool,p
 pub struct Player{pub vitals:xray_game::inventory::Vitals,pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3]}
 impl Player{
     pub fn new(feet:[f32;3])->Self{Self{vitals:Default::default(),feet,grounded:false,crouched:false,vertical:0.,spawn:feet}}
-    pub fn reset(&mut self){*self=Self::new(self.spawn);}
+    pub fn reset(&mut self){let vitals=self.vitals;*self=Self::new(self.spawn);self.vitals=vitals;}
     pub fn eye(&self)->[f32;3]{[self.feet[0],self.feet[1]+if self.crouched{1.02}else{1.62},self.feet[2]]}
     pub fn step(&mut self,world:&CollisionWorld,input:Input){
         if world.below_world(self.feet){self.reset();return;}
@@ -87,7 +87,7 @@ impl Player{
         let mut horizontal=vector![input.move_x,0.,input.move_z];
         if !horizontal.iter().all(|v|v.is_finite()){horizontal=Vector::zeros();}
         if horizontal.norm_squared()>1.{horizontal=horizontal.normalize();}
-        let sprinting=!self.crouched&&input.sprint&&horizontal.norm_squared()>0.01&&self.vitals.can_sprint();
+        let sprinting=!self.crouched&&self.grounded&&input.sprint&&horizontal.norm_squared()>0.01&&self.vitals.can_sprint();
         self.vitals.step(DT,sprinting);
         let speed=if self.vitals.health()<=0.{0.}else if self.crouched{1.5}else if sprinting{5.5}else{3.};
         if input.jump&&self.grounded&&!self.crouched&&self.vitals.jump(){self.vertical=4.5;self.grounded=false;}
@@ -198,5 +198,27 @@ impl Session{
         self.validate_restore(feet,health,stamina)?;
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.vertical=0.;self.player.grounded=false;self.player.crouched=false;
         self.accumulator=0.;self.pending_jump=false;Ok(())
+    }
+}
+
+
+impl Session{
+    pub fn validate_pose(&self,feet:[f32;3],health:f32,stamina:f32,crouched:bool)->Result<(),String>{
+        let mut v=self.player.vitals;v.restore(health,stamina)?;
+        if self.world.below_world(feet)||!self.world.clear(feet,if crouched{CROUCH}else{STAND}){return Err("saved capsule is obstructed or invalid".into());}
+        Ok(())
+    }
+    pub fn restore_pose(&mut self,feet:[f32;3],health:f32,stamina:f32,crouched:bool)->Result<(),String>{
+        self.validate_pose(feet,health,stamina,crouched)?;
+        self.player.feet=feet;self.player.vitals.restore(health,stamina)?;
+        self.player.vertical=0.;self.player.grounded=false;self.player.crouched=crouched;
+        self.accumulator=0.;self.pending_jump=false;Ok(())
+    }
+}
+#[cfg(test)]
+mod runtime_tests{
+    use super::*;
+    #[test]fn reset_preserves_vitals(){
+        let mut p=Player::new([0.;3]);p.vitals.restore(0.5,0.2).unwrap();p.reset();assert_eq!(p.vitals.health(),0.5);assert_eq!(p.vitals.stamina(),0.2);
     }
 }

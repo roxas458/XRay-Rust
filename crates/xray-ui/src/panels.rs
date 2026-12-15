@@ -53,7 +53,7 @@ impl Panels{
                     ui.checkbox(&mut self.settings.vsync,tr("Vertical synchronization","Вертикальная синхронизация"));
                     ui.add(egui::Slider::new(&mut self.settings.volume,0.0..=1.).text(tr("Sound volume","Громкость звука")));
                     ui.add(egui::Slider::new(&mut self.settings.sensitivity,0.2..=3.).text(tr("Mouse sensitivity","Чувствительность мыши")));
-                    ui.label(tr("WASD / Shift / Ctrl / Space · RMB look · F pickup · G drop · I inventory · Escape pause","WASD / Shift / Ctrl / Space · ПКМ обзор · F подобрать · G бросить · I инвентарь · Esc пауза"));
+                    ui.label(tr("WASD / Shift / Ctrl / Space · RMB look · E door · F pickup · G drop · I inventory · Escape pause","WASD / Shift / Ctrl / Space · ПКМ обзор · E дверь · F подобрать · G бросить · I инвентарь · Esc пауза"));
                     if ui.button(tr("Back","Назад")).clicked(){self.screen=self.back;}
                 },
                 Screen::Inventory=>{
@@ -75,7 +75,7 @@ impl Panels{
                 },Screen::Game=>{}
             }
             ui.add_space(12.);ui.label(&self.status);
-            ui.label(format!("NPC: {}",m.npcs));
+            ui.label(format!("{}: {}",tr("Simulated NPCs","NPC в симуляции"),m.npcs));
         });a
     }
 }
