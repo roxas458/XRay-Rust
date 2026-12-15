@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.6.0 — Native World Rendering & Level Integration (experimental).**
+**0.7.0 — Advanced Terrain, Materials & Environmental Rendering (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -77,7 +77,11 @@ Previous Windows validation failed at XRF checkout due to long paths. 0.5.2 shor
 
 ## World preview (experimental)
 
-    xray-rust.exe check-world "C:\GOG Games\S.T.A.L.K.E.R. Call of Pripyat" zaton
-    xray-rust.exe view-world "C:\GOG Games\S.T.A.L.K.E.R. Call of Pripyat" zaton
+    xray-rust.exe check-world "C:/Games/STALKER" zaton
+    xray-rust.exe view-world "C:/Games/STALKER" zaton
 
 WASD fly, Space/left Ctrl vertical movement, left Shift fast movement, hold right mouse button and move mouse to look, Esc closes. Static geometry preview only; not a playable level. Read docs/world-preview.md.
+
+## Environmental preview
+
+World commands accept an optional quality preset: low (256 px), medium (512 px) or high (1024 px). Level-scoped XRF material resolution, approximate terrain mask compositing, hemisphere lightmap sampling, alpha testing/blending, water tint and distance fog are experimental. The detail library and planting grid are read for diagnostics only. See [environment preview](docs/environment-preview.md). Windows validation remains manual-only; no 0.7.0 build or retail check has been run.

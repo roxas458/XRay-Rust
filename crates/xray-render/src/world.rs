@@ -1,8 +1,8 @@
 //! CPU-side batching and texture budget for the first world preview.
-use crate::{Mesh,Material,Scene,Texture,Vertex};
+use crate::{Mesh,Material,Scene,Texture,Vertex,DrawMode};
 use std::collections::BTreeMap;
 
-pub struct Part {pub vertices:Vec<Vertex>,pub indices:Vec<u32>,pub texture:String}
+pub struct Part {pub vertices:Vec<Vertex>,pub indices:Vec<u32>,pub texture:String,pub mode:DrawMode}
 pub fn texture_path(name:&str)->String{
     let name=name.replace('\\',"/").to_ascii_lowercase();
     let prefix=if name.starts_with("textures/"){""}else{"textures/"};
@@ -24,11 +24,21 @@ pub fn shrink(t:Texture,max_side:u32)->Result<Texture,String>{
     }}
     Ok(Texture{width:w,height:h,rgba})
 }
-pub fn batch(parts:Vec<Part>,mut load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
-    let mut groups:BTreeMap<String,Vec<Part>>=BTreeMap::new();
-    for p in parts{groups.entry(p.texture.clone()).or_default().push(p);}
+#[derive(Clone,Copy,Debug)]
+pub enum Quality { Low,Medium,High }
+impl Quality {
+    pub fn parse(s:&str)->Result<Self,String>{match s{"low"=>Ok(Self::Low),"medium"=>Ok(Self::Medium),"high"=>Ok(Self::High),_=>Err("quality must be low, medium or high".into())}}
+    pub fn side(self)->u32{match self{Self::Low=>256,Self::Medium=>512,Self::High=>1024}}
+    pub fn budget(self)->usize{match self{Self::Low=>96,Self::Medium=>128,Self::High=>160}*1024*1024}
+}
+pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
+    batch_quality(parts,Quality::Low,load)
+}
+pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
+    let mut groups:BTreeMap<(String,DrawMode),Vec<Part>>=BTreeMap::new();
+    for p in parts{groups.entry((p.texture.clone(),p.mode)).or_default().push(p);}
     let mut meshes=Vec::new();let mut missing=0;let mut tex_bytes=0usize;
-    for (name,parts) in groups {
+    for ((name,mode),parts) in groups {
         let mut vertices=Vec::new();let mut indices=Vec::new();
         for p in parts{
             let base=u32::try_from(vertices.len()).map_err(|_|"vertex count overflow")?;
@@ -41,14 +51,14 @@ pub fn batch(parts:Vec<Part>,mut load:impl FnMut(&str)->Result<Texture,String>)-
             indices.extend(p.indices.into_iter().map(|i|i+base));vertices.extend(p.vertices);
         }
         let texture=if name.is_empty(){Texture::white()}else{
-            match load(&name).and_then(|t|shrink(t,256)){
-                Ok(t) if tex_bytes+t.rgba.len()<=96*1024*1024=>t,
+            match load(&name).and_then(|t|shrink(t,quality.side())){
+                Ok(t) if tex_bytes+t.rgba.len()<=quality.budget()=>t,
                 Ok(_)=>{missing+=1;Texture::white()},
                 Err(e)=>{missing+=1;if missing<=20{eprintln!("texture {name}: {e}");}Texture::white()}
             }
         };
         tex_bytes+=texture.rgba.len();
-        meshes.push(Mesh{vertices,indices,material:Material{name,texture}});
+        meshes.push(Mesh{vertices,indices,material:Material{name,texture,mode}});
     }
     let scene=Scene{meshes};scene.bounds()?;
     println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}",scene.meshes.len());
@@ -57,9 +67,61 @@ pub fn batch(parts:Vec<Part>,mut load:impl FnMut(&str)->Result<Texture,String>)-
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn part()->Part{Part{vertices:vec![Vertex{position:[0.,0.,0.],uv:[0.,0.]};3],indices:vec![0,1,2],texture:"x".into()}}
+    fn part()->Part{Part{vertices:vec![Vertex{position:[0.,0.,0.],uv:[0.,0.],light:1.};3],indices:vec![0,1,2],texture:"x".into(),mode:DrawMode::Opaque}}
     #[test]fn batches_rebase(){let(s,_)=batch(vec![part(),part()],|_|Ok(Texture::white())).unwrap();assert_eq!(s.meshes[0].indices,[0,1,2,3,4,5]);}
     #[test]fn bad_index(){let mut p=part();p.indices[1]=5;assert!(batch(vec![p],|_|Ok(Texture::white())).is_err());}
     #[test]fn shrink_preserves_aspect(){let t=shrink(Texture{width:8,height:4,rgba:vec![1;128]},4).unwrap();assert_eq!((t.width,t.height,t.rgba.len()),(4,2,32));}
     #[test]fn path_normalization(){assert_eq!(texture_path("Textures\\A.DDS"),"textures/a.dds");}
+}
+
+
+/// Nearest lookup with explicit wrapping/clamping. Inputs are validated by callers.
+fn pixel(t:&Texture,uv:[f32;2],repeat:bool)->[u8;4]{
+    let coord=|u:f32,n:u32|{
+        let u=if repeat{u.rem_euclid(1.)}else{u.clamp(0.,1.)};
+        ((u*n as f32) as u32).min(n-1)
+    };
+    let i=(coord(uv[1],t.height)*t.width+coord(uv[0],t.width)) as usize*4;
+    t.rgba[i..i+4].try_into().unwrap()
+}
+/// Preview approximation of hemisphere occlusion; not the retail light equation.
+pub fn hemi(t:&Texture,uv:[f32;2])->f32{
+    0.35+0.65*f32::from(pixel(t,uv,false)[3])/255.
+}
+/// Bake an RGBA terrain mask and up to four original diffuse layers into one texture.
+/// Tiling is a preview approximation; no normal maps or retail shader evaluation.
+pub fn terrain(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],side:u32)->Result<Texture,String>{
+    mask.validate()?;if let Some(t)=base{t.validate()?;}
+    for t in layers.iter().flatten(){t.validate()?;}
+    if side==0||side>1024{return Err("invalid terrain bake size".into());}
+    if layers.iter().all(Option::is_none){return Err("no terrain layers".into());}
+    let mut rgba=Vec::with_capacity((side*side*4) as usize);
+    for y in 0..side{for x in 0..side{
+        let uv=[(x as f32+0.5)/side as f32,(y as f32+0.5)/side as f32];
+        let weights=pixel(mask,uv,false);
+        let mut sum=0.;let mut rgb=[0.;3];
+        for i in 0..4{if let Some(t)=layers[i]{
+            let c=pixel(t,[uv[0]*16.,uv[1]*16.],true);let w=f32::from(weights[i]);sum+=w;
+            for k in 0..3{rgb[k]+=w*f32::from(c[k]);}
+        }}
+        let b=base.map(|t|pixel(t,uv,false)).unwrap_or([100,108,76,255]);
+        for k in 0..3{rgba.push(if sum>0.{let detail=rgb[k]/sum;if base.is_some(){(detail*0.65+f32::from(b[k])*0.35) as u8}else{detail as u8}}else{b[k]});}
+        rgba.push(255);
+    }}
+    Ok(Texture{width:side,height:side,rgba})
+}
+pub fn terrain_placeholder()->Texture{Texture{width:1,height:1,rgba:vec![100,108,76,255]}}
+
+#[cfg(test)]
+mod material_tests{
+    use super::*;
+    fn solid(c:[u8;4])->Texture{Texture{width:1,height:1,rgba:c.to_vec()}}
+    #[test]fn mask_selects_layer(){
+        let mask=solid([0,255,0,0]);let red=solid([255,0,0,255]);let green=solid([0,255,0,255]);
+        let t=terrain(None,&mask,[Some(&red),Some(&green),None,None],2).unwrap();
+        assert!(t.rgba.chunks_exact(4).all(|p|p==[0,255,0,255]));
+    }
+    #[test]fn mask_no_layers(){assert!(terrain(None,&solid([255;4]),[None;4],1).is_err());}
+    #[test]fn hemi_range(){assert!((hemi(&solid([0;4]),[2.,-1.])-0.35).abs()<0.001);assert_eq!(hemi(&solid([255;4]),[0.,0.]),1.);}
+    #[test]fn quality_limits(){assert_eq!(Quality::parse("high").unwrap().side(),1024);assert!(Quality::parse("ultra").is_err());}
 }

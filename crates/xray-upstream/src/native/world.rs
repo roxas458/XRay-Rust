@@ -1,6 +1,9 @@
 //! Experimental level geometry extraction, using the existing pinned XRF libraries.
 use super::{Installation, PreviewMesh, err};
-use xrf_level::{LevelFile, LevelGeomSource, LevelShaderEntry};
+use xrf_level::{LevelFile, LevelGeomSource, LevelShaderEntry, LevelDetailsFile};
+use xrf_material::{XraySurfaceResolver,XraySurfaceDraw,XrayTextureScope};
+use xrf_vfs::XrayLogicalPath;
+use std::collections::BTreeMap;
 
 const INPUT_LIMIT: u64 = 256 * 1024 * 1024;
 const GEOMETRY_BUDGET: usize = 192 * 1024 * 1024;
@@ -10,8 +13,15 @@ pub struct WorldStats {
     pub visuals: usize, pub drawable: usize, pub loaded: usize,
     pub skipped: usize, pub triangles: usize,
     pub fastpath_buffers: Option<(usize, usize)>,
+    pub invisible: usize, pub details: Option<(usize,u64)>,
 }
-pub struct World { pub meshes: Vec<PreviewMesh>, pub stats: WorldStats }
+#[derive(Clone,Debug)]
+pub struct Surface {
+    pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
+    pub terrain:bool, pub lightmap:Option<String>, pub mode:u8, pub cutoff:u8,
+}
+pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>> }
+pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats }
 
 fn level_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 80 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -46,10 +56,52 @@ impl Installation {
                 Err(e)=>eprintln!("optional fastpath unavailable: {e}"),
             }
         }
+        let scope=XrayTextureScope::of_level(XrayLogicalPath::new(&base).map_err(err)?);
+        let resolver=XraySurfaceResolver::open(&self.search,scope.clone());
+        let mut surfaces=Vec::<Surface>::new();
+        let mut cache=BTreeMap::<(String,Vec<String>),usize>::new();
+        let details=format!("{base}\\level.details");
+        if self.search.read_size(&details).is_some(){
+            match self.level_bytes(&details).and_then(|b|LevelDetailsFile::read_from_bytes(b).map_err(err)){
+                Ok(d)=>stats.details=Some((d.objects.len(),d.get_planted_slots_count())),
+                Err(e)=>eprintln!("detail library unavailable: {e}"),
+            }
+        }
         let mut meshes=Vec::new();let mut used=0usize;
         for (id,v) in visuals.visuals.iter().enumerate(){
             let Some(g)=v.geometry.as_ref() else {continue;};
-            let result=(||->Result<PreviewMesh,String>{
+            let (shader,textures)=if let Some(t)=&v.texture {
+                (t.shader_name.clone(),vec![t.texture_name.clone()])
+            }else{
+                match shaders.entries.get(usize::from(v.header.shader_id)){
+                    Some(LevelShaderEntry::Reference(r))=>(r.shader.clone(),r.textures.clone()),
+                    _=>(String::new(),Vec::new())
+                }
+            };
+            let key=(shader,textures);
+            let surface=if let Some(&id)=cache.get(&key){id}else{
+                let desc=resolver.describe(&key.0,&key.1);
+                let locate=|s:&str|scope.locate_texture(&self.search,s);
+                let base=key.1.first().and_then(|s|locate(s));
+                let lightmap=key.1.get(2).filter(|s|s.to_ascii_lowercase().starts_with("lmap")).and_then(|s|locate(s));
+                let (mode,cutoff)=match desc.draw{
+                    XraySurfaceDraw::Opaque=>(0,0),
+                    XraySurfaceDraw::AlphaTested{reference}=>(1,reference),
+                    XraySurfaceDraw::Blended{reference}|XraySurfaceDraw::Added{reference,..}=>(2,reference),
+                    XraySurfaceDraw::Multiplied{..}=>(2,0),
+                    XraySurfaceDraw::Invisible=>(3,0),
+                    XraySurfaceDraw::Water{..}=>(4,0),
+                };
+                let terrain=desc.terrain.is_some();
+                let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask));
+                let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)));
+                let name=key.1.first().cloned().unwrap_or_default();
+                let id=surfaces.len();
+                surfaces.push(Surface{name,base,mask,layers,terrain,lightmap,mode,cutoff});
+                cache.insert(key,id);id
+            };
+            if surfaces[surface].mode==3{stats.invisible+=1;continue;}
+            let result=(||->Result<WorldMesh,String>{
                 if g.vertex_count==0 || g.vertex_count>2_000_000 || g.index_count>6_000_000 {
                     return Err("invalid visual range size".into());
                 }
@@ -58,35 +110,31 @@ impl Installation {
                 if indices.is_empty()||indices.len()%3!=0||indices.iter().any(|&i|usize::from(i)>=vertices.len()){
                     return Err("invalid triangle range".into());
                 }
-                let texture=v.texture.as_ref().map(|t|t.texture_name.clone()).or_else(|| {
-                    match shaders.entries.get(usize::from(v.header.shader_id)){
-                        Some(LevelShaderEntry::Reference(r))=>r.textures.first().cloned(),
-                        _=>None,
-                    }
-                }).filter(|s|!s.is_empty());
                 let mut positions=Vec::with_capacity(vertices.len());
                 let mut uv=Vec::with_capacity(vertices.len());
+                let mut light_uv=Vec::with_capacity(vertices.len());
                 for vertex in vertices {
                     let p=[vertex.position.x,vertex.position.y,vertex.position.z];
                     let p=match v.get_placement(){Some(m)=>transform(p,&m.values),None=>p};
                     let t=[vertex.texture_coordinate.x,vertex.texture_coordinate.y];
                     if p.iter().chain(t.iter()).any(|x|!x.is_finite()||x.abs()>1.0e12){return Err("invalid coordinates".into());}
                     positions.push(p);uv.push(t);
+                    light_uv.push(vertex.lightmap_coordinate.map(|t|[t.x,t.y]).filter(|t|t.iter().all(|x|x.is_finite())));
                 }
-                Ok(PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture})
+                Ok(WorldMesh{mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv})
             })();
             match result{
                 Ok(mesh)=>{
-                    let cost=mesh.positions.len()*20+mesh.indices.len()*4;
+                    let cost=mesh.mesh.positions.len()*32+mesh.mesh.indices.len()*4;
                     used=used.checked_add(cost).ok_or("geometry budget overflow")?;
-                    if used>GEOMETRY_BUDGET{return Err("world geometry exceeds 192 MiB budget".into());}
-                    stats.triangles+=mesh.indices.len()/3;stats.loaded+=1;meshes.push(mesh);
+                    if used>GEOMETRY_BUDGET*2{return Err("world geometry exceeds 384 MiB budget".into());}
+                    stats.triangles+=mesh.mesh.indices.len()/3;stats.loaded+=1;meshes.push(mesh);
                 }
                 Err(e)=>{stats.skipped+=1;if stats.skipped<=20{eprintln!("visual {id} skipped: {e}");}}
             }
         }
         if meshes.is_empty(){return Err("no supported world geometry".into());}
-        Ok(World{meshes,stats})
+        Ok(World{meshes,surfaces,stats})
     }
 }
 #[cfg(test)]

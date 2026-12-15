@@ -5,7 +5,7 @@ pub mod gpu;
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
-pub struct Vertex { pub position: [f32;3], pub uv: [f32;2] }
+pub struct Vertex { pub position: [f32;3], pub uv: [f32;2], pub light: f32 }
 
 pub struct Texture { pub width:u32, pub height:u32, pub rgba:Vec<u8> }
 impl Texture {
@@ -19,7 +19,16 @@ impl Texture {
         Ok(())
     }
 }
-pub struct Material { pub name:String, pub texture:Texture }
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub enum DrawMode { Opaque, Cutout(u8), Blend(u8), Water }
+impl DrawMode {
+    pub fn transparent(self)->bool{matches!(self,Self::Blend(_)|Self::Water)}
+    pub fn params(self,world:bool)->[f32;4]{
+        let (mode,cutoff)=match self{Self::Opaque=>(0.,0.),Self::Cutout(a)=>(1.,f32::from(a)/255.),Self::Blend(a)=>(2.,f32::from(a)/255.),Self::Water=>(3.,0.)};
+        [mode,cutoff,if world{1.}else{0.},0.]
+    }
+}
+pub struct Material { pub name:String, pub texture:Texture, pub mode:DrawMode }
 pub struct Mesh { pub vertices:Vec<Vertex>, pub indices:Vec<u32>, pub material:Material }
 impl Mesh {
     pub fn validate(&self) -> Result<(),String> {
@@ -27,7 +36,7 @@ impl Mesh {
             self.vertices.len()>2_000_000 || self.indices.len()>6_000_000 {
             return Err("invalid mesh counts".into());
         }
-        if self.vertices.iter().any(|v|v.position.iter().chain(v.uv.iter()).any(|x|!x.is_finite() || x.abs()>1.0e12)) {
+        if self.vertices.iter().any(|v|v.position.iter().chain(v.uv.iter()).chain(std::iter::once(&v.light)).any(|x|!x.is_finite() || x.abs()>1.0e12)) {
             return Err("invalid vertex coordinates".into());
         }
         if self.indices.iter().any(|&i|i as usize>=self.vertices.len()) { return Err("index out of range".into()); }
@@ -42,7 +51,7 @@ impl Scene {
         let mut total=0usize;
         for m in &self.meshes {
             m.validate()?;
-            total=total.checked_add(m.vertices.len()*20+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
+            total=total.checked_add(m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
             if total>384*1024*1024 { return Err("scene exceeds memory budget".into()); }
             for v in &m.vertices { for i in 0..3 { min[i]=min[i].min(v.position[i]); max[i]=max[i].max(v.position[i]); } }
         }
@@ -52,10 +61,10 @@ impl Scene {
     }
     pub fn demo() -> Self {
         Self { meshes:vec![Mesh { vertices:vec![
-            Vertex{position:[-1.,-1.,0.],uv:[0.,1.]},Vertex{position:[1.,-1.,0.],uv:[1.,1.]},
-            Vertex{position:[0.,1.,0.],uv:[0.5,0.]},Vertex{position:[0.,0.,1.],uv:[0.5,0.5]}],
+            Vertex{position:[-1.,-1.,0.],uv:[0.,1.],light:1.},Vertex{position:[1.,-1.,0.],uv:[1.,1.],light:1.},
+            Vertex{position:[0.,1.,0.],uv:[0.5,0.],light:1.},Vertex{position:[0.,0.,1.],uv:[0.5,0.5],light:1.}],
             indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
-            material:Material{name:"diagnostic".into(),texture:Texture{width:2,height:2,rgba:vec![230,180,90,255,50,100,150,255,50,100,150,255,230,180,90,255]}} }] }
+            material:Material{name:"diagnostic".into(),mode:DrawMode::Opaque,texture:Texture{width:2,height:2,rgba:vec![230,180,90,255,50,100,150,255,50,100,150,255,230,180,90,255]}} }] }
     }
 }
 #[cfg(test)]

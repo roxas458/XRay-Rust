@@ -18,3 +18,7 @@ Revision: fdf3e918bf42819250881fe12a6335ae63340d9b. Original copyright and MIT t
 ## Renderer dependencies (0.5.0)
 
 Optional Cargo dependencies: wgpu 0.19.4, winit 0.29.15, glam 0.27, pollster 0.3 and bytemuck 1.16, plus xrf-level at the existing pinned XRF revision. No vendoring or upstream commit import. Preserve all applicable licenses and generate a resolved dependency license inventory before distributing binaries.
+
+## Material integration (0.7.0)
+
+Optional xrf-material dependency at the existing pinned XRF Tools revision fdf3e918bf42819250881fe12a6335ae63340d9b. Original upstream license retained; no upstream history or game assets imported. Review resolved transitive licenses before distributing binaries.

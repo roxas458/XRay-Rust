@@ -1,19 +1,37 @@
 struct Camera { view_proj: mat4x4<f32>, }
+struct MaterialParams { values: vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var color_tex: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
-struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, }
-struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world_pos: vec3<f32>, }
+@group(1) @binding(2) var<uniform> material: MaterialParams;
+struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) light: f32, }
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world_pos: vec3<f32>, @location(2) light: f32, @location(3) depth: f32, }
 @vertex fn vs_main(v: In) -> Out {
     var o: Out;
     o.clip = camera.view_proj * vec4<f32>(v.position,1.0);
     o.uv = v.uv;
     o.world_pos = v.position;
+    o.light = v.light;
+    o.depth = o.clip.w;
     return o;
 }
 @fragment fn fs_main(v: Out) -> @location(0) vec4<f32> {
     let n = cross(dpdx(v.world_pos), dpdy(v.world_pos));
     let normal = n / max(length(n), 0.000001);
-    let light = 0.45 + 0.55 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))));
-    return vec4<f32>(textureSample(color_tex,color_sampler,v.uv).rgb * light,1.0);
+    let texel = textureSample(color_tex,color_sampler,v.uv);
+    let mode = material.values.x;
+    if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
+    let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(v.light,0.0,1.0);
+    var rgb = texel.rgb * light;
+    var alpha = 1.0;
+    if mode == 2.0 { alpha = texel.a; }
+    if mode == 3.0 {
+        rgb = mix(rgb,vec3<f32>(0.08,0.20,0.23),0.65);
+        alpha = 0.70;
+    }
+    if material.values.z > 0.5 {
+        let fog = smoothstep(350.0,2300.0,max(v.depth,0.0)) * 0.55;
+        rgb = mix(rgb,vec3<f32>(0.30,0.39,0.47),fog);
+    }
+    return vec4<f32>(rgb,alpha);
 }

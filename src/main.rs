@@ -143,10 +143,10 @@ fn run() -> Result<(), String> {
                     }
                     None=>("untextured".into(),Texture::white())
                 };
-                let vertices=m.positions.into_iter().zip(m.uv).map(|(position,uv)|Vertex{position,uv}).collect();
-                let mesh=Mesh{vertices,indices:m.indices,material:Material{name:material_name,texture}};
+                let vertices=m.positions.into_iter().zip(m.uv).map(|(position,uv)|Vertex{position,uv,light:1.}).collect();
+                let mesh=Mesh{vertices,indices:m.indices,material:Material{name:material_name,texture,mode:xray_rust::render::DrawMode::Opaque}};
                 mesh.validate()?;
-                total=total.checked_add(mesh.vertices.len()*20+mesh.indices.len()*4+mesh.material.texture.rgba.len()).ok_or("scene overflow")?;
+                total=total.checked_add(mesh.vertices.len()*std::mem::size_of::<Vertex>()+mesh.indices.len()*4+mesh.material.texture.rgba.len()).ok_or("scene overflow")?;
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
@@ -166,30 +166,68 @@ fn run() -> Result<(), String> {
         }
         #[cfg(all(feature="viewer",feature="native-xrf"))]
         Some("check-world") | Some("view-world") => {
-            use xray_rust::{render::{world::{Part,batch,texture_path},Vertex,Texture},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
+            use xray_rust::{render::{world::{Part,batch_quality,Quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
+            use std::collections::BTreeMap;
             let root=args.next().ok_or("missing game directory")?;
             let level=args.next().ok_or("missing level name")?;
             let level=level.to_str().ok_or("invalid level name")?;
+            let quality=match args.next(){None=>Quality::Low,Some(s)=>Quality::parse(s.to_str().ok_or("invalid quality")?)?};
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             let install=Installation::open(Path::new(&root))?;
             let world=install.load_world(level)?;
             println!("World {level}: {:?}",world.stats);
-            let parts=world.meshes.into_iter().map(|m|Part{
-                vertices:m.positions.into_iter().zip(m.uv).map(|(position,uv)|Vertex{position,uv}).collect(),
-                indices:m.indices,texture:m.texture.map(|s|texture_path(&s)).unwrap_or_default()
-            }).collect();
-            let (scene,missing)=batch(parts,|path|{
+            let read=|path:&str|->Result<Texture,String>{
                 let raw=install.read(path,MAX_RESOURCE)?;
                 let t=decode_texture(&raw,0)?;
                 Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
+            };
+            let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
+            let mut light_bytes=0usize;
+            let mut parts=Vec::new();
+            for entry in world.meshes{
+                let s=&world.surfaces[entry.surface];
+                let light=if let Some(path)=&s.lightmap {
+                    if !lightmaps.contains_key(path){
+                        let t=read(path).and_then(|t|shrink(t,512)).ok().filter(|t|light_bytes+t.rgba.len()<=32*1024*1024);
+                        if let Some(t)=&t{light_bytes+=t.rgba.len();}
+                        else{eprintln!("lightmap unavailable or over budget: {path}");}
+                        lightmaps.insert(path.clone(),t);
+                    }
+                    lightmaps.get(path).and_then(Option::as_ref)
+                }else{None};
+                let m=entry.mesh;
+                let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).map(|((position,uv),lm)|Vertex{
+                    position,uv,light:match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.}
+                }).collect();
+                let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
+                parts.push(Part{vertices,indices:m.indices,texture:entry.surface.to_string(),mode});
+            }
+            println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
+            drop(lightmaps);
+            let mut terrain_baked=0usize;
+            let mut terrain_fallback=0usize;
+            let (scene,missing)=batch_quality(parts,quality,|key|{
+                let id=key.parse::<usize>().map_err(|e|e.to_string())?;
+                let s=world.surfaces.get(id).ok_or("invalid surface")?;
+                let base=s.base.as_deref().and_then(|p|read(p).ok());
+                if s.terrain{
+                    let mask=s.mask.as_deref().and_then(|p|read(p).ok());
+                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.side())).ok()));
+                    if let Some(mask)=mask.as_ref(){
+                        if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.side()){terrain_baked+=1;return Ok(t);}
+                    }
+                    if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
+                }
+                if s.name.is_empty(){return Ok(Texture::white());}
+                base.ok_or_else(||format!("unresolved material {}",s.name))
             })?;
             let (center,radius)=scene.bounds()?;
-            println!("XRAY_WORLD: level={level}; batches={}; fallback={missing}; center={center:?}; radius={radius}",scene.meshes.len());
+            println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
             if command.as_deref().and_then(|a|a.to_str())==Some("view-world"){return xray_rust::render::gpu::run_world(scene);}
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world <game> <level> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world <game> <level> [low|medium|high] | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }
