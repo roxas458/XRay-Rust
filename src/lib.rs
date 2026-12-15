@@ -21,3 +21,5 @@ pub fn probe(root: &Path) -> Vec<(&'static str, bool)> {
 pub use xray_physics as physics;
 
 pub use xray_game as game;
+
+pub use xray_alife as alife;

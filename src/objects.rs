@@ -2,7 +2,7 @@
 use xray_rust::{game::{Kind,Entity},render::{Mesh,Material,DrawMode,Vertex,Texture,Scene,world::shrink,gpu::DoorPreview},physics::Session,upstream::native::{Installation,PreviewMesh,decode_texture,MAX_RESOURCE}};
 use std::{collections::BTreeMap,sync::Arc};
 
-fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:&mut BTreeMap<String,Arc<Texture>>,used:&mut usize)->Result<Mesh,String>{
+pub(crate) fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:&mut BTreeMap<String,Arc<Texture>>,used:&mut usize)->Result<Mesh,String>{
     let path=p.texture.as_deref().map(xray_rust::render::world::texture_path).unwrap_or_default();
     let texture=if path.is_empty(){Texture::white()}else{
         if !cache.contains_key(&path){

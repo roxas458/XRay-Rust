@@ -30,3 +30,7 @@ Rapier3D 0.22.0 (Dimforge and contributors), Apache-2.0, used as a Cargo depende
 ## Objects and animation (0.9.0)
 
 Optional xrf-spawn, xrf-chunk and xrf-visual dependencies at the existing pinned XRF Tools revision fdf3e918bf42819250881fe12a6335ae63340d9b. The original XRF license and authorship are retained; no upstream history or game assets imported. Transitive dependency review remains required before binary redistribution.
+
+## A-Life integration (0.10.0)
+
+Optional xrf-ltx-project dependency from the existing pinned XRF Tools revision fdf3e918bf42819250881fe12a6335ae63340d9b resolves inherited configuration sections from the mounted game data. Original upstream license and authorship remain intact. No imported upstream history or retail assets.

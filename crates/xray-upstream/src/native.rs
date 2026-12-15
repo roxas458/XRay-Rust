@@ -171,3 +171,5 @@ mod validation_tests {
 pub mod world;
 
 pub mod entities;
+
+pub mod alife;

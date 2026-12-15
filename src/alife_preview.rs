@@ -1,0 +1,47 @@
+use xray_rust::{alife::{Simulation,distance},game::Motion,render::{Scene,Vertex,gpu::live::{LivePreview,ActorVisual,Model,Clip}},upstream::native::{Installation,PreviewMesh}};
+use std::{collections::BTreeMap,sync::Arc};
+
+pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
+    let mut order=(0..sim.agents.len()).collect::<Vec<_>>();
+    order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)));
+    let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
+    let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
+    for index in order.into_iter().take(16){
+        let a=&sim.agents[index];
+        let reference=a.seed.visual.as_deref().or(fallback);
+        let Some(reference)=reference else{continue;};
+        let Ok(path)=install.resolve_model(reference) else{continue;};
+        if !models.contains_key(&path){
+            let value=(||{
+                let parts=install.object_meshes(&path).ok()?;
+                let count:usize=parts.iter().map(|p|p.positions.len()).sum();
+                if count==0||count>100_000{return None;}
+                let rest=parts.iter().map(|p|p.positions.clone()).collect();
+                let mut clips=[None,None,None];
+                for (i,name) in ["auto-idle","auto-walk","auto-run"].iter().enumerate(){
+                    if frame_bytes>=32*1024*1024{break;}
+                    let Ok(animation)=install.animate(&path,name) else{continue;};
+                    if animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
+                    let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
+                    if frame_bytes+bytes>32*1024*1024{continue;}
+                    frame_bytes+=bytes;
+                    clips[i]=Some(Clip{frames:animation.frames,seconds:animation.seconds});
+                }
+                Some((Arc::new(parts),Arc::new(Model{rest,clips})))
+            })();
+            models.insert(path.clone(),value);
+        }
+        let Some((parts,model))=models.get(&path).and_then(Option::as_ref) else{continue;};
+        let Ok(mut meshes)=parts.iter().map(|p|crate::objects::mesh(install,p,None,&mut textures,&mut texture_bytes)).collect::<Result<Vec<_>,_>>() else{continue;};
+        let cost:usize=meshes.iter().map(|m|m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).sum();
+        if geometry_bytes+cost>24*1024*1024||scene.meshes.len()+meshes.len()>4096{continue;}
+        for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=a.position[i];}}}
+        let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
+        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),elapsed:0.,motion:Motion::Idle});
+    }
+    scene.bounds()?;
+    // Initialise the visibility states before starting the renderer.
+    sim.advance(0.1,observer);
+    println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}",sim.agents.len(),visuals.len());
+    Ok(LivePreview{sim,visuals,upload_clock:0.})
+}

@@ -1,5 +1,7 @@
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod objects;
+#[cfg(all(feature="viewer",feature="native-xrf"))]
+mod alife_preview;
 use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
@@ -167,6 +169,20 @@ fn run() -> Result<(), String> {
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
         }
         #[cfg(feature="native-xrf")]
+        Some("check-alife")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level name")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let mut data=install.load_alife(level.to_str().ok_or("invalid level name")?)?;
+            let sim=&mut data.simulation;
+            println!("XRAY_ALIFE: game_vertices={}; ai_nodes={}; level_id={}; patrols={}; smart_terrains={}; squads={}; generated={}; unresolved_squads={}; agents={}; skipped_objects={}",data.game.vertices.len(),sim.nav.len(),data.level_id,sim.patrols.len(),sim.terrains.len(),data.squads,data.generated,data.unresolved_squads,sim.agents.len(),data.skipped_objects);
+            let before=sim.agents.iter().map(|a|a.position).collect::<Vec<_>>();
+            let observer=before.first().copied().unwrap_or([0.;3]);
+            for _ in 0..100{sim.advance(0.1,observer);}
+            let moved=sim.agents.iter().zip(&before).filter(|(a,b)|xray_rust::alife::distance(a.position,**b)>0.1).count();
+            println!("XRAY_ALIFE_SIM: simulated_seconds=10; moved={moved}; online={}; offline={}",sim.agents.iter().filter(|a|a.online).count(),sim.agents.iter().filter(|a|!a.online).count());
+        }
+        #[cfg(feature="native-xrf")]
         Some("check-spawn")=>{
             use xray_rust::{game::Kind,upstream::native::Installation};
             let root=args.next().ok_or("missing game directory")?;
@@ -217,16 +233,18 @@ fn run() -> Result<(), String> {
             if !session.player.grounded{return Err("player did not settle on static ground".into());}
         }
         #[cfg(all(feature="viewer",feature="native-xrf"))]
-        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") => {
+        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") | Some("play-alife") => {
             use xray_rust::{render::{world::{Part,batch_quality,Quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
             use std::collections::BTreeMap;
             let root=args.next().ok_or("missing game directory")?;
             let level=args.next().ok_or("missing level name")?;
             let level=level.to_str().ok_or("invalid level name")?;
             let quality=match args.next(){None=>Quality::Low,Some(s)=>Quality::parse(s.to_str().ok_or("invalid quality")?)?};
+            let alife_mode=command.as_deref().and_then(|a|a.to_str())==Some("play-alife");
+            let fallback=if alife_mode{args.next().map(|a|a.into_string().map_err(|_|"invalid preview model")).transpose()?}else{None};
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             let install=Installation::open(Path::new(&root))?;
-            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world")){
+            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife")){
                 let data=install.load_collision(level)?;
                 let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
                 let session=xray_rust::physics::Session::new(collision,&data.candidates)?;
@@ -283,6 +301,12 @@ fn run() -> Result<(), String> {
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
             if let Some(mut session)=session{
+                if alife_mode{
+                    let data=install.load_alife(level)?;
+                    // Keep the 0.9 placed-object preview separate to avoid duplicate explicit NPC visuals.
+                    let live=alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,fallback.as_deref())?;
+                    return xray_rust::render::gpu::play_alife(scene,session,Vec::new(),live);
+                }
                 if command.as_deref().and_then(|a|a.to_str())==Some("play-populated-world"){
                     let doors=objects::populate(&install,level,&mut scene,&mut session)?;
                     return xray_rust::render::gpu::play_populated(scene,session,doors);
@@ -293,7 +317,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn <game> <level> | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }
