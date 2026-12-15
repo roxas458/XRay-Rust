@@ -89,8 +89,9 @@ impl State {
     fn draw(&self)->Result<(),wgpu::SurfaceError>{
         if !self.drawable{return Ok(());}
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
-        let eye=self.center+dir*self.radius*self.zoom;
-        let vp=Mat4::perspective_rh(50f32.to_radians(),self.config.width as f32/self.config.height as f32,self.radius*0.01,self.radius*100.)
+        let aspect=self.config.width as f32/self.config.height as f32;
+        let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
+        let vp=Mat4::perspective_rh(50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
             *Mat4::look_at_rh(eye,self.center,Vec3::Y);
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let frame=self.surface.get_current_texture()?;
@@ -111,6 +112,7 @@ pub fn run(scene:Scene)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
     let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Model preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
     let mut state=pollster::block_on(State::new(window.clone(),scene))?;
+    let mut first_frame=true;
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_fatal=Arc::clone(&fatal);
     window.request_redraw();
@@ -125,7 +127,7 @@ pub fn run(scene:Scene)->Result<(),String>{
                     if let PhysicalKey::Code(k)=event.physical_key{if k==KeyCode::Escape{target.exit();}else{state.key(k);window.request_redraw();}}
                 }
                 WindowEvent::RedrawRequested=>match state.draw(){
-                    Ok(())=>{},
+                    Ok(())=>{if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }},
                     Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
                     Err(wgpu::SurfaceError::Timeout)=>eprintln!("surface timeout"),
                     Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();}

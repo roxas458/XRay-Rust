@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.5.1 — First Native Rendering Validation & Build Stability (experimental).**
+**0.5.2 — First Retail Model Rendering & Runtime Fixes (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -69,3 +69,7 @@ Use a real model path from your installation. Arrow keys orbit; W/S zoom; Escape
 ## Windows x64 validation
 
 See [Actions](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and [validation checklist](docs/validation-0.5.1.md). The workflow runs base and all-feature tests, compiles the release and uploads an experimental artifact on success. A queued workflow does not establish a successful build. Interactive rendering and retail resource tests are separate.
+
+## Retail validation
+
+Previous Windows validation failed at XRF checkout due to long paths. 0.5.2 shortens Cargo/target paths and adds strict asset diagnostics. See [retail validation](docs/validation-0.5.2.md). Use list-models to discover actual OGF paths and check-model to validate geometry and decode referenced DDS before launching view-model. Successful compilation and retail rendering are not yet established.

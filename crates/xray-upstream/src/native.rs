@@ -33,6 +33,10 @@ impl Archives {
 
 pub struct Installation { search: XraySearch }
 impl Installation {
+    pub fn model_paths(&self) -> Vec<String> {
+        let mut paths: Vec<String> = self.search.list_assets(xrf_vfs::XrayAssetType::Ogf).iter().map(|a| a.get_logical_path().as_str().to_owned()).collect();
+        paths.sort(); paths.dedup(); paths
+    }
     pub fn open(root: &Path) -> Result<Self, String> {
         let search = XraySearchPlan::new()
             .with_root_mode("game", root, XrayMountMode::Installation).map_err(err)?

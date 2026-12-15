@@ -16,9 +16,19 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
+      CARGO_HOME: 'D:\c'
+      CARGO_TARGET_DIR: 'D:\t'
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
     steps:
       - uses: actions/checkout@v4
+      - name: Configure short build paths
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:CARGO_HOME,$env:CARGO_TARGET_DIR,validation | Out-Null
+          git config --global core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CARGO_HOME=$env:CARGO_HOME" | Set-Content validation/build-paths.txt
+          "CARGO_TARGET_DIR=$env:CARGO_TARGET_DIR" | Add-Content validation/build-paths.txt
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: |
@@ -46,14 +56,16 @@ jobs:
       - name: CLI smoke and package
         shell: pwsh
         run: |
-          $exe = 'target/x86_64-pc-windows-msvc/release/xray-rust.exe'
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/xray-rust.exe'
           & $exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe check-demo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item $exe, README.md, LICENSE, AUTHORS.md, THIRD_PARTY_NOTICES.md, Cargo.lock package/
-          Copy-Item licenses, docs package/ -Recurse
+          Copy-Item licenses, docs, scripts package/ -Recurse
           Get-FileHash $exe -Algorithm SHA256 | Format-List | Out-File package/SHA256.txt
           'Experimental CI output; no interactive GPU or retail-game test; review dependency licenses before redistribution.' | Set-Content package/VALIDATION.txt
       - name: Upload diagnostics
@@ -66,6 +78,6 @@ jobs:
       - name: Upload experimental Windows x64
         uses: actions/upload-artifact@v4
         with:
-          name: XRay-Rust-0.5.1-Windows-x64-experimental
+          name: XRay-Rust-0.5.2-Windows-x64-experimental
           path: package/
           if-no-files-found: error

@@ -2,7 +2,8 @@ use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
-    match args.next().as_deref().and_then(|a| a.to_str()) {
+    let command = args.next();
+    match command.as_deref().and_then(|a| a.to_str()) {
         Some("probe") => {
             let path = args.next().ok_or("missing game directory")?;
             let root = Path::new(&path);
@@ -96,13 +97,28 @@ fn run() -> Result<(), String> {
                 _ => return Err("expected DDS, OGF or OMF".into()),
             }
         }
+        Some("check-demo") => {
+            let scene=xray_rust::render::Scene::demo();
+            let (center,radius)=scene.bounds()?;
+            println!("Synthetic scene: {} meshes; center={center:?}; radius={radius}",scene.meshes.len());
+        }
+        #[cfg(feature = "native-xrf")]
+        Some("list-models") => {
+            let root=args.next().ok_or("missing game directory")?;
+            let installation=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let paths=installation.model_paths();
+            println!("OGF models: {}",paths.len());
+            for path in paths.iter().take(100){println!("{path}");}
+            if paths.len()>100{println!("Showing first 100 paths.");}
+        }
         #[cfg(feature = "viewer")]
         Some("view-demo") => {
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             return xray_rust::render::gpu::run(xray_rust::render::Scene::demo());
         }
         #[cfg(all(feature = "viewer", feature = "native-xrf"))]
-        Some("view-model") => {
+        Some("view-model") | Some("check-model") => {
+            let strict = command.as_deref().and_then(|a|a.to_str())==Some("check-model");
             use xray_rust::{render::{Scene,Mesh,Vertex,Material,Texture},upstream::native};
             let root=args.next().ok_or("missing game directory")?;
             let name=args.next().ok_or("missing OGF path")?;
@@ -111,6 +127,8 @@ fn run() -> Result<(), String> {
             let mut resources=xray_rust::resources::ResourceManager::installation(Path::new(&root),16*1024*1024)?;
             let raw=native::preview_meshes(resources.load(name)?.to_vec())?;
             let mut meshes=Vec::new();
+            let mut textured=0usize;
+            let mut total=0usize;
             for m in raw {
                 let (material_name,texture)=match m.texture{
                     Some(t)=>{
@@ -119,16 +137,24 @@ fn run() -> Result<(), String> {
                         let prefix=if t.to_ascii_lowercase().starts_with("textures/"){""}else{"textures/"};
                         let path=format!("{prefix}{t}{suffix}");
                         match resources.texture(&path,0){
-                            Ok(img)=>(path,Texture{width:img.width,height:img.height,rgba:img.pixels}),
-                            Err(e)=>{eprintln!("texture unavailable {path}: {e}; using white fallback");(path,Texture::white())}
+                            Ok(img)=>{textured+=1;(path,Texture{width:img.width,height:img.height,rgba:img.pixels})},
+                            Err(e)=>{if strict{return Err(format!("texture unavailable {path}: {e}"));} eprintln!("texture unavailable {path}: {e}; using white fallback");(path,Texture::white())}
                         }
                     }
                     None=>("untextured".into(),Texture::white())
                 };
                 let vertices=m.positions.into_iter().zip(m.uv).map(|(position,uv)|Vertex{position,uv}).collect();
-                meshes.push(Mesh{vertices,indices:m.indices,material:Material{name:material_name,texture}});
+                let mesh=Mesh{vertices,indices:m.indices,material:Material{name:material_name,texture}};
+                mesh.validate()?;
+                total=total.checked_add(mesh.vertices.len()*20+mesh.indices.len()*4+mesh.material.texture.rgba.len()).ok_or("scene overflow")?;
+                if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
+                meshes.push(mesh);
             }
-            return xray_rust::render::gpu::run(Scene{meshes});
+            let scene=Scene{meshes};
+            let (center,radius)=scene.bounds()?;
+            println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
+            if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
+            return xray_rust::render::gpu::run(scene);
         }
         #[cfg(feature = "native-xrf")]
         Some("level-geometry")=>{
@@ -139,7 +165,7 @@ fn run() -> Result<(), String> {
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | viewer: view-demo | viewer+native-xrf: view-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }
