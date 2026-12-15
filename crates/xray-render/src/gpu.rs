@@ -8,6 +8,7 @@ use winit::{event::{Event, WindowEvent, ElementState, MouseButton, DeviceEvent},
 
 pub mod live;
 pub mod inventory;
+pub mod environment;
 
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
@@ -17,8 +18,8 @@ struct GpuMesh {
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
-    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,
-    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>,
+    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup, atmosphere:wgpu::Buffer,
+    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>,
 }
 fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
@@ -26,7 +27,7 @@ fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
         usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
 }
 impl State {
-    async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>)->Result<Self,String>{
+    async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>)->Result<Self,String>{
         let (center,radius)=scene.bounds()?;
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
         let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
@@ -42,9 +43,10 @@ impl State {
         let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:80,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
-            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
-        let camera_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&camera_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()}]});
+            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
+        let camera_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&camera_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:atmosphere.as_entire_binding()}]});
         let material_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("material layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
@@ -86,7 +88,7 @@ impl State {
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
         let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
         let playing=player.is_some();
-        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory})
+        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -128,6 +130,7 @@ impl State {
             }
             session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft),crouch:self.held.contains(&KeyCode::ControlLeft),jump:std::mem::take(&mut self.jump)});
             self.eye=Vec3::from_array(session.player.eye());
+            if let Some(e)=self.environment.as_mut(){e.advance(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded);}
             if let Some(live)=self.live.as_mut(){live.advance(dt,session.player.feet,&mut self.meshes,&self.queue);}
             return;
         }
@@ -178,12 +181,22 @@ impl State {
                 *Mat4::look_at_rh(eye,self.center,Vec3::Y)
         };
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
+        let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
+        let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.]];
+        if let Some(e)=self.environment.as_ref(){
+            let s=e.sample();
+            // The authored sky color is a multiplier, so use a neutral sky base.
+            clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
+            env=[[s.fog[0],s.fog[1],s.fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),s.fog_distance,s.rain,1.],
+                 [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.]];
+        }
+        self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&env));
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
         let mut enc=self.device.create_command_encoder(&Default::default());
         {
             let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("model preview"),
-                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}}),store:wgpu::StoreOp::Store}})],
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(clear),store:wgpu::StoreOp::Store}})],
                 depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Discard}),stencil_ops:None}),
                 occlusion_query_set:None,timestamp_writes:None});
             pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.camera_group,&[]);
@@ -197,23 +210,24 @@ impl State {
         self.queue.submit(Some(enc.finish()));frame.present();Ok(())
     }
 }
-pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false,None,None,Vec::new(),None,None)}
-pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true,None,None,Vec::new(),None,None)}
-pub fn play_world(scene:Scene,session:Session)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None)}
+pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false,None,None,Vec::new(),None,None,None)}
+pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true,None,None,Vec::new(),None,None,None)}
+pub fn play_world(scene:Scene,session:Session)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,None)}
 pub struct DoorPreview{pub id:u32,pub min:[f32;3],pub max:[f32;3],pub meshes:Vec<usize>,pub collider:xray_physics::ObjectCollider,pub open:bool}
 impl DoorPreview{fn center(&self)->[f32;3]{std::array::from_fn(|i|(self.min[i]+self.max[i])*0.5)}}
 struct Playback{frames:Vec<Vec<Vec<[f32;3]>>>,seconds:f32,elapsed:f32,last:Option<usize>}
 pub fn run_animated(scene:Scene,frames:Vec<Vec<Vec<[f32;3]>>>,seconds:f32)->Result<(),String>{
     if frames.is_empty()||!seconds.is_finite()||seconds<=0.||frames.iter().any(|f|f.len()!=scene.meshes.len()||f.iter().zip(&scene.meshes).any(|(p,m)|p.len()!=m.vertices.len()||p.iter().flatten().any(|v|!v.is_finite()))){return Err("invalid animation frames".into());}
-    run_mode(scene,false,None,Some(Playback{frames,seconds,elapsed:0.,last:None}),Vec::new(),None,None)
+    run_mode(scene,false,None,Some(Playback{frames,seconds,elapsed:0.,last:None}),Vec::new(),None,None,None)
 }
-pub fn play_populated(scene:Scene,session:Session,doors:Vec<DoorPreview>)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,None,None)}
-pub fn play_alife(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,Some(live),None)}
-pub fn play_inventory(scene:Scene,session:Session,view:inventory::InventoryView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,Some(view))}
-fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>)->Result<(),String>{
+pub fn play_populated(scene:Scene,session:Session,doors:Vec<DoorPreview>)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,None,None,None)}
+pub fn play_alife(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,Some(live),None,None)}
+pub fn play_inventory(scene:Scene,session:Session,view:inventory::InventoryView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,Some(view),None)}
+pub fn play_environment(scene:Scene,session:Session,view:environment::EnvironmentView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,Some(view))}
+fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
     let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Scene preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
-    let mut state=pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory))?;
+    let mut state=pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment))?;
     let mut first_frame=true;
     let mut title_time=Instant::now();
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -233,7 +247,7 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                         title_time=Instant::now();
                         if let (Some(i),Some(p))=(state.inventory.as_ref(),state.player.as_ref()){
                             window.set_title(&i.title(p.player.vitals.health(),p.player.vitals.stamina()));
-                        }
+                        }else if let Some(e)=state.environment.as_ref(){window.set_title(&e.title());}
                     }
                     if state.drawable{window.request_redraw();}
                 },
@@ -256,6 +270,10 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                                 if fresh && state.player.is_some(){
                                     if k==KeyCode::Space{state.jump=true;}
                                     if k==KeyCode::KeyE{state.interact();}
+                                    if let Some(e)=state.environment.as_mut(){
+                                        if k==KeyCode::KeyT{e.skip_hour();}
+                                        if k==KeyCode::KeyJ||k==KeyCode::KeyK{e.action(k==KeyCode::KeyK,(state.eye+Vec3::new(0.,0.,-2.)).to_array());}
+                                    }
                                     if matches!(k,KeyCode::KeyF|KeyCode::KeyG|KeyCode::KeyI){state.inventory_key(k);}
                                     if k==KeyCode::KeyR{if let Some(s)=state.player.as_mut(){s.reset();state.eye=Vec3::from_array(s.player.eye());}}
                                 }

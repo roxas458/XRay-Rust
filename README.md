@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.12.0 — Native Inventory, Items & Gameplay Interaction (experimental).**
+**0.13.0 — Native Audio, Weather & Environmental Simulation (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -132,3 +132,12 @@ Inspect authored items and containers, then test pickup/drop, equipment, storage
     xray-rust.exe play-inventory "C:/Games/STALKER" zaton low
 
 The separate world inventory preview shows a bounded set of nearby ground items. F picks the nearest rendered item within reach, G drops the last picked item, I prints the bag. The window title shows weight, health and stamina. Trading, storage and equipment remain console-only; no retail HUD, item rigid bodies or save persistence yet.
+
+## Audio and environment preview
+
+    xray-rust.exe list-weather "C:/Games/STALKER"
+    xray-rust.exe list-sounds "C:/Games/STALKER" step
+    xray-rust.exe check-sound "C:/Games/STALKER" <ogg-reference>
+    xray-rust.exe play-environment "C:/Games/STALKER" zaton low <cycle> 18
+
+Replace placeholders with discovered retail references. Optional step, interaction and voice OGG references follow the hour (use - to omit one). T advances the clock by an hour, J plays the selected interaction sound, K previews the selected voice. Footsteps use grounded movement distance, ambient sounds use weather references. Separate preview, not full original gameplay or NPC dialogue playback. See [environment and audio notes](docs/audio-weather-preview.md). No build has been run for 0.13.0.

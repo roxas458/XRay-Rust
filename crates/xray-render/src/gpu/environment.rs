@@ -1,0 +1,43 @@
+use xray_audio::{Bank,Footsteps,weather::{Cycle,Clock,Sample},playback::Audio};
+pub struct EnvironmentView{
+    cycle:Cycle,clock:Clock,bank:Bank,audio:Option<Audio>,steps:Footsteps,
+    step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,
+}
+impl EnvironmentView{
+    pub fn new(cycle:Cycle,clock:Clock,bank:Bank,step:Option<String>,interaction:Option<String>,voice:Option<String>)->Self{
+        let audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};
+        Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0}
+    }
+    pub fn sample(&self)->Sample{self.cycle.sample(self.clock.seconds())}
+    pub fn advance(&mut self,dt:f32,eye:[f32;3],yaw:f32,feet:[f32;3],grounded:bool){
+        self.clock.advance(dt);
+        let sample=self.sample();
+        if let Some(audio)=self.audio.as_mut(){
+            audio.listener(eye,yaw);
+            if self.steps.update(feet,grounded){
+                if let Some(key)=self.step.as_deref(){let _=audio.play(&self.bank,key,None,0.25);}
+            }
+            self.timer-=dt;
+            if self.timer<=0.{
+                self.timer=8.;
+                let sounds=&self.cycle.keys()[sample.key].sounds;
+                if !sounds.is_empty(){
+                    let key=&sounds[self.index%sounds.len()];self.index=self.index.wrapping_add(1);
+                    let angle=self.index as f32*2.399963;
+                    let p=[eye[0]+angle.cos()*12.,eye[1]+1.,eye[2]+angle.sin()*12.];
+                    let _=audio.play(&self.bank,key,Some(p),0.25);
+                }
+            }
+        }
+    }
+    pub fn action(&mut self,voice:bool,position:[f32;3]){
+        if let (Some(a),Some(key))=(self.audio.as_mut(),if voice{self.voice.as_deref()}else{self.interaction.as_deref()}){
+            let _=a.play(&self.bank,key,Some(position),0.35);
+        }
+    }
+    pub fn skip_hour(&mut self){self.clock.skip_hour();}
+    pub fn title(&self)->String{
+        let seconds=self.clock.seconds() as u32;
+        format!("XRay-Rust {} | {} | {:02}:{:02} | rain {:.0}% | T +1h / J sound / K voice",env!("CARGO_PKG_VERSION"),self.cycle.name,seconds/3600,seconds%3600/60,self.sample().rain*100.)
+    }
+}

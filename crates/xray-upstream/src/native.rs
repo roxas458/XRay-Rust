@@ -177,3 +177,5 @@ pub mod alife;
 pub mod story;
 
 pub mod inventory;
+
+pub mod environment;

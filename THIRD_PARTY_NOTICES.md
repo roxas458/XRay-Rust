@@ -38,3 +38,7 @@ Optional xrf-ltx-project dependency from the existing pinned XRF Tools revision 
 ## Story integration (0.11.0)
 
 mlua 0.9.9 (MIT; https://github.com/mlua-rs/mlua/tree/v0.9.9) with vendored LuaJIT (MIT; https://luajit.org/). Optional xrf-dialog and xrf-xml from the existing pinned XRF revision fdf3e918bf42819250881fe12a6335ae63340d9b. Dependencies are fetched by Cargo, not copied into this repository. Preserve all resolved third-party copyright and license notices before binary redistribution. No upstream commit import or original game scripts/text bundled.
+
+## Audio and weather (0.13.0)
+
+Kira 0.9.6 (Andrew Minnich and contributors; MIT OR Apache-2.0; https://github.com/tesselode/kira/tree/v0.9.6), optional CPAL output and Symphonia OGG/Vorbis decoding. Optional xrf-environment and xrf-engine-target at the existing XRF revision fdf3e918bf42819250881fe12a6335ae63340d9b. Original upstream attribution is retained; no retail audio or configuration files included. Review and include resolved transitive notices before distributing binaries.

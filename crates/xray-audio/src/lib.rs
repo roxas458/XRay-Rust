@@ -1,0 +1,65 @@
+#![forbid(unsafe_code)]
+use std::{collections::BTreeMap,io::Cursor};
+use kira::sound::static_sound::StaticSoundData;
+pub mod weather;
+#[cfg(feature="output")]
+pub mod playback;
+
+pub const MAX_OGG:usize=8*1024*1024;
+pub const MAX_FRAMES:usize=48_000*90;
+pub fn decode(bytes:Vec<u8>)->Result<StaticSoundData,String>{
+    if bytes.len()>MAX_OGG||!bytes.starts_with(b"OggS"){return Err("invalid or oversized OGG".into());}
+    // Check granule positions before decoding to reject very long trusted game assets.
+    let mut at=0;let mut pages=0;let mut serial=None;
+    while at<bytes.len(){
+        let h=bytes.get(at..at+27).ok_or("truncated OGG page")?;
+        if &h[..4]!=b"OggS"||h[4]!=0{return Err("invalid OGG page".into());}
+        let stream=u32::from_le_bytes(h[14..18].try_into().unwrap());
+        if serial.is_some_and(|s|s!=stream){return Err("multiple OGG streams unsupported".into());}
+        serial=Some(stream);
+        let granule=u64::from_le_bytes(h[6..14].try_into().unwrap());
+        if granule!=u64::MAX&&granule>MAX_FRAMES as u64{return Err("OGG frame budget exceeded".into());}
+        let n=h[26] as usize;
+        let lacing=bytes.get(at+27..at+27+n).ok_or("truncated OGG lacing")?;
+        let body:usize=lacing.iter().map(|&x|usize::from(x)).sum();
+        at=at.checked_add(27+n+body).ok_or("OGG length overflow")?;
+        if at>bytes.len(){return Err("truncated OGG payload".into());}
+        pages+=1;if pages>100_000{return Err("OGG page budget exceeded".into());}
+    }
+    let sound=StaticSoundData::from_cursor(Cursor::new(bytes)).map_err(|e|format!("{e:?}"))?;
+    if sound.sample_rate==0||sound.sample_rate>192_000||sound.frames.is_empty()||sound.frames.len()>MAX_FRAMES{return Err("decoded sound exceeds budget".into());}
+    Ok(sound)
+}
+pub struct Bank{clips:BTreeMap<String,StaticSoundData>,bytes:usize,budget:usize}
+impl Bank{
+    pub fn new(budget:usize)->Self{Self{clips:BTreeMap::new(),bytes:0,budget:budget.min(64*1024*1024)}}
+    pub fn insert(&mut self,key:String,data:StaticSoundData)->Result<(),String>{
+        if self.clips.contains_key(&key){return Ok(());}
+        let cost=data.frames.len().checked_mul(std::mem::size_of::<kira::frame::Frame>()).ok_or("audio size overflow")?;
+        if self.clips.len()>=256||self.bytes+cost>self.budget{return Err("audio cache budget exceeded".into());}
+        self.bytes+=cost;self.clips.insert(key,data);Ok(())
+    }
+    pub fn get(&self,key:&str)->Option<&StaticSoundData>{self.clips.get(key)}
+    pub fn len(&self)->usize{self.clips.len()}
+    pub fn bytes(&self)->usize{self.bytes}
+}
+#[derive(Default)]
+pub struct Footsteps{last:Option<[f32;3]>,distance:f32}
+impl Footsteps{
+    pub fn update(&mut self,p:[f32;3],grounded:bool)->bool{
+        if p.iter().any(|v|!v.is_finite()){self.last=None;self.distance=0.;return false;}
+        let old=self.last.replace(p);
+        if !grounded{self.distance=0.;return false;}
+        let Some(old)=old else{return false;};
+        let d=((p[0]-old[0]).powi(2)+(p[2]-old[2]).powi(2)).sqrt();
+        if d>2.{self.distance=0.;return false;}
+        self.distance+=d;if self.distance>=0.85{self.distance%=0.85;true}else{false}
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn rejects_bad_ogg(){assert!(decode(vec![0;30]).is_err());assert!(decode(b"OggS".to_vec()).is_err());}
+    #[test]fn footsteps_ground_only(){let mut f=Footsteps::default();assert!(!f.update([0.;3],true));assert!(!f.update([0.5,0.,0.],true));assert!(f.update([1.,0.,0.],true));assert!(!f.update([2.,0.,0.],false));}
+    #[test]fn no_teleport_step(){let mut f=Footsteps::default();f.update([0.;3],true);assert!(!f.update([20.,0.,0.],true));}
+}

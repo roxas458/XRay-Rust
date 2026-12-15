@@ -1,3 +1,5 @@
+#[cfg(all(feature="viewer",feature="native-xrf"))]
+mod environment_preview;
 #[cfg(feature="native-xrf")]
 mod story_preview;
 #[cfg(feature="native-xrf")]
@@ -175,6 +177,24 @@ fn run() -> Result<(), String> {
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
         }
         #[cfg(feature="native-xrf")]
+        Some("list-sounds") | Some("list-weather") | Some("check-sound")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            match command.as_deref().and_then(|a|a.to_str()){
+                Some("list-sounds")=>{
+                    let filter=args.next().map(|a|a.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                    let paths=install.sound_paths();println!("OGG assets: {}",paths.len());
+                    for p in paths.iter().filter(|p|p.to_ascii_lowercase().contains(&filter)).take(200){println!("{p}");}
+                }
+                Some("list-weather")=>for cycle in install.weather_cycles()?{println!("{cycle}");},
+                _=>{
+                    let name=args.next().ok_or("missing OGG reference")?;
+                    let sound=xray_rust::audio::decode(install.sound_bytes(name.to_str().ok_or("invalid OGG reference")?)?)?;
+                    println!("XRAY_AUDIO: sample_rate={}; frames={}; seconds={:.2}",sound.sample_rate,sound.frames.len(),sound.duration().as_secs_f32());
+                }
+            }
+        }
+        #[cfg(feature="native-xrf")]
         Some("check-inventory") | Some("inventory-preview")=>{
             let root=args.next().ok_or("missing game directory")?;
             let level=args.next().ok_or("missing level name")?;
@@ -310,7 +330,7 @@ fn run() -> Result<(), String> {
             if !session.player.grounded{return Err("player did not settle on static ground".into());}
         }
         #[cfg(all(feature="viewer",feature="native-xrf"))]
-        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") | Some("play-alife") | Some("play-inventory") => {
+        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") | Some("play-alife") | Some("play-inventory") | Some("play-environment") => {
             use xray_rust::{render::{world::{Part,batch_quality,Quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
             use std::collections::BTreeMap;
             let root=args.next().ok_or("missing game directory")?;
@@ -318,10 +338,18 @@ fn run() -> Result<(), String> {
             let level=level.to_str().ok_or("invalid level name")?;
             let quality=match args.next(){None=>Quality::Low,Some(s)=>Quality::parse(s.to_str().ok_or("invalid quality")?)?};
             let alife_mode=command.as_deref().and_then(|a|a.to_str())==Some("play-alife");
+            let environment_mode=command.as_deref().and_then(|a|a.to_str())==Some("play-environment");
+            let env_args=if environment_mode{
+                let cycle=args.next().ok_or("missing weather cycle; use list-weather")?.into_string().map_err(|_|"invalid cycle")?;
+                let hour=args.next().ok_or("missing game hour")?.to_string_lossy().parse::<f32>().map_err(|_|"invalid game hour")?;
+                let mut clips=[None,None,None];
+                for c in &mut clips{if let Some(a)=args.next(){let s=a.into_string().map_err(|_|"invalid sound reference")?;if s!="-"{*c=Some(s);}}}
+                Some((cycle,hour,clips))
+            }else{None};
             let fallback=if alife_mode{args.next().map(|a|a.into_string().map_err(|_|"invalid preview model")).transpose()?}else{None};
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             let install=Installation::open(Path::new(&root))?;
-            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife"|"play-inventory")){
+            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife"|"play-inventory"|"play-environment")){
                 let data=install.load_collision(level)?;
                 let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
                 let session=xray_rust::physics::Session::new(collision,&data.candidates)?;
@@ -378,6 +406,10 @@ fn run() -> Result<(), String> {
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
             if let Some(mut session)=session{
+                if let Some((cycle,hour,clips))=env_args{
+                    let view=environment_preview::attach(&install,level,&cycle,hour,clips)?;
+                    return xray_rust::render::gpu::play_environment(scene,session,view);
+                }
                 if command.as_deref().and_then(|a|a.to_str())==Some("play-inventory"){
                     let view=item_world::attach(&install,level,&mut scene,session.player.feet)?;
                     return xray_rust::render::gpu::play_inventory(scene,session,view);
@@ -398,7 +430,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | native-xrf: list-sounds <game> [filter] | list-weather <game> | check-sound <game> <ogg> | viewer+native-xrf: play-environment <game> <level> <quality> <cycle> <hour> [step|-] [interaction|-] [voice|-] | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

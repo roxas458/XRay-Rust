@@ -1,0 +1,51 @@
+use super::{Installation,err};
+use xrf_vfs::XrayAssetType;
+use xrf_environment::{EnvironmentReader,WeatherDescriptor,AmbientKey,SoundChannelKey};
+use xrf_engine_target::XrayEngine;
+use xrf_ltx_project::{LtxProject,LtxProjectOptions};
+use xray_audio::{weather::{Cycle,Keyframe},decode,MAX_OGG,Bank};
+
+impl Installation{
+    pub fn sound_paths(&self)->Vec<String>{
+        let mut paths=self.search.list_assets(XrayAssetType::Ogg).iter().map(|a|a.get_logical_path().as_str().to_owned()).collect::<Vec<_>>();
+        paths.sort();paths.dedup();paths
+    }
+    pub fn sound_bytes(&self,reference:&str)->Result<Vec<u8>,String>{
+        let r=self.search.resolve(XrayAssetType::Ogg,reference).map_err(err)?;
+        let p=r.get_asset().ok_or("OGG not found")?.get_logical_path().as_str().to_owned();
+        self.read(&p,MAX_OGG)
+    }
+    pub fn cache_sound(&self,bank:&mut Bank,name:&str)->Result<(),String>{
+        if bank.get(name).is_some(){return Ok(());}
+        bank.insert(name.to_owned(),decode(self.sound_bytes(name)?)?)
+    }
+    pub fn weather_cycles(&self)->Result<Vec<String>,String>{
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let catalog=EnvironmentReader::read(&project,XrayEngine::Vanilla).map_err(err)?;
+        println!("Environment configs: {}; findings: {}",catalog.configs.len(),catalog.findings.len());
+        Ok(catalog.cycles.into_iter().map(|c|c.name).collect())
+    }
+    pub fn weather_cycle(&self,level:&str,name:&str)->Result<Cycle,String>{
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let engine=XrayEngine::Vanilla;
+        let catalog=EnvironmentReader::read(&project,engine).map_err(err)?;
+        let cycle=catalog.find_cycle(name).ok_or("weather cycle not found; use list-weather")?;
+        let mut keys=Vec::new();
+        for k in &cycle.keyframes{
+            let d=WeatherDescriptor::new(k,engine);
+            let mut sounds=Vec::new();
+            if let Some(a)=d.ambient.as_deref().and_then(|n|catalog.find_level_ambient(level,n)){
+                for channel in AmbientKey::list_channels(a,engine){
+                    if let Some(c)=catalog.find_sound_channel(channel){
+                        for s in c.get_list(SoundChannelKey::Sounds){
+                            if sounds.len()<64&&!sounds.iter().any(|v|v==s){sounds.push(s.to_owned());}
+                        }
+                    }
+                }
+            }
+            keys.push(Keyframe{time:d.time as f32,sky:d.sky_color,fog:d.fog_color,fog_density:d.fog_density,fog_distance:d.fog_distance,
+                ambient:std::array::from_fn(|i|d.ambient_color[i]+d.hemi_color[i]*0.5),sun:d.sun_color,direction:d.sun_direction.unwrap_or([0.,-1.,0.]),rain:d.rain_density,sounds});
+        }
+        Cycle::new(name.into(),keys)
+    }
+}

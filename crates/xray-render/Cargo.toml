@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-gpu = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck", "dep:glam", "dep:xray-physics", "dep:xray-alife", "dep:xray-game", "dep:xray-script"]
+gpu = ["dep:wgpu", "dep:winit", "dep:pollster", "dep:bytemuck", "dep:glam", "dep:xray-physics", "dep:xray-alife", "dep:xray-game", "dep:xray-script", "dep:xray-audio", "xray-audio/output"]
 
 [dependencies]
 wgpu = { version = "=0.19.4", optional = true }
@@ -18,3 +18,4 @@ xray-physics = { path = "../xray-physics", optional = true }
 xray-alife = { path = "../xray-alife", optional = true }
 xray-game = { path = "../xray-game", optional = true }
 xray-script = { path = "../xray-script", optional = true }
+xray-audio = { path = "../xray-audio", optional = true }

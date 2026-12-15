@@ -1,0 +1,13 @@
+[package]
+name = "xray-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+output = ["kira/cpal", "dep:mint"]
+
+[dependencies]
+kira = { version = "=0.9.6", default-features = false, features = ["ogg"] }
+mint = { version = "0.5", optional = true }

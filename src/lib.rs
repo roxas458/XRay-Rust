@@ -25,3 +25,5 @@ pub use xray_game as game;
 pub use xray_alife as alife;
 
 pub use xray_script as script;
+
+pub use xray_audio as audio;

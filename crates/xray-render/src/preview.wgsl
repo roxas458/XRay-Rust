@@ -1,6 +1,8 @@
 struct Camera { view_proj: mat4x4<f32>, }
 struct MaterialParams { values: vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, }
+@group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 @group(1) @binding(0) var color_tex: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var<uniform> material: MaterialParams;
@@ -23,6 +25,11 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(v.light,0.0,1.0);
     var rgb = texel.rgb * light;
+    if atmosphere.distance.w > 0.5 {
+        let sun = max(dot(normal,-normalize(atmosphere.direction.xyz)),0.0);
+        rgb = texel.rgb * (atmosphere.ambient.rgb + atmosphere.sun.rgb*sun) * clamp(v.light,0.0,1.0);
+        rgb *= 1.0 - 0.18*atmosphere.distance.z;
+    }
     var alpha = 1.0;
     if mode == 2.0 { alpha = texel.a; }
     if mode == 3.0 {
@@ -30,8 +37,8 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         alpha = 0.70;
     }
     if material.values.z > 0.5 {
-        let fog = smoothstep(350.0,2300.0,max(v.depth,0.0)) * 0.55;
-        rgb = mix(rgb,vec3<f32>(0.30,0.39,0.47),fog);
+        let fog = smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(v.depth,0.0)) * atmosphere.fog.w;
+        rgb = mix(rgb,atmosphere.fog.rgb,fog);
     }
     return vec4<f32>(rgb,alpha);
 }
