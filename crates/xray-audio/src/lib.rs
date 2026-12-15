@@ -35,7 +35,7 @@ impl Bank{
     pub fn new(budget:usize)->Self{Self{clips:BTreeMap::new(),bytes:0,budget:budget.min(64*1024*1024)}}
     pub fn insert(&mut self,key:String,data:StaticSoundData)->Result<(),String>{
         if self.clips.contains_key(&key){return Ok(());}
-        let cost=data.frames.len().checked_mul(std::mem::size_of::<kira::frame::Frame>()).ok_or("audio size overflow")?;
+        let cost=std::mem::size_of_val(data.frames.as_ref());
         if self.clips.len()>=256||self.bytes+cost>self.budget{return Err("audio cache budget exceeded".into());}
         self.bytes+=cost;self.clips.insert(key,data);Ok(())
     }
