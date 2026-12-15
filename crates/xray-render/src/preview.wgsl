@@ -26,8 +26,10 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(v.light,0.0,1.0);
     var rgb = texel.rgb * light;
     if atmosphere.distance.w > 0.5 {
-        let sun = max(dot(normal,-normalize(atmosphere.direction.xyz)),0.0);
-        rgb = texel.rgb * (atmosphere.ambient.rgb + atmosphere.sun.rgb*sun) * clamp(v.light,0.0,1.0);
+        // Two-sided preview surfaces need consistent diffuse shading.
+        let sun = abs(dot(normal,-normalize(atmosphere.direction.xyz)));
+        let illumination = max(atmosphere.ambient.rgb + atmosphere.sun.rgb*sun,vec3<f32>(0.045));
+        rgb = texel.rgb * illumination * clamp(v.light,0.0,1.0);
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     var alpha = 1.0;

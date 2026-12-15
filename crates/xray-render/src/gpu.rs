@@ -208,8 +208,9 @@ impl State {
             let camera_pos=if self.free{self.eye}else{eye};
             let mut ordered:Vec<_>=self.meshes.iter().filter(|m|m.transparent&&!m.hidden).collect();
             ordered.sort_by(|a,b|b.center.distance_squared(camera_pos).total_cmp(&a.center.distance_squared(camera_pos)));
+            let mut blending=false;
             for m in self.meshes.iter().filter(|m|!m.transparent&&!m.hidden).chain(ordered){
-                pass.set_pipeline(if m.transparent{&self.transparent_pipeline}else{&self.pipeline});
+                if m.transparent&&!blending{pass.set_pipeline(&self.transparent_pipeline);blending=true;}
                 pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);}
         }
         let mut commands=Vec::new();

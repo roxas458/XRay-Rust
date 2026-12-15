@@ -14,7 +14,9 @@ impl Installation{
         let mut reader=ChunkReader::from_vec(bytes).map_err(err)?;
         let chunks=reader.read_children().map_err(err)?;
         let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
-        let mut registry=Registry::default();let mut invalid=0;
+        let project=xrf_ltx_project::LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),xrf_ltx_project::LtxProjectOptions::default()).ok();
+        let system=project.as_ref().and_then(|p|p.system_ltx().ok());
+        let mut registry=Registry::default();let mut invalid=0;let mut config_visuals=0usize;let mut props=0usize;let mut doors=0usize;
         for (i,o) in placed.objects.into_iter().enumerate(){
             let h=&o.header;
             let class=o.inherited.get_class();
@@ -23,20 +25,26 @@ impl Installation{
                 AlifeClass::SeActor=>Kind::Actor,
                 AlifeClass::SimSquadScripted=>Kind::Squad,
                 AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader=>Kind::Npc,
-                AlifeClass::CseAlifeObjectPhysic|AlifeClass::CseAlifePhSkeletonObject|AlifeClass::CseAlifeDynamicObjectVisual=>{
+                AlifeClass::CseAlifeObjectPhysic|AlifeClass::CseAlifePhSkeletonObject|AlifeClass::CseAlifeDynamicObjectVisual|AlifeClass::CseAlifeObjectHangingLamp|AlifeClass::CseAlifeObjectBreakable|AlifeClass::CseAlifeInventoryBox=>{
                     if door_name.contains("door") {Kind::Door}else{Kind::Prop}
                 }
                 c if c.is_inventory_item()=>Kind::Item,
                 _=>Kind::Other,
             };
             let transform=VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix();
-            let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned);
+            let visual=o.inherited.get_visual().filter(|s|!s.trim().is_empty()).map(str::to_owned).or_else(||{
+                let v=system.as_ref().and_then(|c|c.ltx.get_from(&h.section,"visual")).map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned);
+                if v.is_some(){config_visuals+=1;}v
+            });
+            if kind==Kind::Prop&&visual.is_some(){props+=1;}
+            if kind==Kind::Door&&visual.is_some(){doors+=1;}
             let e=Entity{id:i as u32,spawn_id:h.spawn_id,section:h.section.clone(),name:h.name.clone(),kind,
                 position:[h.position.x,h.position.y,h.position.z],transform,visual,
                 health:o.inherited.get_creature().map(|c|c.update_health).filter(|v|v.is_finite()),
                 attached:h.has_parent(),life:Life::Offline};
             if registry.insert(e).is_err(){invalid+=1;}
         }
+        println!("XRAY_ENTITY_MODELS: props={props}; doors={doors}; config_visuals={config_visuals}");
         Ok(SpawnReport{registry,total:placed.total,skipped:placed.skipped.len(),invalid})
     }
     pub fn resolve_model(&self,reference:&str)->Result<String,String>{

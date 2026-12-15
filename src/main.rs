@@ -435,7 +435,7 @@ fn run() -> Result<(), String> {
                     if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
                 }
                 if s.name.is_empty(){return Ok(Texture::white());}
-                base.ok_or_else(||format!("unresolved material {}",s.name))
+                base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());

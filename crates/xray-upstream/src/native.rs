@@ -252,3 +252,5 @@ mod spawn_resolution_tests {
         assert!(select_all_spawn(&["a\\all.spawn".into(),"b\\all.spawn".into()]).is_err());
     }
 }
+
+mod retail_compat;

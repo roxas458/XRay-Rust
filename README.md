@@ -160,3 +160,7 @@ This version adds a synthetic inventory/Lua/save roundtrip smoke command, disk s
 ## 0.15.2 — Retail spawn resolution fix
 
 Use the mounted logical path for `all.spawn` in the entity, inventory and A-Life readers. Generic asset-reference resolution does not support Spawn. Adds regression tests and an `XRAY_SPAWN_RESOURCE` diagnostic. Retail session still requires local validation.
+
+## 0.15.3 — Retail Rendering, NPC & Resource Compatibility Fixes
+
+Import explicit startup squads from local simulation.ltx, look up character profile visuals, retry retail XML string tables with literal ampersands repaired, redistribute texture budget across materials, and report unique unresolved audio references. The Windows workflow is manual-only. No compilation or retail test has been run for this revision. See docs/retail-compatibility.md.

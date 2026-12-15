@@ -11,7 +11,8 @@ impl Installation{
         paths.sort();paths.dedup();paths
     }
     pub fn sound_bytes(&self,reference:&str)->Result<Vec<u8>,String>{
-        let r=self.search.resolve(XrayAssetType::Ogg,reference).map_err(err)?;
+        let reference=XrayAssetType::sound_reference_name(reference.trim().trim_matches('"'));
+        let r=self.search.resolve(XrayAssetType::Ogg,&reference).map_err(err)?;
         let p=r.get_asset().ok_or("OGG not found")?.get_logical_path().as_str().to_owned();
         self.read(&p,MAX_OGG)
     }
@@ -38,7 +39,8 @@ impl Installation{
                 for channel in AmbientKey::list_channels(a,engine){
                     if let Some(c)=catalog.find_sound_channel(channel){
                         for s in c.get_list(SoundChannelKey::Sounds){
-                            if sounds.len()<64&&!sounds.iter().any(|v|v==s){sounds.push(s.to_owned());}
+                            let s=XrayAssetType::sound_reference_name(s.trim().trim_matches('"'));
+                            if !s.is_empty()&&sounds.len()<64&&!sounds.contains(&s){sounds.push(s);}
                         }
                     }
                 }

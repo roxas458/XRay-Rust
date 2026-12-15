@@ -5,7 +5,7 @@ use xray_script::{Effect,dialogue::{Dialog,Gate,Phrase}};
 use xrf_dialog::{DialogFile,DialogElement,DialogElementKind as K};
 use xrf_vfs::XrayAssetType;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
-use xrf_xml::{XmlDocument,XmlEngineSource,XmlParseOptions};
+use xrf_xml::XmlEngineSource;
 
 #[derive(Default)]
 pub struct Catalog{pub scripts:Vec<String>,pub dialogues:Vec<String>,pub tasks:Vec<String>,pub info:Vec<String>}
@@ -75,7 +75,7 @@ impl Installation{
             total=total.checked_add(data.len()).ok_or("text budget overflow")?;
             if total>64*1024*1024{return Err("translation input budget exceeded".into());}
             let text=XmlEngineSource::decode(&data).map_err(err)?;
-            let doc=match XmlDocument::parse(&text,XmlParseOptions::default()){Ok(d)=>d,Err(e)=>{eprintln!("translation XML skipped {p}: {e}");continue;}};
+            let doc=match super::retail_compat::parse_xml(&text){Ok((d,n))=>{if n>0{println!("XRAY_XML_REPAIR: {p}; literal_entities={n}");}d},Err(e)=>{eprintln!("translation XML skipped {p}: {e}");continue;}};
             for s in doc.elements_named("string"){
                 if let (Some(id),Some(t))=(s.find_attribute("id"),s.children_named("text").next()){
                     if table.len()>=100_000&&!table.contains_key(id){return Err("translation key budget exceeded".into());}

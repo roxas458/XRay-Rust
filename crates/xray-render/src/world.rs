@@ -37,7 +37,8 @@ pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Res
 pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
     let mut groups:BTreeMap<(String,DrawMode),Vec<Part>>=BTreeMap::new();
     for p in parts{groups.entry((p.texture.clone(),p.mode)).or_default().push(p);}
-    let mut meshes=Vec::new();let mut missing=0;let mut tex_bytes=0usize;
+    let mut meshes=Vec::new();let mut missing=0;let mut resized=0;let mut tex_bytes=0usize;
+    let mut remaining=groups.len();
     for ((name,mode),parts) in groups {
         let mut vertices=Vec::new();let mut indices=Vec::new();
         for p in parts{
@@ -51,17 +52,19 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
             indices.extend(p.indices.into_iter().map(|i|i+base));vertices.extend(p.vertices);
         }
         let texture=if name.is_empty(){Texture::white()}else{
-            match load(&name).and_then(|t|shrink(t,quality.side())){
+            let cap=texture_side(quality.side(),quality.budget().saturating_sub(tex_bytes),remaining);
+            match load(&name).and_then(|t|{if t.width.max(t.height)>cap{resized+=1;}shrink(t,cap)}){
                 Ok(t) if tex_bytes+t.rgba.len()<=quality.budget()=>t,
                 Ok(_)=>{missing+=1;Texture::white()},
                 Err(e)=>{missing+=1;if missing<=20{eprintln!("texture {name}: {e}");}Texture::white()}
             }
         };
+        remaining=remaining.saturating_sub(1);
         tex_bytes+=texture.rgba.len();
         meshes.push(Mesh{vertices,indices,material:Material{name,texture,mode}});
     }
     let scene=Scene{meshes};scene.bounds()?;
-    println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}",scene.meshes.len());
+    println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}; downscaled materials: {resized}",scene.meshes.len());
     Ok((scene,missing))
 }
 #[cfg(test)]
@@ -124,4 +127,18 @@ mod material_tests{
     #[test]fn mask_no_layers(){assert!(terrain(None,&solid([255;4]),[None;4],1).is_err());}
     #[test]fn hemi_range(){assert!((hemi(&solid([0;4]),[2.,-1.])-0.35).abs()<0.001);assert_eq!(hemi(&solid([255;4]),[0.,0.]),1.);}
     #[test]fn quality_limits(){assert_eq!(Quality::parse("high").unwrap().side(),1024);assert!(Quality::parse("ultra").is_err());}
+}
+
+/// Allocate a fair share of the remaining budget instead of making later
+/// materials white when earlier ones consume the entire texture cache.
+fn texture_side(max:u32,remaining:usize,groups:usize)->u32{
+    let share=remaining/groups.max(1)/4;
+    let side=(share as f64).sqrt().floor() as u32;
+    max.min(side.max(1))
+}
+#[cfg(test)]
+mod budget_compat_tests{
+    use super::*;
+    #[test]fn shares_budget(){assert_eq!(texture_side(256,96*1024*1024,640),198);assert_eq!(texture_side(256,4,1),1);}
+    #[test]fn low_quality_cap(){assert_eq!(texture_side(256,64*1024*1024,1),256);}
 }

@@ -5,12 +5,13 @@ pub fn attach(install:&Installation,level:&str,cycle:&str,hour:f32,clips:[Option
     let [step,interaction,voice]=clips;
     // Explicit user-selected sounds get priority in the bounded decoded cache.
     for name in [&step,&interaction,&voice].into_iter().flatten(){install.cache_sound(&mut bank,name)?;}
-    let mut failed=0;
+    let mut failed=0;let mut attempted=std::collections::BTreeSet::new();
     for key in cycle.keys(){
         for sound in &key.sounds{
-            if install.cache_sound(&mut bank,sound).is_err(){failed+=1;}
+            if !attempted.insert(sound.clone()){continue;}
+            if let Err(e)=install.cache_sound(&mut bank,sound){failed+=1;if failed<=20{println!("XRAY_AUDIO_SKIP: {sound}: {e}");}}
         }
     }
-    println!("XRAY_ENVIRONMENT: cycle={}; keyframes={}; cached_sounds={}; decoded_bytes={}; unresolved_sound_references={failed}",cycle.name,cycle.keys().len(),bank.len(),bank.bytes());
+    println!("XRAY_ENVIRONMENT: cycle={}; keyframes={}; cached_sounds={}; decoded_bytes={}; unresolved_unique_sounds={failed}",cycle.name,cycle.keys().len(),bank.len(),bank.bytes());
     Ok(EnvironmentView::new(cycle,Clock::new(hour,60.)?,bank,step,interaction,voice))
 }

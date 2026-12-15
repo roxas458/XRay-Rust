@@ -54,10 +54,15 @@ impl Installation{
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let system=configs.system_ltx().map_err(err);
         let squad_cfg=configs.config_path("misc\\squad_descr.ltx").and_then(|p|configs.read_resolution(&p)).ok();
+        let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
+        let profiles=self.character_visuals();
         if let Err(e)=&system{eprintln!("system config unavailable: {e}");}
         let field=|section:&str,key:&str|->Option<String>{
-            squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
+            regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
         };
+        let visual_for=|section:&str|field(section,"visual").filter(|s|!s.trim().is_empty())
+            .or_else(||field(section,"character_profile").and_then(|id|profiles.get(id.trim()).cloned()))
+            .or_else(||profiles.get(section).cloned());
         let skipped_objects=placed.skipped.len();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let pos=[h.position.x,h.position.y,h.position.z];
@@ -68,7 +73,7 @@ impl Installation{
             }
             if matches!(class,AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader)&&!h.has_parent(){
                 if seeds.len()<128{
-                    let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned).or_else(||field(&h.section,"visual"));
+                    let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned).or_else(||visual_for(&h.section));
                     seeds.push(Seed{id:(i as u32)*16,squad:None,section:h.section.clone(),visual,position:pos,node});
                 }
             }
@@ -92,12 +97,51 @@ impl Installation{
                     let n=if j==0{anchor}else{nav.links(anchor).nth((j-1)%4).unwrap_or(anchor)};
                     let position=nav.position(n).unwrap_or(pos);
                     if seeds.iter().any(|s|s.position==position){continue;}
-                    seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:field(&section,"visual"),section,position,node:n});
+                    seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:visual_for(&section),section,position,node:n});
                     generated+=1;added+=1;
                 }
                 if added==0{unresolved_squads+=1;}
             }
         }
+        // CoP creates starting squads via simulation.ltx rather than storing
+        // every NPC in all.spawn. Import explicit section -> smart assignments.
+        let mut startup=0usize;let mut startup_missing=0usize;
+        let initial=configs.config_path("misc\\simulation.ltx").and_then(|p|configs.read_resolution(&p)).ok();
+        let start_section=format!("start_position_{level}");
+        if let Some(initial)=initial.as_ref(){
+            if let Some(rows)=initial.ltx.section(&start_section){
+                for (idx,(section,target)) in rows.iter().take(1024).enumerate(){
+                    if seeds.len()>=128{break;}
+                    let target=target.trim().trim_matches('"');
+                    let Some(terrain)=terrains.iter().find(|t|t.name.eq_ignore_ascii_case(target)) else{startup_missing+=1;continue;};
+                    let mut members=field(section,"npc").map(|v|list(&v)).unwrap_or_default();
+                    if members.is_empty(){
+                        let choices=field(section,"npc_random").map(|v|list(&v)).unwrap_or_default();
+                        let count=field(section,"npc_in_squad").and_then(|s|s.split(',').next()?.trim().parse::<usize>().ok()).unwrap_or(0).min(8);
+                        if !choices.is_empty(){members=(0..count).map(|j|choices[(idx+j)%choices.len()].clone()).collect();}
+                    }
+                    if members.is_empty(){startup_missing+=1;continue;}
+                    // Find distinct nodes through actual graph edges near the smart.
+                    let mut candidates=vec![terrain.node];let mut cursor=0;
+                    while cursor<candidates.len()&&candidates.len()<64{
+                        let n=candidates[cursor];cursor+=1;
+                        for to in nav.links(n){
+                            if candidates.len()>=64{break;}
+                            if !candidates.contains(&to){candidates.push(to);}
+                        }
+                    }
+                    for (j,member) in members.into_iter().take(8).enumerate(){
+                        if seeds.len()>=128{break;}
+                        if field(&member,"class").is_none(){startup_missing+=1;continue;}
+                        let Some(n)=candidates.iter().copied().find(|&n|!seeds.iter().any(|s|s.node==n)) else{startup_missing+=1;continue;};
+                        let Some(position)=nav.position(n) else{continue;};
+                        seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member),position,node:n});
+                        startup+=1;
+                    }
+                }
+            }else{eprintln!("XRAY_ALIFE_START: missing section {start_section}");}
+        }else{eprintln!("XRAY_ALIFE_START: simulation.ltx unavailable");}
+        println!("XRAY_ALIFE_START: smart_terrains={}; authored_squads={squads}; startup_agents={startup}; unresolved={startup_missing}; total_seeds={}",terrains.len(),seeds.len());
         let simulation=Simulation::new(nav,terrains,patrols,seeds);
         Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects})
     }

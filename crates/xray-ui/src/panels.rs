@@ -31,15 +31,17 @@ impl Panels{
                 ui.painter().image(bg.id(),ui.max_rect(),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::from_white_alpha(90));
             }}
             ui.add_space(12.);
-            ui.label(RichText::new("X R A Y  /  R U S T").size(30.).strong().color(Color32::from_rgb(183,188,153)));
-            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.15.2","ПРОТОТИП ДВИЖКА  •  0.15.2")).color(Color32::GRAY));
+            ui.label(RichText::new("X R A Y  /  R U S T").size(36.).strong().color(Color32::from_rgb(204,208,174)));
+            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.15.3","ПРОТОТИП ДВИЖКА  •  0.15.3")).color(Color32::GRAY));
             ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{
                     let main=self.screen==Screen::Main;
                     ui.heading(if main{tr("Main menu","Главное меню")}else{tr("Paused","Пауза")});ui.add_space(12.);
                     ui.set_max_width(320.);
-                    if ui.button(if main{tr("Start session","Начать сессию")}else{tr("Resume","Продолжить")}).clicked(){self.screen=Screen::Game;}
+                    ui.spacing_mut().button_padding=egui::vec2(18.,9.);
+                    ui.spacing_mut().item_spacing.y=7.;
+                    if ui.add_sized([240.,36.],egui::Button::new(if main{tr("Start session","Начать сессию")}else{tr("Resume","Продолжить")})).clicked(){self.screen=Screen::Game;}
                     if !main&&ui.button(tr("Save game","Сохранить игру")).clicked(){a.push(Action::Save);}
                     if ui.button(tr("Load save","Загрузить сохранение")).clicked(){a.push(Action::Load);}
                     if !main&&ui.button(tr("Inventory","Инвентарь")).clicked(){self.screen=Screen::Inventory;}
