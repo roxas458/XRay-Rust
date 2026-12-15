@@ -1,0 +1,116 @@
+use super::State;
+use std::{path::PathBuf,collections::BTreeMap};
+use xray_ui::{Save,FORMAT,panels::{Panels,Model,Row,Action}};
+use xray_script::dialogue::Dialog;
+use winit::{window::Window,event::WindowEvent};
+pub struct UiConfig{
+    pub level:String,pub path:PathBuf,pub background:Option<crate::Texture>,
+    pub dialog:Option<Dialog>,pub text_en:BTreeMap<String,String>,pub text_ru:BTreeMap<String,String>,
+}
+pub(super) struct GameUi{
+    pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
+    bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,
+}
+impl GameUi{
+    pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
+        let context=egui::Context::default();let mut style=(*context.style()).clone();
+        style.visuals=egui::Visuals::dark();style.visuals.widgets.active.bg_fill=egui::Color32::from_rgb(100,109,74);
+        style.spacing.button_padding=egui::vec2(16.,8.);context.set_style(style);
+        let bg=config.background.take().and_then(|t|{
+            if t.validate().is_err(){return None;}
+            Some(context.load_texture("retail UI preview",egui::ColorImage::from_rgba_unmultiplied([t.width as usize,t.height as usize],&t.rgba),egui::TextureOptions::LINEAR))
+        });
+        let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
+        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),bg,current:None,finished:false,quit:false}
+    }
+    pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
+    fn save(&self,s:&State)->Result<(),String>{
+        let p=s.player.as_ref().ok_or("no player")?;let i=s.inventory.as_ref().ok_or("no inventory")?;
+        let live=s.live.as_ref().ok_or("no A-Life")?;let e=s.environment.as_ref().ok_or("no weather")?;
+        Save{format:FORMAT,level:self.config.level.clone(),cycle:e.cycle_name().into(),feet:p.player.feet,yaw:s.yaw,pitch:s.pitch,
+            health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),
+            npc_nodes:live.sim.saved_nodes(),settings:self.panels.settings.clone()}.write(&self.config.path)
+    }
+    fn load(&mut self,s:&mut State)->Result<(),String>{
+        let data=Save::read(&self.config.path)?;
+        if data.level!=self.config.level||s.environment.as_ref().is_none_or(|e|e.cycle_name()!=data.cycle){return Err("save level or weather does not match this session".into());}
+        let p=s.player.as_ref().ok_or("no player")?;
+        p.validate_restore(data.feet,data.health,data.stamina)?;
+        let i=s.inventory.as_ref().ok_or("no inventory")?;
+        let mut inventory=i.inventory.clone();inventory.restore(&data.inventory)?;
+        let mut story=i.story.clone();story.restore(&data.story)?;
+        s.live.as_ref().ok_or("no A-Life")?.sim.validate_nodes(&data.npc_nodes)?;
+        s.player.as_mut().unwrap().restore(data.feet,data.health,data.stamina)?;
+        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.clear_last();i.refresh(&mut s.meshes,&s.queue);
+        s.live.as_mut().unwrap().sim.restore_nodes(&data.npc_nodes)?;
+        s.environment.as_mut().unwrap().restore_time(data.time)?;
+        s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
+        self.panels.settings=data.settings;self.current=None;self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
+    }
+    fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
+        let d=self.config.dialog.as_ref().ok_or("no dialogue selected")?;
+        if !near_npc(s){return Err("no nearby online NPC".into());}
+        let story=&mut s.inventory.as_mut().ok_or("no story")?.story;
+        let c=xray_script::dialogue::Conversation::start(d,story)?;
+        self.current=Some(c.phrase().id.clone());self.finished=c.finished;Ok(())
+    }
+    fn choose(&mut self,s:&mut State,id:&str)->Result<(),String>{
+        if self.finished{return Err("dialogue finished".into());}
+        let d=self.config.dialog.as_ref().ok_or("no dialogue")?;
+        let p=d.phrases.get(self.current.as_deref().ok_or("dialogue not started")?).ok_or("unknown phrase")?;
+        let story=&mut s.inventory.as_mut().ok_or("no story")?.story;
+        let next=d.phrases.get(id).filter(|n|p.next.iter().any(|x|x==id)&&n.gate.permits(story)).ok_or("choice unavailable")?;
+        let mut copy=story.clone();for e in &next.effects{e.apply(&mut copy)?;}*story=copy;
+        self.current=Some(id.into());self.finished=next.final_line||next.next.is_empty();Ok(())
+    }
+    fn model(&self,s:&State)->Model{
+        use xray_game::inventory::Owner;
+        let p=s.player.as_ref().unwrap();let i=s.inventory.as_ref().unwrap();
+        let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
+        let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
+        let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(|v|{
+            let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,name:text(&d.name),grams:d.grams,slots:d.slots.clone()})
+        }).collect();
+        let phrase=self.current.as_ref().and_then(|id|self.config.dialog.as_ref()?.phrases.get(id));
+        let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();
+        let choices=if self.finished{Vec::new()}else{phrase.into_iter().flat_map(|p|&p.next).filter_map(|id|{
+            let p=self.config.dialog.as_ref()?.phrases.get(id)?;
+            p.gate.permits(&i.story).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
+        }).collect()};
+        Model{health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
+            money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.config.dialog.is_some()&&near_npc(s)}
+    }
+    pub fn frame(&mut self,s:&mut State,window:&Window,view:&wgpu::TextureView,encoder:&mut wgpu::CommandEncoder)->Vec<wgpu::CommandBuffer>{
+        let model=self.model(s);
+        let raw=self.input.take_egui_input(window);
+        let mut actions=Vec::new();
+        let out=self.context.run(raw,|ctx|{actions=self.panels.show(ctx,&model,self.bg.as_ref());});
+        self.input.handle_platform_output(window,out.platform_output);
+        for action in actions{
+            let result=match action{
+                Action::Save=>self.save(s),Action::Load=>self.load(s),
+                Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
+                Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
+                Action::StartDialogue=>self.start_dialogue(s),Action::Choose(id)=>self.choose(s,&id),
+                Action::Quit=>{self.quit=true;Ok(())}
+            };
+            self.panels.status=match result{Ok(())=>self.panels.settings.language.text("Done","Готово").into(),Err(e)=>e};
+        }
+        if self.panels.paused(){s.held.clear();s.looking=false;s.jump=false;}
+        if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.settings.volume);}
+        let mode=if self.panels.settings.vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};
+        // Surface changes are applied after presentation by the event loop, not while a frame is acquired.
+        s.pending_present=Some(mode);
+        for (id,delta) in &out.textures_delta.set{self.renderer.update_texture(&s.device,&s.queue,*id,delta);}
+        let jobs=self.context.tessellate(out.shapes,out.pixels_per_point);
+        let screen=egui_wgpu::ScreenDescriptor{size_in_pixels:[s.config.width,s.config.height],pixels_per_point:out.pixels_per_point};
+        let commands=self.renderer.update_buffers(&s.device,&s.queue,encoder,&jobs,&screen);
+        {let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("HUD and menu"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});self.renderer.render(&mut pass,&jobs,&screen);}
+        for id in &out.textures_delta.free{self.renderer.free_texture(id);}
+        commands
+    }
+}
+fn near_npc(s:&State)->bool{
+    let Some(p)=s.player.as_ref() else{return false;};
+    s.live.as_ref().is_some_and(|l|l.sim.agents.iter().any(|a|a.online&&xray_game::inventory::nearby(a.position,p.player.feet)))
+}

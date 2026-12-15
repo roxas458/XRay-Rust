@@ -8,3 +8,4 @@ license.workspace = true
 mlua = { version = "=0.9.9", features = ["luajit", "vendored"] }
 xray-alife = { path = "../xray-alife" }
 xray-game = { path = "../xray-game" }
+serde = { version = "1", features = ["derive"] }

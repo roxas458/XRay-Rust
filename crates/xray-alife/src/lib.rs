@@ -192,3 +192,23 @@ mod tests{
     #[test]fn offline_advances(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);for _ in 0..30{s.advance(0.1,[200.,0.,0.]);}assert!(s.agents[0].position[0]>0.);assert!(!s.agents[0].online);}
     #[test]fn duplicate_seeds(){let s=Simulation::new(nav(),vec![],vec![],vec![seed(),seed()]);assert_eq!(s.agents.len(),1);}
 }
+
+
+impl Simulation{
+    pub fn saved_nodes(&self)->Vec<(u32,u32,f32)>{self.agents.iter().map(|a|(a.seed.id,a.node,a.yaw)).collect()}
+    pub fn validate_nodes(&self,rows:&[(u32,u32,f32)])->Result<(),String>{
+        if rows.len()!=self.agents.len(){return Err("NPC count mismatch".into());}
+        let mut ids=std::collections::BTreeSet::new();
+        for &(id,node,yaw) in rows{
+            if !ids.insert(id)||!yaw.is_finite()||self.nav.position(node).is_none()||!self.agents.iter().any(|a|a.seed.id==id){return Err("invalid saved NPC anchor".into());}
+        }Ok(())
+    }
+    pub fn restore_nodes(&mut self,rows:&[(u32,u32,f32)])->Result<(),String>{
+        self.validate_nodes(rows)?;
+        for a in &mut self.agents{
+            let &(_,node,yaw)=rows.iter().find(|r|r.0==a.seed.id).unwrap();
+            a.node=node;a.position=self.nav.position(node).unwrap();a.yaw=yaw.rem_euclid(std::f32::consts::TAU);
+            a.route.clear();a.cursor=0;a.pause=0.;a.offline_time=0.;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.online=false;
+        }self.accumulator=0.;self.plan_cursor=0;Ok(())
+    }
+}

@@ -6,9 +6,9 @@ pub const MAX_ITEMS:usize=100_000;
 pub const MAX_EVENTS:usize=4096;
 #[derive(Clone,Debug)]
 pub struct ItemDef{pub section:String,pub name:String,pub grams:u32,pub price:Option<u32>,pub slots:Vec<u16>,pub visual:Option<String>}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 pub enum Owner{Ground,Player,Container(Id),Trader(Id)}
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
 pub struct Item{pub id:Id,pub section:String,pub owner:Owner,pub position:[f32;3]}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum HolderKind{Container,Trader}
@@ -143,4 +143,57 @@ mod tests{
     #[test]fn cannot_bypass_trade(){let mut i=sample();assert!(i.take(3,11,[0.;3]).is_err());}
     #[test]fn stamina_bounds(){let mut v=Vitals::default();for _ in 0..100{v.step(0.25,true);}assert!(!v.can_sprint());for _ in 0..100{v.step(0.25,false);}assert_eq!(v.stamina(),1.);assert!(v.jump());assert!(v.stamina()<1.);}
     #[test]fn health_validation(){let mut v=Vitals::default();assert!(v.set_health(f32::NAN).is_err());v.set_health(-1.).unwrap();assert_eq!(v.health(),0.);assert!(!v.can_sprint());}
+}
+
+
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventorySave{
+    pub items:Vec<Item>,pub equipped:Vec<(u16,Id)>,pub money:u64,pub balances:Vec<(Id,u64)>,
+}
+impl Inventory{
+    pub fn snapshot(&self)->InventorySave{InventorySave{items:self.items.values().cloned().collect(),equipped:self.equipped().collect(),money:self.money,balances:self.holders.values().map(|h|(h.id,h.money)).collect()}}
+    /// Restore only against this installation's original item IDs and definitions.
+    pub fn restore(&mut self,s:&InventorySave)->Result<(),String>{
+        if s.items.len()!=self.items.len()||s.balances.len()!=self.holders.len()||s.equipped.len()>32||s.money>1_000_000_000{return Err("inventory save identity or limits mismatch".into());}
+        let mut next=self.clone();next.items.clear();next.equipped.clear();next.events.clear();next.money=s.money;
+        let mut masses=BTreeMap::<(u8,u32),u64>::new();
+        for item in &s.items{
+            if !finite(item.position)||self.items.get(&item.id).is_none_or(|old|old.section!=item.section)||next.items.contains_key(&item.id){return Err("unknown, duplicate or invalid saved item".into());}
+            let (key,limit)=match item.owner{
+                Owner::Ground=>((0,0),u64::MAX),Owner::Player=>((1,0),next.capacity),
+                Owner::Container(id)=>((2,id),next.holders.get(&id).filter(|h|h.kind==HolderKind::Container).ok_or("unknown saved container")?.capacity),
+                Owner::Trader(id)=>((3,id),next.holders.get(&id).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown saved trader")?.capacity),
+            };
+            let mass=masses.entry(key).or_default();
+            *mass=mass.checked_add(u64::from(next.definitions.get(&item.section).ok_or("missing item definition")?.grams)).ok_or("mass overflow")?;
+            if *mass>limit{return Err("saved owner capacity exceeded".into());}
+            next.items.insert(item.id,item.clone());
+        }
+        let mut seen=std::collections::BTreeSet::new();
+        for &(id,balance) in &s.balances{
+            if !seen.insert(id)||balance>1_000_000_000{return Err("invalid holder balance".into());}
+            next.holders.get_mut(&id).ok_or("unknown saved holder")?.money=balance;
+        }
+        let mut slots=std::collections::BTreeSet::new();let mut equipped=std::collections::BTreeSet::new();
+        for &(slot,id) in &s.equipped{if !slots.insert(slot)||!equipped.insert(id){return Err("duplicate saved equipment".into());}next.equip(id,slot)?;}
+        *self=next;Ok(())
+    }
+}
+impl Vitals{
+    pub fn restore(&mut self,health:f32,stamina:f32)->Result<(),String>{
+        if !health.is_finite()||!stamina.is_finite()||!(0.0..=1.0).contains(&health)||!(0.0..=1.0).contains(&stamina){return Err("invalid saved vitals".into());}
+        self.health=health;self.stamina=stamina;Ok(())
+    }
+}
+#[cfg(test)]
+mod save_tests{
+    use super::*;
+    #[test]fn restores_inventory(){
+        let mut i=Inventory::new(2000,5).unwrap();
+        i.define(ItemDef{section:"a".into(),name:"a".into(),grams:1,price:None,slots:vec![],visual:None}).unwrap();
+        i.insert(Item{id:1,section:"a".into(),owner:Owner::Ground,position:[0.;3]}).unwrap();
+        let before=i.snapshot();i.pickup(1,[0.;3]).unwrap();let after=i.snapshot();i.restore(&before).unwrap();assert_eq!(i.count("a"),0);i.restore(&after).unwrap();assert_eq!(i.count("a"),1);
+    }
+    #[test]fn rejects_bad_snapshot(){let mut i=Inventory::new(2000,5).unwrap();let mut s=i.snapshot();s.money=u64::MAX;assert!(i.restore(&s).is_err());assert_eq!(i.money(),5);}
 }

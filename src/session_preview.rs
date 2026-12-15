@@ -1,0 +1,19 @@
+use xray_rust::{render::{Scene,Texture,gpu::ui::UiConfig,world::shrink},physics::Session,upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
+use std::path::PathBuf;
+pub fn run(install:&Installation,level:&str,scene:&mut Scene,session:Session,cycle:&str,hour:f32,save:PathBuf,background:Option<String>,dialog:Option<(String,String)>)->Result<(),String>{
+    let inv=crate::item_world::attach(install,level,scene,session.player.feet)?;
+    let data=install.load_alife(level)?;
+    let live=crate::alife_preview::attach(install,data.simulation,scene,session.player.feet,None)?;
+    let env=crate::environment_preview::attach(install,level,cycle,hour,[None,None,None])?;
+    let background=background.map(|p|->Result<Texture,String>{
+        if !install.ui_paths().contains(&p){return Err("select an original UI DDS from list-ui".into());}
+        let t=decode_texture(&install.read(&p,MAX_RESOURCE)?,0)?;
+        shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},1024)
+    }).transpose()?;
+    let dialog=dialog.map(|(p,id)|install.dialogue(&p,&id)).transpose()?;
+    let text_en=install.text_table("eng").unwrap_or_else(|e|{eprintln!("English text unavailable: {e}");Default::default()});
+    let text_ru=install.text_table("rus").unwrap_or_else(|e|{eprintln!("Russian text unavailable: {e}");Default::default()});
+    let config=UiConfig{level:level.into(),path:save,background,dialog,text_en,text_ru};
+    let scene=std::mem::replace(scene,Scene{meshes:Vec::new()});
+    xray_rust::render::gpu::play_session(scene,session,live,inv,env,config)
+}

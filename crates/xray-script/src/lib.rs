@@ -5,7 +5,7 @@ use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 pub const MAX_EVENTS:usize=4096;
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=256&&!id.chars().any(char::is_control)}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 pub enum TaskState{Active,Completed,Failed}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum Event{Info{key:String,present:bool},Task{key:String,state:TaskState},Signal(String)}
@@ -99,3 +99,20 @@ mod inventory_tests{
         assert_eq!(s.drain(),vec![Event::Signal("inventory_acquired:test".into())]);
     }
 }
+
+
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorySave{pub info:Vec<String>,pub tasks:Vec<(String,TaskState)>}
+impl Story{
+    pub fn snapshot(&self)->StorySave{StorySave{info:self.info.iter().cloned().collect(),tasks:self.tasks.iter().map(|(k,v)|(k.clone(),*v)).collect()}}
+    pub fn restore(&mut self,s:&StorySave)->Result<(),String>{
+        if s.info.len()>32768||s.tasks.len()>8192{return Err("story save exceeds limits".into());}
+        let mut next=Self::default();
+        for k in &s.info{if !valid_id(k)||!next.info.insert(k.clone()){return Err("invalid or duplicate info portion".into());}}
+        for (k,v) in &s.tasks{if !valid_id(k)||next.tasks.insert(k.clone(),*v).is_some(){return Err("invalid or duplicate task".into());}}
+        *self=next;Ok(())
+    }
+}
+#[cfg(test)]
+mod save_tests{use super::*;#[test]fn completed_task_restore(){let mut s=Story::default();s.restore(&StorySave{info:vec!["intro".into()],tasks:vec![("a".into(),TaskState::Completed)]}).unwrap();assert!(s.has("intro"));assert_eq!(s.task("a"),Some(TaskState::Completed));assert!(s.drain().is_empty());}}

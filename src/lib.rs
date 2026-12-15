@@ -27,3 +27,5 @@ pub use xray_alife as alife;
 pub use xray_script as script;
 
 pub use xray_audio as audio;
+
+pub use xray_ui as ui;

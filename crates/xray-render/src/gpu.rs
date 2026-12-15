@@ -9,6 +9,7 @@ use winit::{event::{Event, WindowEvent, ElementState, MouseButton, DeviceEvent},
 pub mod live;
 pub mod inventory;
 pub mod environment;
+pub mod ui;
 
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
@@ -19,7 +20,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup, atmosphere:wgpu::Buffer,
-    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>,
+    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
@@ -27,7 +28,7 @@ fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
         usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
 }
 impl State {
-    async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>)->Result<Self,String>{
+    async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<Self,String>{
         let (center,radius)=scene.bounds()?;
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
         let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
@@ -88,7 +89,8 @@ impl State {
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
         let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
         let playing=player.is_some();
-        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment})
+        let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
+        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -108,6 +110,7 @@ impl State {
     }
     fn tick(&mut self){
         let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
+        if self.ui.as_ref().is_some_and(|u|u.panels.paused()){return;}
         if let Some(a)=self.animation.as_mut(){
             a.elapsed=(a.elapsed+dt).rem_euclid(a.seconds);
             let index=((a.elapsed/a.seconds)*a.frames.len() as f32) as usize;
@@ -168,7 +171,7 @@ impl State {
             println!("XRAY_DOOR: id={}; open={open}",door.id);
         }
     }
-    fn draw(&self)->Result<(),wgpu::SurfaceError>{
+    fn draw(&mut self,window:&Window)->Result<(),wgpu::SurfaceError>{
         if !self.drawable{return Ok(());}
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
         let aspect=self.config.width as f32/self.config.height as f32;
@@ -207,27 +210,34 @@ impl State {
                 pass.set_pipeline(if m.transparent{&self.transparent_pipeline}else{&self.pipeline});
                 pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);}
         }
-        self.queue.submit(Some(enc.finish()));frame.present();Ok(())
+        let mut commands=Vec::new();
+        if let Some(mut ui)=self.ui.take(){commands=ui.frame(self,window,&view,&mut enc);self.ui=Some(ui);}
+        commands.push(enc.finish());self.queue.submit(commands);frame.present();
+        if let Some(mode)=self.pending_present.take(){if self.config.present_mode!=mode{self.config.present_mode=mode;self.surface.configure(&self.device,&self.config);}}
+        Ok(())
     }
 }
-pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false,None,None,Vec::new(),None,None,None)}
-pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true,None,None,Vec::new(),None,None,None)}
-pub fn play_world(scene:Scene,session:Session)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,None)}
+pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false,None,None,Vec::new(),None,None,None,None)}
+pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true,None,None,Vec::new(),None,None,None,None)}
+pub fn play_world(scene:Scene,session:Session)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,None,None)}
 pub struct DoorPreview{pub id:u32,pub min:[f32;3],pub max:[f32;3],pub meshes:Vec<usize>,pub collider:xray_physics::ObjectCollider,pub open:bool}
 impl DoorPreview{fn center(&self)->[f32;3]{std::array::from_fn(|i|(self.min[i]+self.max[i])*0.5)}}
 struct Playback{frames:Vec<Vec<Vec<[f32;3]>>>,seconds:f32,elapsed:f32,last:Option<usize>}
 pub fn run_animated(scene:Scene,frames:Vec<Vec<Vec<[f32;3]>>>,seconds:f32)->Result<(),String>{
     if frames.is_empty()||!seconds.is_finite()||seconds<=0.||frames.iter().any(|f|f.len()!=scene.meshes.len()||f.iter().zip(&scene.meshes).any(|(p,m)|p.len()!=m.vertices.len()||p.iter().flatten().any(|v|!v.is_finite()))){return Err("invalid animation frames".into());}
-    run_mode(scene,false,None,Some(Playback{frames,seconds,elapsed:0.,last:None}),Vec::new(),None,None,None)
+    run_mode(scene,false,None,Some(Playback{frames,seconds,elapsed:0.,last:None}),Vec::new(),None,None,None,None)
 }
-pub fn play_populated(scene:Scene,session:Session,doors:Vec<DoorPreview>)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,None,None,None)}
-pub fn play_alife(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,Some(live),None,None)}
-pub fn play_inventory(scene:Scene,session:Session,view:inventory::InventoryView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,Some(view),None)}
-pub fn play_environment(scene:Scene,session:Session,view:environment::EnvironmentView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,Some(view))}
-fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>)->Result<(),String>{
+pub fn play_populated(scene:Scene,session:Session,doors:Vec<DoorPreview>)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,None,None,None,None)}
+pub fn play_alife(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview)->Result<(),String>{run_mode(scene,true,Some(session),None,doors,Some(live),None,None,None)}
+pub fn play_inventory(scene:Scene,session:Session,view:inventory::InventoryView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,Some(view),None,None)}
+pub fn play_environment(scene:Scene,session:Session,view:environment::EnvironmentView)->Result<(),String>{run_mode(scene,true,Some(session),None,Vec::new(),None,None,Some(view),None)}
+pub fn play_session(scene:Scene,session:Session,live:live::LivePreview,inventory:inventory::InventoryView,environment:environment::EnvironmentView,config:ui::UiConfig)->Result<(),String>{
+    run_mode(scene,true,Some(session),None,Vec::new(),Some(live),Some(inventory),Some(environment),Some(config))
+}
+fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
     let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Scene preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
-    let mut state=pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment))?;
+    let mut state=pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment,ui_config))?;
     let mut first_frame=true;
     let mut title_time=Instant::now();
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -237,9 +247,10 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
     let result=events.run(move |event,target|{
         if state.free || state.animation.is_some() {
             match &event {
-                Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if state.looking=>{
-                    state.yaw=(state.yaw+delta.0 as f32*0.003).rem_euclid(std::f32::consts::TAU);
-                    state.pitch=(state.pitch+delta.1 as f32*0.003).clamp(-1.45,1.45);
+                Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if state.looking&&!state.ui.as_ref().is_some_and(|u|u.panels.paused())=>{
+                    let sensitivity=state.ui.as_ref().map_or(1.,|u|u.panels.settings.sensitivity);
+                    state.yaw=(state.yaw+delta.0 as f32*0.003*sensitivity).rem_euclid(std::f32::consts::TAU);
+                    state.pitch=(state.pitch+delta.1 as f32*0.003*sensitivity).clamp(-1.45,1.45);
                 }
                 Event::AboutToWait=>{
                     state.tick();
@@ -256,16 +267,20 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
         }
         if let Event::WindowEvent{window_id,event}=event{
             if window_id!=window.id(){return;}
+            if let Some(u)=state.ui.as_mut(){u.event(&window,&event);}
             match event{
                 WindowEvent::CloseRequested=>target.exit(),
                 WindowEvent::Resized(s)=>{state.resize(s.width,s.height);window.request_redraw();}
                 WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;state.jump=false;}
-                WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed;}
+                WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed&&!state.ui.as_ref().is_some_and(|u|u.panels.paused());}
                 WindowEvent::KeyboardInput{event,..}=>{
                     if let PhysicalKey::Code(k)=event.physical_key{
                         if event.state==ElementState::Pressed{
-                            if k==KeyCode::Escape{target.exit();}
+                            if k==KeyCode::Escape{
+                                if let Some(u)=state.ui.as_mut(){if !event.repeat{u.panels.escape();state.held.clear();state.looking=false;state.jump=false;}}else{target.exit();}
+                            }else if state.ui.as_ref().is_some_and(|u|u.panels.paused()){} 
                             else if state.free{
+                                if k==KeyCode::KeyI&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=xray_ui::panels::Screen::Inventory;state.held.clear();state.looking=false;return;}}
                                 let fresh=state.held.insert(k);
                                 if fresh && state.player.is_some(){
                                     if k==KeyCode::Space{state.jump=true;}
@@ -282,8 +297,8 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                         }else{state.held.remove(&k);}
                     }
                 }
-                WindowEvent::RedrawRequested=>match state.draw(){
-                    Ok(())=>{if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }},
+                WindowEvent::RedrawRequested=>match state.draw(&window){
+                    Ok(())=>{if state.ui.as_ref().is_some_and(|u|u.quit){target.exit();}if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }},
                     Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
                     Err(wgpu::SurfaceError::Timeout)=>eprintln!("surface timeout"),
                     Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();}

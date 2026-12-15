@@ -58,3 +58,11 @@ mod tests{
     #[test]fn clock_wrap(){let mut c=Clock::new(23.99,60.).unwrap();c.skip_hour();assert!(c.seconds()<3600.);}
     #[test]fn bad_clock(){assert!(Clock::new(f32::NAN,60.).is_err());}
 }
+
+
+impl Clock{
+    pub fn restore_seconds(&mut self,value:f32)->Result<(),String>{
+        if !value.is_finite()||!(0.0..DAY).contains(&value){return Err("invalid saved time".into());}
+        self.seconds=value;Ok(())
+    }
+}

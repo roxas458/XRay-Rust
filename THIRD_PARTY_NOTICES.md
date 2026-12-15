@@ -42,3 +42,7 @@ mlua 0.9.9 (MIT; https://github.com/mlua-rs/mlua/tree/v0.9.9) with vendored LuaJ
 ## Audio and weather (0.13.0)
 
 Kira 0.9.6 (Andrew Minnich and contributors; MIT OR Apache-2.0; https://github.com/tesselode/kira/tree/v0.9.6), optional CPAL output and Symphonia OGG/Vorbis decoding. Optional xrf-environment and xrf-engine-target at the existing XRF revision fdf3e918bf42819250881fe12a6335ae63340d9b. Original upstream attribution is retained; no retail audio or configuration files included. Review and include resolved transitive notices before distributing binaries.
+
+## UI and saves (0.14.0)
+
+ egui, egui-winit and egui-wgpu 0.27.2 (MIT OR Apache-2.0; https://github.com/emilk/egui/tree/0.27.2), serde and serde_json (MIT OR Apache-2.0). Cargo dependencies; preserve resolved dependency notices when distributing. No original UI assets or game text included.

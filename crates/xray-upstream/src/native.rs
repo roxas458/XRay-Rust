@@ -179,3 +179,22 @@ pub mod story;
 pub mod inventory;
 
 pub mod environment;
+
+
+impl Installation{
+    pub fn ui_paths(&self)->Vec<String>{
+        let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
+            let n=p.replace('/',"\\").to_ascii_lowercase();
+            (n.starts_with("configs\\ui\\")&&n.ends_with(".xml"))||(n.starts_with("textures\\ui\\")&&n.ends_with(".dds"))
+        }).collect::<Vec<_>>();paths.sort();paths.dedup();paths
+    }
+    pub fn ui_xml(&self,path:&str)->Result<usize,String>{
+        let n=path.replace('/',"\\").to_ascii_lowercase();
+        if !n.starts_with("configs\\ui\\")||!n.ends_with(".xml"){return Err("expected interface XML".into());}
+        let data=self.read(path,4*1024*1024)?;
+        let text=xrf_xml::XmlEngineSource::decode(&data).map_err(err)?;
+        if text.lines().any(|l|l.trim_start().starts_with("#include")){return Err("interface XML include expansion not implemented".into());}
+        let doc=xrf_xml::XmlDocument::parse(&text,xrf_xml::XmlParseOptions::default()).map_err(err)?;
+        Ok(doc.elements_named("texture").count())
+    }
+}

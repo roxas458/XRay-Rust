@@ -186,3 +186,17 @@ mod object_tests{
         assert!(w.set_object_enabled(h,false));assert!(w.set_object_enabled(h,true));
     }
 }
+
+
+impl Session{
+    pub fn validate_restore(&self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
+        let mut vitals=self.player.vitals;vitals.restore(health,stamina)?;
+        if self.world.below_world(feet)||!self.world.clear(feet,STAND){return Err("saved standing position is obstructed or invalid".into());}
+        Ok(())
+    }
+    pub fn restore(&mut self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
+        self.validate_restore(feet,health,stamina)?;
+        self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.vertical=0.;self.player.grounded=false;self.player.crouched=false;
+        self.accumulator=0.;self.pending_jump=false;Ok(())
+    }
+}

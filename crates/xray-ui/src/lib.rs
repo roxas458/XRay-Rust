@@ -1,0 +1,63 @@
+#![forbid(unsafe_code)]
+use serde::{Serialize,Deserialize};
+use std::{fs,io::{Read,Write},path::Path};
+use xray_game::inventory::InventorySave;
+use xray_script::StorySave;
+#[cfg(feature="gui")]
+pub mod panels;
+pub const FORMAT:u32=1;
+pub const MAX_SAVE:usize=24*1024*1024;
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+pub enum Language{English,Russian}
+impl Language{pub fn text<'a>(self,en:&'a str,ru:&'a str)->&'a str{if self==Self::Russian{ru}else{en}}}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings{pub language:Language,pub vsync:bool,pub sensitivity:f32,pub volume:f32}
+impl Default for Settings{fn default()->Self{Self{language:Language::Russian,vsync:true,sensitivity:1.,volume:0.65}}}
+impl Settings{pub fn validate(&self)->Result<(),String>{
+    if !self.sensitivity.is_finite()||!(0.2..=3.).contains(&self.sensitivity)||!self.volume.is_finite()||!(0.0..=1.).contains(&self.volume){return Err("invalid settings".into());}Ok(())
+}}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Save{
+    pub format:u32,pub level:String,pub cycle:String,pub feet:[f32;3],pub yaw:f32,pub pitch:f32,pub health:f32,pub stamina:f32,pub time:f32,
+    pub inventory:InventorySave,pub story:StorySave,pub npc_nodes:Vec<(u32,u32,f32)>,pub settings:Settings,
+}
+impl Save{
+    pub fn validate(&self)->Result<(),String>{
+        if self.format!=FORMAT||self.level.is_empty()||self.level.len()>80||!self.level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||self.cycle.len()>256||
+        self.feet.iter().any(|v|!v.is_finite()||v.abs()>1.0e6)||!self.yaw.is_finite()||!self.pitch.is_finite()||self.pitch.abs()>1.45||
+        !self.health.is_finite()||!(0.0..=1.).contains(&self.health)||!self.stamina.is_finite()||!(0.0..=1.).contains(&self.stamina)||
+        !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
+        self.settings.validate()
+    }
+    pub fn read(path:&Path)->Result<Self,String>{
+        let file=fs::File::open(path).map_err(|e|e.to_string())?;
+        let mut bytes=Vec::new();file.take((MAX_SAVE+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+        if bytes.len()>MAX_SAVE{return Err("save exceeds byte budget".into());}
+        let s:Self=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;s.validate()?;Ok(s)
+    }
+    /// Write to a new file in the same directory, sync it, then replace the named slot.
+    /// No original game save file is read or written by this format.
+    pub fn write(&self,path:&Path)->Result<(),String>{
+        self.validate()?;
+        let bytes=serde_json::to_vec(self).map_err(|e|e.to_string())?;
+        if bytes.len()>MAX_SAVE{return Err("save exceeds byte budget".into());}
+        let mut tmp=path.as_os_str().to_os_string();tmp.push(".tmp");let tmp=std::path::PathBuf::from(tmp);
+        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e|e.to_string())?;
+        let result=(||{file.write_all(&bytes)?;file.sync_all()?;drop(file);fs::rename(&tmp,path)})();
+        if result.is_err(){let _=fs::remove_file(&tmp);}
+        result.map_err(|e|e.to_string())
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},npc_nodes:vec![],settings:Settings::default()}}
+    #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
+    #[test]fn format_mismatch(){let mut s=sample();s.format=2;assert!(s.validate().is_err());}
+    #[test]fn invalid_position(){let mut s=sample();s.feet[0]=f32::NAN;assert!(s.validate().is_err());}
+    #[test]fn bad_settings(){let mut s=Settings::default();s.volume=2.;assert!(s.validate().is_err());}
+    #[test]fn language(){assert_eq!(Language::Russian.text("New game","Новая игра"),"Новая игра");}
+}

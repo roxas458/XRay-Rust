@@ -4,7 +4,7 @@ use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{inventory:Inventory,visuals:Vec<ItemMesh>,story:Story,last:Option<Id>}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,last:Option<Id>}
 impl InventoryView{
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),last:None}}
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|v|v.meshes.contains(&index))}
@@ -50,4 +50,14 @@ impl InventoryView{
         let count=self.inventory.items().filter(|i|i.owner==Owner::Player).count();
         format!("XRay-Rust {} | Items {} | {:.1}/{:.1} kg | Health {:.0}% | Stamina {:.0}% | F pick / G drop / I bag",env!("CARGO_PKG_VERSION"),count,self.inventory.mass(Owner::Player) as f32/1000.,self.inventory.capacity() as f32/1000.,health*100.,stamina*100.)
     }
+}
+
+
+impl InventoryView{
+    pub(super) fn drop_id(&mut self,id:Id,feet:[f32;3])->Result<(),String>{
+        // Only rendered item slots can reappear in this preview.
+        if !self.visuals.iter().any(|v|v.id==id){return Err("item has no allocated world visual".into());}
+        self.inventory.drop_item(id,feet)?;if self.last==Some(id){self.last=None;}self.events()
+    }
+    pub(super) fn clear_last(&mut self){self.last=None;}
 }

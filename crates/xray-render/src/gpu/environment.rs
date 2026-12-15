@@ -1,12 +1,12 @@
 use xray_audio::{Bank,Footsteps,weather::{Cycle,Clock,Sample},playback::Audio};
 pub struct EnvironmentView{
     cycle:Cycle,clock:Clock,bank:Bank,audio:Option<Audio>,steps:Footsteps,
-    step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,
+    step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,volume:f32,
 }
 impl EnvironmentView{
     pub fn new(cycle:Cycle,clock:Clock,bank:Bank,step:Option<String>,interaction:Option<String>,voice:Option<String>)->Self{
         let audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};
-        Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0}
+        Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0,volume:0.65}
     }
     pub fn sample(&self)->Sample{self.cycle.sample(self.clock.seconds())}
     pub fn advance(&mut self,dt:f32,eye:[f32;3],yaw:f32,feet:[f32;3],grounded:bool){
@@ -15,7 +15,7 @@ impl EnvironmentView{
         if let Some(audio)=self.audio.as_mut(){
             audio.listener(eye,yaw);
             if self.steps.update(feet,grounded){
-                if let Some(key)=self.step.as_deref(){let _=audio.play(&self.bank,key,None,0.25);}
+                if let Some(key)=self.step.as_deref(){let _=audio.play(&self.bank,key,None,0.25*f64::from(self.volume));}
             }
             self.timer-=dt;
             if self.timer<=0.{
@@ -25,14 +25,14 @@ impl EnvironmentView{
                     let key=&sounds[self.index%sounds.len()];self.index=self.index.wrapping_add(1);
                     let angle=self.index as f32*2.399963;
                     let p=[eye[0]+angle.cos()*12.,eye[1]+1.,eye[2]+angle.sin()*12.];
-                    let _=audio.play(&self.bank,key,Some(p),0.25);
+                    let _=audio.play(&self.bank,key,Some(p),0.25*f64::from(self.volume));
                 }
             }
         }
     }
     pub fn action(&mut self,voice:bool,position:[f32;3]){
         if let (Some(a),Some(key))=(self.audio.as_mut(),if voice{self.voice.as_deref()}else{self.interaction.as_deref()}){
-            let _=a.play(&self.bank,key,Some(position),0.35);
+            let _=a.play(&self.bank,key,Some(position),0.35*f64::from(self.volume));
         }
     }
     pub fn skip_hour(&mut self){self.clock.skip_hour();}
@@ -40,4 +40,12 @@ impl EnvironmentView{
         let seconds=self.clock.seconds() as u32;
         format!("XRay-Rust {} | {} | {:02}:{:02} | rain {:.0}% | T +1h / J sound / K voice",env!("CARGO_PKG_VERSION"),self.cycle.name,seconds/3600,seconds%3600/60,self.sample().rain*100.)
     }
+}
+
+
+impl EnvironmentView{
+    pub(super) fn seconds(&self)->f32{self.clock.seconds()}
+    pub(super) fn cycle_name(&self)->&str{&self.cycle.name}
+    pub(super) fn restore_time(&mut self,time:f32)->Result<(),String>{self.clock.restore_seconds(time)}
+    pub(super) fn set_volume(&mut self,volume:f32){self.volume=volume.clamp(0.,1.);}
 }

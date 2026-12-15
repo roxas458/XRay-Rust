@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "crates/xray-core", "crates/xray-vfs", "crates/xray-formats", "crates/xray-upstream", "crates/xray-resources", "crates/xray-render", "crates/xray-physics", "crates/xray-game", "crates/xray-alife", "crates/xray-script", "crates/xray-audio"]
+members = [".", "crates/xray-core", "crates/xray-vfs", "crates/xray-formats", "crates/xray-upstream", "crates/xray-resources", "crates/xray-render", "crates/xray-physics", "crates/xray-game", "crates/xray-alife", "crates/xray-script", "crates/xray-audio", "crates/xray-ui"]
 resolver = "2"
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 license = "MIT"
 
@@ -31,3 +31,4 @@ xray-game = { path = "crates/xray-game" }
 xray-alife = { path = "crates/xray-alife" }
 xray-script = { path = "crates/xray-script" }
 xray-audio = { path = "crates/xray-audio" }
+xray-ui = { path = "crates/xray-ui" }
