@@ -27,7 +27,7 @@ impl Registry{
     pub fn insert(&mut self,mut entity:Entity)->Result<(),String>{
         if self.objects.len()>=100_000{return Err("entity registry full".into());}
         if self.objects.contains_key(&entity.id){return Err("duplicate entity id".into());}
-        if entity.position.iter().chain(entity.transform.iter()).any(|x|!x.is_finite()||x.abs()>1.e6){return Err("invalid entity transform".into());}
+        if entity.position.iter().chain(entity.transform.iter()).any(|x|!x.is_finite()||x.abs()>1.0e6){return Err("invalid entity transform".into());}
         entity.life=Life::Offline;
         self.objects.insert(entity.id,entity);Ok(())
     }
