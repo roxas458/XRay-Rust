@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "crates/xray-core", "crates/xray-vfs", "crates/xray-formats", "crates/xray-upstream", "crates/xray-resources"]
+members = [".", "crates/xray-core", "crates/xray-vfs", "crates/xray-formats", "crates/xray-upstream", "crates/xray-resources", "crates/xray-render"]
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 
@@ -16,6 +16,7 @@ description = "Independent Rust implementation of X-Ray engine components"
 
 [features]
 default = []
+viewer = ["xray-render/gpu"]
 native-xrf = ["xray-upstream/native-xrf", "xray-resources/native-xrf"]
 
 [dependencies]
@@ -24,3 +25,4 @@ xray-vfs = { path = "crates/xray-vfs" }
 xray-formats = { path = "crates/xray-formats" }
 xray-upstream = { path = "crates/xray-upstream" }
 xray-resources = { path = "crates/xray-resources" }
+xray-render = { path = "crates/xray-render" }

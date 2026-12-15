@@ -1,0 +1,130 @@
+use crate::{Scene, Vertex};
+use glam::{Mat4, Vec3};
+use std::sync::Arc;
+use wgpu::util::DeviceExt;
+use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop,
+    keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowBuilder}};
+
+struct GpuMesh {
+    vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
+    material: wgpu::BindGroup, _texture: wgpu::Texture,
+}
+struct State {
+    surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,
+    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool,
+}
+fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
+    device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
+        mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
+        usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
+}
+impl State {
+    async fn new(window:Arc<Window>,scene:Scene)->Result<Self,String>{
+        let (center,radius)=scene.bounds()?;
+        let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
+        let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
+        let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions{power_preference:wgpu::PowerPreference::HighPerformance,
+            compatible_surface:Some(&surface),force_fallback_adapter:false}).await.ok_or("no compatible GPU")?;
+        eprintln!("GPU: {:?}",adapter.get_info());
+        let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{label:Some("XRay GPU"),
+            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::default().using_resolution(adapter.limits())},None).await.map_err(|e|e.to_string())?;
+        let size=window.inner_size();
+        let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
+        surface.configure(&device,&config);
+        let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
+            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
+        let camera_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&camera_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()}]});
+        let material_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("material layout"),entries:&[
+            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+            wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None}]});
+        let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+        let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&camera_layout,&material_layout],push_constant_ranges:&[]});
+        let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("preview"),source:wgpu::ShaderSource::Wgsl(include_str!("preview.wgsl").into())});
+        let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("preview pipeline"),layout:Some(&layout),
+            vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[wgpu::VertexBufferLayout{array_stride:20,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2]}]},
+            fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[Some(wgpu::ColorTargetState{format:config.format,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
+            primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
+            depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),
+            multisample:Default::default(),multiview:None});
+        let mut meshes=Vec::new();
+        for m in scene.meshes {
+            let t=m.material.texture;
+            if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
+            let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
+            let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1,sample_count:1,
+                dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+            queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
+                &t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+            let view=texture.create_view(&Default::default());
+            let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&material_layout,entries:&[
+                wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
+                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&sampler)}]});
+            let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage:wgpu::BufferUsages::VERTEX});
+            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("indices"),contents:bytemuck::cast_slice(&m.indices),usage:wgpu::BufferUsages::INDEX});
+            meshes.push(GpuMesh{vertices,indices,count:m.indices.len() as u32,material,_texture:texture});
+        }
+        let d=depth(&device,config.width,config.height);
+        Ok(Self{surface,device,queue,config,depth:d,pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:0.6,pitch:0.25,zoom:3.5,drawable:size.width>0&&size.height>0})
+    }
+    fn resize(&mut self,w:u32,h:u32){
+        self.drawable=w>0&&h>0;
+        if !self.drawable{return;}
+        self.config.width=w;self.config.height=h;
+        self.surface.configure(&self.device,&self.config);
+        self.depth=depth(&self.device,w,h);
+    }
+    fn key(&mut self,k:KeyCode){
+        match k{KeyCode::ArrowLeft=>self.yaw-=0.12,KeyCode::ArrowRight=>self.yaw+=0.12,
+            KeyCode::ArrowUp=>self.pitch=(self.pitch+0.12).min(1.45),KeyCode::ArrowDown=>self.pitch=(self.pitch-0.12).max(-1.45),
+            KeyCode::KeyW=>self.zoom=(self.zoom*0.9).max(1.4),KeyCode::KeyS=>self.zoom=(self.zoom*1.1).min(40.),_=>{}}
+    }
+    fn draw(&self)->Result<(),wgpu::SurfaceError>{
+        if !self.drawable{return Ok(());}
+        let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
+        let eye=self.center+dir*self.radius*self.zoom;
+        let vp=Mat4::perspective_rh(50f32.to_radians(),self.config.width as f32/self.config.height as f32,self.radius*0.01,self.radius*100.)
+            *Mat4::look_at_rh(eye,self.center,Vec3::Y);
+        self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
+        let frame=self.surface.get_current_texture()?;
+        let view=frame.texture.create_view(&Default::default());
+        let mut enc=self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("model preview"),
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}),store:wgpu::StoreOp::Store}})],
+                depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Discard}),stencil_ops:None}),
+                occlusion_query_set:None,timestamp_writes:None});
+            pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.camera_group,&[]);
+            for m in &self.meshes{pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);}
+        }
+        self.queue.submit(Some(enc.finish()));frame.present();Ok(())
+    }
+}
+pub fn run(scene:Scene)->Result<(),String>{
+    let events=EventLoop::new().map_err(|e|e.to_string())?;
+    let window=Arc::new(WindowBuilder::new().with_title("XRay-Rust 0.5.0 | Model preview").with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
+    let mut state=pollster::block_on(State::new(window.clone(),scene))?;
+    window.request_redraw();
+    // EventLoop::run owns its closure. Runtime fatal GPU errors are logged.
+    let result=events.run(move |event,target|{
+        if let Event::WindowEvent{window_id,event}=event{
+            if window_id!=window.id(){return;}
+            match event{
+                WindowEvent::CloseRequested=>target.exit(),
+                WindowEvent::Resized(s)=>{state.resize(s.width,s.height);window.request_redraw();}
+                WindowEvent::KeyboardInput{event,..} if event.state==ElementState::Pressed=>{
+                    if let PhysicalKey::Code(k)=event.physical_key{if k==KeyCode::Escape{target.exit();}else{state.key(k);window.request_redraw();}}
+                }
+                WindowEvent::RedrawRequested=>match state.draw(){
+                    Ok(())=>{},
+                    Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
+                    Err(wgpu::SurfaceError::Timeout)=>eprintln!("surface timeout"),
+                    Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");target.exit();}
+                },_=>{}
+            }
+        }
+    });
+    result.map_err(|e|e.to_string())
+}

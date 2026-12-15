@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.4.0 — Advanced Native Library Integration & Resource Management (experimental).**
+**0.5.0 — Native Rust Rendering & World Geometry Integration (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -15,9 +15,10 @@ First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planne
 | xray-formats | DDS header and generic OGF/OMF chunk inspection |
 | xray-upstream | Optional native XRF bindings and CLI bridge |
 | xray-resources | Resource manager, bounded cache and LTX includes |
+| xray-render | Validated scene data and optional wgpu desktop preview |
 | xray-rust | CLI and compatibility re-exports |
 
-Existing parser and VFS code has been moved rather than duplicated. LTX supports UTF-8/Windows-1251, inheritance and quoted includes via the resource manager. The optional native-xrf feature links pinned XRF libraries for DB/XDB reads, decompression, fsgame-based mounting, DDS decoding and typed OGF/OMF parsing. APIs reviewed, but not compiled or retail-tested. The base mode still offers loose-file reads and header inspection. No renderer yet.
+Existing parser and VFS code has been moved rather than duplicated. LTX supports UTF-8/Windows-1251, inheritance and quoted includes via the resource manager. The optional native-xrf feature links pinned XRF libraries for DB/XDB reads, decompression, fsgame-based mounting, DDS decoding and typed OGF/OMF parsing. APIs reviewed, but not compiled or retail-tested. The base mode still offers loose-file reads and header inspection. An optional desktop model preview now has a wgpu pipeline, depth buffer, orbit camera, texture upload and GPU buffers; not yet compiled or launched.
 
 ## Build and test
 
@@ -40,7 +41,7 @@ Tests are authored but not executed in the delivery environment.
 
 ## Roadmap
 
-0.4.1: compile and dependency audit, validate original assets. 0.5.0: experimental rendering and world loading. Later: physics, animation, A-Life, Lua and gameplay. These are goals, not completed functionality.
+0.5.1: compile, dependency audit and original model validation. Next: level buffer decoding and world rendering. Later: physics, animation, A-Life, Lua and gameplay. These are goals, not completed functionality.
 
 ## Attribution and licenses
 
@@ -56,3 +57,11 @@ This project is not affiliated with GSC Game World. Users provide their own legi
     cargo +1.100.1 run --features native-xrf -- db-read "path/to/db" "configs\\system.ltx"
 
 See [integration and validation notes](docs/native-xrf.md). No build or full dependency audit has been executed.
+
+## Desktop model viewer (experimental)
+
+    cargo +1.100.1 run --features viewer -- view-demo
+    cargo +1.100.1 run --features viewer,native-xrf -- view-model "C:/Games/STALKER" "meshes/example.ogf"
+    cargo +1.100.1 run --features native-xrf -- level-geometry "C:/Games/STALKER" "levels/zaton/level.geom"
+
+Use a real model path from your installation. Arrow keys orbit; W/S zoom; Escape closes. No full world drawing, skinning, animation, original shader emulation or mobile window lifecycle yet. See [viewer notes](docs/render-preview.md).

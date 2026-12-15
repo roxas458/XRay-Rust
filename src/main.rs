@@ -96,8 +96,48 @@ fn run() -> Result<(), String> {
                 _ => return Err("expected DDS, OGF or OMF".into()),
             }
         }
+        #[cfg(feature = "viewer")]
+        Some("view-demo") => {
+            if args.next().is_some(){return Err("unexpected extra arguments".into());}
+            return xray_rust::render::gpu::run(xray_rust::render::Scene::demo());
+        }
+        #[cfg(all(feature = "viewer", feature = "native-xrf"))]
+        Some("view-model") => {
+            use xray_rust::{render::{Scene,Mesh,Vertex,Material,Texture},upstream::native};
+            let root=args.next().ok_or("missing game directory")?;
+            let name=args.next().ok_or("missing OGF path")?;
+            let name=name.to_str().ok_or("invalid model path")?;
+            if args.next().is_some(){return Err("unexpected extra arguments".into());}
+            let mut resources=xray_rust::resources::ResourceManager::installation(Path::new(&root),16*1024*1024)?;
+            let raw=native::preview_meshes(resources.load(name)?.to_vec())?;
+            let mut meshes=Vec::new();
+            for m in raw {
+                let (material_name,texture)=match m.texture{
+                    Some(t)=>{
+                        let t=t.replace('\\',"/");
+                        let path=format!("textures/{}{}",t,if t.to_ascii_lowercase().ends_with(".dds"){""}else{".dds"});
+                        match resources.texture(&path,0){
+                            Ok(img)=>(path,Texture{width:img.width,height:img.height,rgba:img.pixels}),
+                            Err(e)=>{eprintln!("texture unavailable {path}: {e}; using white fallback");(path,Texture::white())}
+                        }
+                    }
+                    None=>("untextured".into(),Texture::white())
+                };
+                let vertices=m.positions.into_iter().zip(m.uv).map(|(position,uv)|Vertex{position,uv}).collect();
+                meshes.push(Mesh{vertices,indices:m.indices,material:Material{name:material_name,texture}});
+            }
+            return xray_rust::render::gpu::run(Scene{meshes});
+        }
+        #[cfg(feature = "native-xrf")]
+        Some("level-geometry")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let name=args.next().ok_or("missing level.geom logical path")?;
+            let mut resources=xray_rust::resources::ResourceManager::installation(Path::new(&root),16*1024*1024)?;
+            let (v,i)=xray_rust::upstream::native::level_geometry_counts(resources.load(name.to_str().ok_or("invalid logical path")?)?.to_vec())?;
+            println!("Level geometry: {v} vertex buffers, {i} index buffers");
+        }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | viewer: view-demo | viewer+native-xrf: view-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

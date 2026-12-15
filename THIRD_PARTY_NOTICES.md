@@ -14,3 +14,7 @@ When distributing third-party code or binaries later, preserve their original no
 ## Native XRF dependency
 
 Revision: fdf3e918bf42819250881fe12a6335ae63340d9b. Original copyright and MIT text preserved in licenses/XRF-Tools-MIT.txt. Full transitive license inventory must be generated before binary redistribution. See docs/native-xrf.md.
+
+## Renderer dependencies (0.5.0)
+
+Optional Cargo dependencies: wgpu 0.19.4, winit 0.29.15, glam 0.27, pollster 0.3 and bytemuck 1.16, plus xrf-level at the existing pinned XRF revision. No vendoring or upstream commit import. Preserve all applicable licenses and generate a resolved dependency license inventory before distributing binaries.

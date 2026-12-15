@@ -78,3 +78,40 @@ pub fn read_omf(bytes: Vec<u8>) -> Result<xrf_omf::OmfFile, String> {
     if bytes.len() > MAX_RESOURCE { return Err("OMF too large".into()); }
     xrf_omf::OmfFile::read_from_bytes(bytes).map_err(err)
 }
+
+
+pub struct PreviewMesh {
+    pub positions: Vec<[f32;3]>,
+    pub uv: Vec<[f32;2]>,
+    pub indices: Vec<u32>,
+    pub texture: Option<String>,
+}
+/// Extract embedded geometry only; skinned vertices are shown in stored/rest coordinates.
+pub fn preview_meshes(bytes:Vec<u8>)->Result<Vec<PreviewMesh>,String>{
+    fn collect(file:&xrf_ogf::OgfFile,out:&mut Vec<PreviewMesh>,depth:usize)->Result<(),String>{
+        if depth>32||out.len()>128{return Err("visual hierarchy limit exceeded".into());}
+        if file.geometry_container.is_some() && file.geometry.is_none(){return Err("external level buffers not supported by model viewer".into());}
+        if let Some(g)=&file.geometry{
+            let indices=g.indices.as_ref().ok_or("visual has no indices")?;
+            let mut positions=Vec::new();let mut uv=Vec::new();
+            if let Some(vs)=g.get_static_vertices(){
+                for v in vs {positions.push([v.position.x,v.position.y,v.position.z]);let uv0=v.texture_coordinates.list_sets().next().unwrap_or(&[]);uv.push([uv0.first().copied().unwrap_or(0.),uv0.get(1).copied().unwrap_or(0.)]);}
+            }else if let Some(vs)=g.get_skinned_vertices(){
+                for v in vs{positions.push([v.position.x,v.position.y,v.position.z]);uv.push([v.texture_u,v.texture_v]);}
+            }else{return Err("unsupported OGF vertex layout".into());}
+            if positions.is_empty()||indices.is_empty(){return Err("empty geometry".into());}
+            out.push(PreviewMesh{positions,uv,indices:indices.iter().map(|&i|u32::from(i)).collect(),
+                texture:file.texture.as_ref().map(|t|t.texture_name.clone()).filter(|s|!s.is_empty())});
+        }
+        if let Some(children)=&file.children{for child in &children.nested{collect(child,out,depth+1)?;}}
+        Ok(())
+    }
+    let file=read_ogf(bytes)?;
+    let mut out=Vec::new();collect(&file,&mut out,0)?;
+    if out.is_empty()||out.len()>128{return Err("no supported embedded geometry".into());}Ok(out)
+}
+pub fn level_geometry_counts(bytes:Vec<u8>)->Result<(usize,usize),String>{
+    if bytes.len()>MAX_RESOURCE{return Err("level geometry exceeds current read limit".into());}
+    let geom=xrf_level::LevelGeomFile::read_from_bytes(bytes).map_err(err)?;
+    Ok((geom.vertex_buffers.len(),geom.index_buffers.len()))
+}

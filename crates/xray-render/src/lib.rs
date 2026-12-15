@@ -1,0 +1,70 @@
+#![forbid(unsafe_code)]
+#[cfg(feature = "gpu")]
+pub mod gpu;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub struct Vertex { pub position: [f32;3], pub uv: [f32;2] }
+
+pub struct Texture { pub width:u32, pub height:u32, pub rgba:Vec<u8> }
+impl Texture {
+    pub fn white() -> Self { Self { width:1, height:1, rgba:vec![255;4] } }
+    pub fn validate(&self) -> Result<(),String> {
+        let n = u64::from(self.width).checked_mul(u64::from(self.height))
+            .and_then(|n|n.checked_mul(4)).ok_or("texture size overflow")?;
+        if self.width==0 || self.height==0 || n>64*1024*1024 || n!=self.rgba.len() as u64 {
+            return Err("invalid texture dimensions or payload".into());
+        }
+        Ok(())
+    }
+}
+pub struct Material { pub name:String, pub texture:Texture }
+pub struct Mesh { pub vertices:Vec<Vertex>, pub indices:Vec<u32>, pub material:Material }
+impl Mesh {
+    pub fn validate(&self) -> Result<(),String> {
+        if self.vertices.is_empty() || self.indices.is_empty() || self.indices.len()%3!=0 ||
+            self.vertices.len()>2_000_000 || self.indices.len()>6_000_000 {
+            return Err("invalid mesh counts".into());
+        }
+        if self.vertices.iter().any(|v|v.position.iter().chain(v.uv.iter()).any(|x|!x.is_finite() || x.abs()>1.0e12)) {
+            return Err("invalid vertex coordinates".into());
+        }
+        if self.indices.iter().any(|&i|i as usize>=self.vertices.len()) { return Err("index out of range".into()); }
+        self.material.texture.validate()
+    }
+}
+pub struct Scene { pub meshes:Vec<Mesh> }
+impl Scene {
+    pub fn bounds(&self) -> Result<([f32;3],f32),String> {
+        if self.meshes.is_empty() || self.meshes.len()>128 { return Err("invalid scene mesh count".into()); }
+        let mut min=[f32::INFINITY;3]; let mut max=[f32::NEG_INFINITY;3];
+        let mut total=0usize;
+        for m in &self.meshes {
+            m.validate()?;
+            total=total.checked_add(m.vertices.len()*20+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
+            if total>128*1024*1024 { return Err("scene exceeds memory budget".into()); }
+            for v in &m.vertices { for i in 0..3 { min[i]=min[i].min(v.position[i]); max[i]=max[i].max(v.position[i]); } }
+        }
+        let center=std::array::from_fn(|i|(min[i]+max[i])*0.5);
+        let radius=((max[0]-min[0]).powi(2)+(max[1]-min[1]).powi(2)+(max[2]-min[2]).powi(2)).sqrt()*0.5;
+        Ok((center,radius.max(0.01)))
+    }
+    pub fn demo() -> Self {
+        Self { meshes:vec![Mesh { vertices:vec![
+            Vertex{position:[-1.,-1.,0.],uv:[0.,1.]},Vertex{position:[1.,-1.,0.],uv:[1.,1.]},
+            Vertex{position:[0.,1.,0.],uv:[0.5,0.]},Vertex{position:[0.,0.,1.],uv:[0.5,0.5]}],
+            indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
+            material:Material{name:"diagnostic".into(),texture:Texture{width:2,height:2,rgba:vec![230,180,90,255,50,100,150,255,50,100,150,255,230,180,90,255]}} }] }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn demo_bounds(){let (c,r)=Scene::demo().bounds().unwrap();assert_eq!(c,[0.,0.,0.5]);assert!(r>1.);}
+    #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
+    #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
+    #[test] fn bad_texture(){assert!(Texture{width:u32::MAX,height:u32::MAX,rgba:vec![]}.validate().is_err());}
+    #[test] fn empty_scene(){assert!(Scene{meshes:vec![]}.bounds().is_err());}
+    #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
+}

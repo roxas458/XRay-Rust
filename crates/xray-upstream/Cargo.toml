@@ -11,6 +11,8 @@ xrf-dds = { git = "https://github.com/xray-forge/xrf-tools", rev = "fdf3e918bf42
 xrf-ogf = { git = "https://github.com/xray-forge/xrf-tools", rev = "fdf3e918bf42819250881fe12a6335ae63340d9b", optional = true }
 xrf-omf = { git = "https://github.com/xray-forge/xrf-tools", rev = "fdf3e918bf42819250881fe12a6335ae63340d9b", optional = true }
 
+xrf-level = { git = "https://github.com/xray-forge/xrf-tools", rev = "fdf3e918bf42819250881fe12a6335ae63340d9b", optional = true }
+
 [features]
 default = []
-native-xrf = ["dep:xrf-archive", "dep:xrf-vfs", "dep:xrf-dds", "dep:xrf-ogf", "dep:xrf-omf"]
+native-xrf = ["dep:xrf-archive", "dep:xrf-vfs", "dep:xrf-dds", "dep:xrf-ogf", "dep:xrf-omf", "dep:xrf-level"]
