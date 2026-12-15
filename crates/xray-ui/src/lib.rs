@@ -58,6 +58,13 @@ mod tests{
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
         inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},npc_nodes:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
+    #[test]fn disk_roundtrip(){
+        let path=std::env::temp_dir().join(format!("xray-save-test-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut s=sample();s.doors=vec![(17,true)];s.write(&path).unwrap();
+        let r=Save::read(&path).unwrap();assert_eq!(r.doors,vec![(17,true)]);
+        s.time=123.;s.write(&path).unwrap();assert_eq!(Save::read(&path).unwrap().time,123.);
+        std::fs::remove_file(path).unwrap();
+    }
     #[test]fn format_mismatch(){let mut s=sample();s.format=1;assert!(s.validate().is_err());}
     #[test]fn invalid_position(){let mut s=sample();s.feet[0]=f32::NAN;assert!(s.validate().is_err());}
     #[test]fn bad_settings(){let mut s=Settings::default();s.volume=2.;assert!(s.validate().is_err());}

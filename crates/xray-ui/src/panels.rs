@@ -32,7 +32,7 @@ impl Panels{
             }}
             ui.add_space(12.);
             ui.label(RichText::new("X R A Y  /  R U S T").size(30.).strong().color(Color32::from_rgb(183,188,153)));
-            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.14.0","ПРОТОТИП ДВИЖКА  •  0.14.0")).color(Color32::GRAY));
+            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.15.1","ПРОТОТИП ДВИЖКА  •  0.15.1")).color(Color32::GRAY));
             ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{

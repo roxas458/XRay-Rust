@@ -2,6 +2,9 @@ name: Windows x64 validation
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/windows-build-request.txt']
 
 permissions:
   contents: read
@@ -46,13 +49,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item Cargo.lock validation/
       - name: Check all native targets
-        run: cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/cargo-check.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test base workspace
-        run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          cargo test --locked --workspace --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/base-tests.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test native libraries and renderer
-        run: cargo test --locked --workspace --all-features --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          cargo test --locked --workspace --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/all-feature-tests.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Windows x64 release
-        run: cargo build --locked -p xray-rust --release --all-features --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          cargo build --locked -p xray-rust --release --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/release-build.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: CLI smoke and package
         shell: pwsh
         run: |
@@ -62,6 +77,8 @@ jobs:
           & $exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $exe check-demo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe check-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item $exe, README.md, LICENSE, AUTHORS.md, THIRD_PARTY_NOTICES.md, Cargo.lock package/
@@ -78,6 +95,6 @@ jobs:
       - name: Upload experimental Windows x64
         uses: actions/upload-artifact@v4
         with:
-          name: XRay-Rust-0.15.0-Windows-x64-experimental
+          name: XRay-Rust-0.15.1-Windows-x64-experimental
           path: package/
           if-no-files-found: error

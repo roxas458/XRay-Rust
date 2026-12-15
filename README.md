@@ -152,3 +152,7 @@ Select a real cycle from list-weather. The menu appears after loading level reso
 ## Unified runtime 0.15.0
 
 The play-session mode adds static props and interactive door proxies while excluding duplicate NPC/item visuals. The initial player spawn prefers the original actor record, with clearance-tested fallback. Saves use format 2 (crouch and door state; format 1 is rejected explicitly). The Windows x64 workflow remains manual-only, now with all-target checks and duplicate dependency diagnostics. See [integration audit](docs/runtime-audit.md). No build or original campaign test has been run for this revision.
+
+## 0.15.1 Windows validation
+
+This version adds a synthetic inventory/Lua/save roundtrip smoke command, disk save regression test and build logs. Windows validation runs only by manual dispatch or an explicit edit to .github/windows-build-request.txt. Normal source pushes do not launch builds. The downloadable artifact is produced only after successful compilation and tests. Real Zaton validation requires a local retail installation. See [Windows runtime checklist](docs/windows-runtime-validation.md).

@@ -464,8 +464,26 @@ fn run() -> Result<(), String> {
             if command.as_deref().and_then(|a|a.to_str())==Some("view-world"){return xray_rust::render::gpu::run_world(scene);}
             return Ok(());
         }
+        Some("check-runtime")=>{
+            use xray_rust::{game::inventory::{Inventory,ItemDef,Item,Owner},script::{Story,TaskState},ui::{Save,Settings,FORMAT},audio::weather::Clock};
+            let mut inv=Inventory::new(50_000,5000)?;
+            inv.define(ItemDef{section:"preview_item".into(),name:"Preview item".into(),grams:250,price:Some(10),slots:vec![],visual:None})?;
+            inv.insert(Item{id:1,section:"preview_item".into(),owner:Owner::Ground,position:[0.;3]})?;
+            inv.pickup(1,[0.;3])?;
+            let mut story=Story::default();
+            xray_rust::script::inventory_events(&mut story,&inv.drain())?;
+            xray_rust::script::lua::execute_with_inventory("runtime-smoke",b"assert(xray.item_count('preview_item')==1); db.actor:give_info_portion('preview_ready'); xray.set_task('preview_task','active')",&mut story,&[],Some(&inv))?;
+            let clock=Clock::new(18.,60.)?;
+            let save=Save{format:FORMAT,level:"diagnostic".into(),cycle:"diagnostic".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:clock.seconds(),inventory:inv.snapshot(),story:story.snapshot(),npc_nodes:vec![],settings:Settings::default(),crouched:false,doors:vec![]};
+            save.validate()?;
+            let path=std::env::temp_dir().join(format!("xray-runtime-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos()));
+            let check=(||->Result<(),String>{save.write(&path)?;let loaded=Save::read(&path)?;inv.drop_item(1,[0.;3])?;inv.restore(&loaded.inventory)?;story=Story::default();story.restore(&loaded.story)?;
+                if inv.count("preview_item")!=1||!story.has("preview_ready")||story.task("preview_task")!=Some(TaskState::Active){return Err("runtime roundtrip mismatch".into());}Ok(())})();
+            let _=std::fs::remove_file(&path);check?;
+            println!("XRAY_RUNTIME: synthetic inventory, Lua and save roundtrip passed (no retail assets or GPU)");
+        }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | native-xrf: list-sounds <game> [filter] | list-weather <game> | check-sound <game> <ogg> | viewer+native-xrf: play-environment <game> <level> <quality> <cycle> <hour> [step|-] [interaction|-] [voice|-] | native-xrf: list-ui <game> | check-ui <game> <xml> | viewer+native-xrf: play-session <game> <level> <quality> <cycle> <hour> <file.xrsave> [background|-] [dialog-xml dialog-id] | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | check-runtime | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | native-xrf: list-sounds <game> [filter] | list-weather <game> | check-sound <game> <ogg> | viewer+native-xrf: play-environment <game> <level> <quality> <cycle> <hour> [step|-] [interaction|-] [voice|-] | native-xrf: list-ui <game> | check-ui <game> <xml> | viewer+native-xrf: play-session <game> <level> <quality> <cycle> <hour> <file.xrsave> [background|-] [dialog-xml dialog-id] | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }
