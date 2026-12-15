@@ -68,7 +68,7 @@ Use a real model path from your installation. Arrow keys orbit; W/S zoom; Escape
 
 ## Windows x64 validation
 
-See [Actions](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and [validation checklist](docs/validation-0.5.1.md). The workflow runs base and all-feature tests, compiles the release and uploads an experimental artifact on success. A queued workflow does not establish a successful build. Interactive rendering and retail resource tests are separate.
+See [Actions](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and [validation checklist](docs/validation-0.5.1.md). The workflow is manual-only (Actions > Windows x64 validation > Run workflow). It runs base and all-feature tests, compiles the release and uploads an experimental artifact on success. A queued workflow does not establish a successful build. Interactive rendering and retail resource tests are separate.
 
 ## Retail validation
 
