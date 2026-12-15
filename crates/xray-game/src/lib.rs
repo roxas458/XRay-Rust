@@ -1,0 +1,65 @@
+#![forbid(unsafe_code)]
+use std::collections::BTreeMap;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Kind { Actor,Npc,Squad,Prop,Door,Item,Other }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Life { Offline,Online,Removed }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Motion { Idle,Walk,Run }
+#[derive(Clone,Debug)]
+pub struct Entity {
+    pub id:u32, pub spawn_id:u16, pub section:String, pub name:String,
+    pub kind:Kind, pub position:[f32;3], pub transform:[f32;16],
+    pub visual:Option<String>, pub health:Option<f32>, pub attached:bool,
+    pub life:Life,
+}
+impl Entity{
+    pub fn drawable(&self)->bool{!self.attached&&self.kind!=Kind::Actor&&self.life==Life::Online&&self.visual.is_some()}
+    pub fn solid_proxy(&self)->bool{matches!(self.kind,Kind::Prop|Kind::Door)}
+    pub fn transform_point(&self,p:[f32;3])->[f32;3]{
+        std::array::from_fn(|i|self.transform[i]*p[0]+self.transform[4+i]*p[1]+self.transform[8+i]*p[2]+self.transform[12+i])
+    }
+}
+#[derive(Default)]
+pub struct Registry{objects:BTreeMap<u32,Entity>}
+impl Registry{
+    pub fn insert(&mut self,mut entity:Entity)->Result<(),String>{
+        if self.objects.len()>=100_000{return Err("entity registry full".into());}
+        if self.objects.contains_key(&entity.id){return Err("duplicate entity id".into());}
+        if entity.position.iter().chain(entity.transform.iter()).any(|x|!x.is_finite()||x.abs()>1.e6){return Err("invalid entity transform".into());}
+        entity.life=Life::Offline;
+        self.objects.insert(entity.id,entity);Ok(())
+    }
+    pub fn iter(&self)->impl Iterator<Item=&Entity>{self.objects.values()}
+    pub fn activate(&mut self,center:[f32;3],radius:f32){
+        if radius<=0.||!radius.is_finite()||center.iter().any(|v|!v.is_finite()){return;}
+        for e in self.objects.values_mut(){
+            if e.life==Life::Removed{continue;}
+            let d=e.position.iter().zip(center).map(|(x,y)|(x-y).powi(2)).sum::<f32>();
+            e.life=if d<=radius*radius{Life::Online}else{Life::Offline};
+        }
+    }
+    pub fn remove(&mut self,id:u32)->bool{
+        if let Some(e)=self.objects.get_mut(&id){e.life=Life::Removed;true}else{false}
+    }
+}
+pub fn locomotion(speed:f32)->Motion{
+    if !speed.is_finite()||speed.abs()<0.1{Motion::Idle}else if speed.abs()<3.5{Motion::Walk}else{Motion::Run}
+}
+/// Prototype clip matching, not the original game's animation graph.
+pub fn select_clip<'a>(names:&'a [String],motion:Motion)->Option<&'a str>{
+    let tags=match motion{Motion::Idle=>["idle","stand"],Motion::Walk=>["walk","move"],Motion::Run=>["run","sprint"]};
+    tags.into_iter().find_map(|tag|names.iter().find(|n|n.to_ascii_lowercase().contains(tag)).map(String::as_str))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn entity(id:u32)->Entity{Entity{id,spawn_id:0,section:"prop".into(),name:"a".into(),kind:Kind::Prop,position:[0.;3],transform:[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,3.,4.,5.,1.],visual:Some("a.ogf".into()),health:None,attached:false,life:Life::Offline}}
+    #[test]fn unique_ids(){let mut r=Registry::default();r.insert(entity(1)).unwrap();assert!(r.insert(entity(1)).is_err());}
+    #[test]fn lifecycle(){let mut r=Registry::default();r.insert(entity(1)).unwrap();r.activate([0.;3],1.);assert!(r.iter().next().unwrap().drawable());r.activate([10.;3],1.);assert!(!r.iter().next().unwrap().drawable());r.remove(1);r.activate([0.;3],1.);assert_eq!(r.iter().next().unwrap().life,Life::Removed);}
+    #[test]fn attachment(){let mut e=entity(1);e.life=Life::Online;e.attached=true;assert!(!e.drawable());}
+    #[test]fn transform(){assert_eq!(entity(1).transform_point([1.,2.,3.]),[4.,6.,8.]);}
+    #[test]fn motion_selection(){let names=vec!["idle_0".into(),"walk_fwd".into(),"run_fwd".into()];assert_eq!(select_clip(&names,locomotion(2.)),Some("walk_fwd"));assert_eq!(select_clip(&names,locomotion(5.)),Some("run_fwd"));}
+}

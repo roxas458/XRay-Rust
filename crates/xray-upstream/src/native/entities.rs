@@ -1,0 +1,133 @@
+//! Read-only spawn and skeletal model integration, in engine coordinates.
+use super::{Installation,PreviewMesh,MAX_RESOURCE,err,read_ogf};
+use xray_game::{Entity,Kind,Life,Registry};
+use xrf_spawn::{SpawnFile,AlifeClass};
+use xrf_chunk::ChunkReader;
+use xrf_visual::{VisualPacker,VisualPackage,VisualSection,VisualTransform,VisualDependencies,VisualMotions,VisualRestPose,VisualPoser};
+use xrf_vfs::XrayAssetType;
+
+pub struct SpawnReport {pub registry:Registry,pub total:u32,pub skipped:usize,pub invalid:usize}
+impl Installation{
+    pub fn load_entities(&self,level:&str)->Result<SpawnReport,String>{
+        if level.is_empty()||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid level name".into());}
+        let asset=self.search.resolve(XrayAssetType::Spawn,"all.spawn").map_err(err)?;
+        let path=asset.get_asset().ok_or("all.spawn not found")?.get_logical_path().as_str().to_owned();
+        let size=self.search.read_size(&path).ok_or("spawn size unavailable")?;
+        if size>256*1024*1024{return Err("spawn exceeds input budget".into());}
+        let bytes=self.search.read(&path).map_err(err)?;
+        if bytes.len() as u64!=size{return Err("spawn size changed".into());}
+        let mut reader=ChunkReader::from_vec(bytes).map_err(err)?;
+        let chunks=reader.read_children().map_err(err)?;
+        let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
+        let mut registry=Registry::default();let mut invalid=0;
+        for (i,o) in placed.objects.into_iter().enumerate(){
+            let h=&o.header;
+            let class=o.inherited.get_class();
+            let door_name=format!("{} {}",h.name,h.section).to_ascii_lowercase();
+            let kind=match class {
+                AlifeClass::SeActor=>Kind::Actor,
+                AlifeClass::SimSquadScripted=>Kind::Squad,
+                AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader=>Kind::Npc,
+                AlifeClass::CseAlifeObjectPhysic|AlifeClass::CseAlifePhSkeletonObject|AlifeClass::CseAlifeDynamicObjectVisual=>{
+                    if door_name.contains("door") {Kind::Door}else{Kind::Prop}
+                }
+                c if c.is_inventory_item()=>Kind::Item,
+                _=>Kind::Other,
+            };
+            let transform=VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix();
+            let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned);
+            let e=Entity{id:i as u32,spawn_id:h.spawn_id,section:h.section.clone(),name:h.name.clone(),kind,
+                position:[h.position.x,h.position.y,h.position.z],transform,visual,
+                health:o.inherited.get_creature().map(|c|c.update_health).filter(|v|v.is_finite()),
+                attached:h.has_parent(),life:Life::Offline};
+            if registry.insert(e).is_err(){invalid+=1;}
+        }
+        Ok(SpawnReport{registry,total:placed.total,skipped:placed.skipped.len(),invalid})
+    }
+    pub fn resolve_model(&self,reference:&str)->Result<String,String>{
+        let r=self.search.resolve(XrayAssetType::Ogf,reference).map_err(err)?;
+        r.get_asset().map(|a|a.get_logical_path().as_str().to_owned()).ok_or_else(||format!("model missing: {reference}"))
+    }
+    pub fn object_meshes(&self,path:&str)->Result<Vec<PreviewMesh>,String>{
+        let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
+        packed_meshes(&VisualPacker::pack(&ogf))
+    }
+    pub fn motions(&self,path:&str)->Result<Vec<String>,String>{
+        let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
+        let package=VisualPacker::pack(&ogf);
+        let deps=VisualDependencies::resolve(&package.description,&self.search);
+        let motions=VisualMotions::of(&ogf).ok_or("model has no complete skeleton")?;
+        Ok(motions.list_names(&self.search,&deps))
+    }
+    pub fn animate(&self,path:&str,name:&str)->Result<AnimatedModel,String>{
+        let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
+        let package=VisualPacker::pack(&ogf);
+        let motions=VisualMotions::of(&ogf).ok_or("model has no complete skeleton")?;
+        let deps=VisualDependencies::resolve(&package.description,&self.search);
+        let name=match name{
+            "auto-idle"|"auto-walk"|"auto-run"=>{
+                let names=motions.list_names(&self.search,&deps);
+                let mode=match name{"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
+                xray_game::select_clip(&names,mode).ok_or("no matching motion")?.to_owned()
+            },_=>name.to_owned()
+        };
+        let desc=motions.describe_named(&self.search,&deps,&name).map_err(err)?;
+        let bone_count=desc.bone_count as usize;let count=desc.frame_count as usize;
+        if bone_count==0||bone_count>256||count==0||count>3600||!desc.duration.is_finite()||desc.duration<=0.||count.saturating_mul(bone_count)>500_000{return Err("motion exceeds pose budget".into());}
+        if !package.description.submeshes.iter().any(|s|s.geometry().is_some_and(|g|g.skin.is_some())){return Err("model has no supported skin".into());}
+        let names=motions.bones.iter().map(|b|b.name.clone()).collect::<Vec<_>>();
+        let bind_ok=package.description.bones.len()==bone_count&&package.description.bones.iter().all(|b|b.bind_transform.is_some());
+        if !bind_ok{return Err("incomplete model bind transforms".into());}
+        let baked=motions.bake_named(&self.search,&deps,&name).map_err(err)?;
+        let stride=bone_count*VisualTransform::FLOATS;
+        if baked.transforms.len()!=count*stride{return Err("motion transform count mismatch".into());}
+        let meshes=packed_meshes(&package)?;
+        let vertices:usize=meshes.iter().map(|m|m.positions.len()).sum();
+        let samples=count.min(90).min((64*1024*1024)/(vertices.max(1)*12));
+        if samples==0{return Err("animation frame budget exceeded".into());}
+        let mut frames=Vec::with_capacity(samples);
+        for i in 0..samples{
+            let frame=i*count/samples;
+            let floats=&baked.transforms[frame*stride..(frame+1)*stride];
+            if floats.iter().any(|v|!v.is_finite()){return Err("nonfinite bone transform".into());}
+            let pose=VisualRestPose::of_floats(names.clone(),floats).ok_or("invalid motion pose")?;
+            let posed=VisualPoser::pose(&package,Some(&pose));
+            let parts=packed_meshes(&posed)?;
+            if parts.len()!=meshes.len()||parts.iter().zip(&meshes).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){return Err("animated topology changed".into());}
+            frames.push(parts.into_iter().map(|p|p.positions).collect());
+        }
+        Ok(AnimatedModel{meshes,frames,seconds:desc.duration,name})
+    }
+}
+pub struct AnimatedModel{pub meshes:Vec<PreviewMesh>,pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32,pub name:String}
+fn section(p:&VisualPackage,s:VisualSection)->Result<&[u8],String>{
+    let start=s.byte_offset as usize;
+    let end=start.checked_add(s.byte_length as usize).ok_or("section overflow")?;
+    p.buffer.get(start..end).ok_or_else(||"section out of range".into())
+}
+fn floats(p:&VisualPackage,s:VisualSection)->Result<Vec<f32>,String>{
+    let b=section(p,s)?;if b.len()%4!=0{return Err("unaligned float section".into());}
+    Ok(b.chunks_exact(4).map(|x|f32::from_le_bytes(x.try_into().unwrap())).collect())
+}
+fn packed_meshes(p:&VisualPackage)->Result<Vec<PreviewMesh>,String>{
+    if p.buffer.len()>96*1024*1024{return Err("packed visual too large".into());}
+    let mut meshes=Vec::new();
+    for sub in &p.description.submeshes{
+        let Some(g)=sub.geometry() else{continue;};
+        let pos=floats(p,g.positions)?;let uv=floats(p,g.uvs)?;
+        if pos.len()!=g.vertex_count as usize*3||uv.len()!=g.vertex_count as usize*2{return Err("invalid packed vertex count".into());}
+        let ib=section(p,g.indices)?;
+        let range=g.get_default_level();
+        let start=range.start as usize*2;let end=start.checked_add(range.count as usize*2).ok_or("index range overflow")?;
+        let mut indices:Vec<u32>=ib.get(start..end).ok_or("index range out of bounds")?.chunks_exact(2).map(|x|u16::from_le_bytes(x.try_into().unwrap()) as u32).collect();
+        if indices.is_empty()||indices.len()%3!=0||indices.iter().any(|&i|i>=g.vertex_count){return Err("invalid packed indices".into());}
+        // XRF packs mirrored Z and reversed winding; undo both for our engine-space renderer.
+        for t in indices.chunks_exact_mut(3){t.swap(1,2);}
+        let positions=pos.chunks_exact(3).map(|v|[v[0],v[1],-v[2]]).collect::<Vec<_>>();
+        let uv=uv.chunks_exact(2).map(|v|[v[0],v[1]]).collect::<Vec<_>>();
+        if positions.iter().flatten().chain(uv.iter().flatten()).any(|x|!x.is_finite()){return Err("nonfinite visual coordinate".into());}
+        meshes.push(PreviewMesh{positions,uv,indices,texture:sub.texture_name.clone()});
+    }
+    if meshes.is_empty()||meshes.len()>128{return Err("no supported packed meshes".into());}
+    Ok(meshes)
+}

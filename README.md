@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.8.0 — Native Physics, Collision & Player Controller (experimental).**
+**0.9.0 — Native Game Objects, NPC & Skeletal Animation (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -17,6 +17,7 @@ First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planne
 | xray-resources | Resource manager, bounded cache and LTX includes |
 | xray-render | Validated scene data and optional wgpu desktop preview |
 | xray-physics | Static collision scene and kinematic player controller |
+| xray-game | Entity registry, lifecycle and animation selection |
 | xray-rust | CLI and compatibility re-exports |
 
 Existing parser and VFS code has been moved rather than duplicated. LTX supports UTF-8/Windows-1251, inheritance and quoted includes via the resource manager. The optional native-xrf feature links pinned XRF libraries for DB/XDB reads, decompression, fsgame-based mounting, DDS decoding and typed OGF/OMF parsing. APIs reviewed, but not compiled or retail-tested. The base mode still offers loose-file reads and header inspection. An optional desktop model preview now has a wgpu pipeline, depth buffer, orbit camera, texture upload and GPU buffers; not yet compiled or launched.
@@ -94,3 +95,12 @@ World commands accept an optional quality preset: low (256 px), medium (512 px) 
     xray-rust.exe play-world "C:/Games/STALKER" zaton low
 
 WASD walk, left Shift sprint, Space jump, left Ctrl crouch, hold right mouse button to look, R reset position, Esc exit. view-world remains a free-camera mode. Physics uses the original level.cform static triangles via XRF and Rapier. Respawn candidates from level.game are tested for standing clearance; these are not the campaign's initial spawn. A bounded fallback survey is used when no candidate works. No NPC, dynamic props, ladder climbing or campaign runtime yet. See [physics notes](docs/physics-preview.md). No build has been run for 0.8.0.
+
+## Object and animation preview (experimental)
+
+    xray-rust.exe check-spawn "C:/Games/STALKER" zaton
+    xray-rust.exe play-populated-world "C:/Games/STALKER" zaton low
+    xray-rust.exe list-motions "C:/Games/STALKER" "meshes/example.ogf"
+    xray-rust.exe view-motion "C:/Games/STALKER" "meshes/example.ogf" auto-walk
+
+Select a real model that contains bones and motion references. The populated preview places a bounded nearby subset of authored visuals; E toggles a nearby heuristic door proxy (hide/show, not hinge animation). Animation playback is a separate model viewer; placed characters do not yet animate in the world. Squads are read but not expanded into runtime NPCs. See [object preview](docs/object-preview.md). No 0.9.0 build or runtime validation has been run.

@@ -1,3 +1,5 @@
+#[cfg(all(feature="viewer",feature="native-xrf"))]
+mod objects;
 use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
 
 fn run() -> Result<(), String> {
@@ -165,6 +167,39 @@ fn run() -> Result<(), String> {
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
         }
         #[cfg(feature="native-xrf")]
+        Some("check-spawn")=>{
+            use xray_rust::{game::Kind,upstream::native::Installation};
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level name")?;
+            let install=Installation::open(Path::new(&root))?;
+            let report=install.load_entities(level.to_str().ok_or("invalid level name")?)?;
+            let count=report.registry.iter().count();
+            let npcs=report.registry.iter().filter(|e|e.kind==Kind::Npc).count();
+            let squads=report.registry.iter().filter(|e|e.kind==Kind::Squad).count();
+            println!("XRAY_SPAWN: level_entities={count}; explicit_npcs={npcs}; squads={squads}; global_count={}; global_skipped={}; invalid={}",report.total,report.skipped,report.invalid);
+        }
+        #[cfg(feature="native-xrf")]
+        Some("list-motions")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let path=args.next().ok_or("missing OGF path")?;
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let path=install.resolve_model(path.to_str().ok_or("invalid model path")?)?;
+            let names=install.motions(&path)?;
+            println!("Motions: {}",names.len());for name in names.iter().take(200){println!("{name}");}
+        }
+        #[cfg(all(feature="viewer",feature="native-xrf"))]
+        Some("view-motion")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let path=args.next().ok_or("missing OGF path")?;
+            let name=args.next().ok_or("missing motion name")?;
+            if args.next().is_some(){return Err("unexpected arguments".into());}
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            let path=install.resolve_model(path.to_str().ok_or("invalid model path")?)?;
+            let a=install.animate(&path,name.to_str().ok_or("invalid motion name")?)?;
+            println!("XRAY_MOTION: name={}; frames={}; duration={}",a.name,a.frames.len(),a.seconds);
+            return xray_rust::render::gpu::run_animated(objects::animation_scene(&install,&a.meshes)?,a.frames,a.seconds);
+        }
+        #[cfg(feature="native-xrf")]
         Some("check-physics")=>{
             use xray_rust::{physics::{CollisionWorld,Session,Input,DT},upstream::native::Installation};
             let root=args.next().ok_or("missing game directory")?;
@@ -182,7 +217,7 @@ fn run() -> Result<(), String> {
             if !session.player.grounded{return Err("player did not settle on static ground".into());}
         }
         #[cfg(all(feature="viewer",feature="native-xrf"))]
-        Some("check-world") | Some("view-world") | Some("play-world") => {
+        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") => {
             use xray_rust::{render::{world::{Part,batch_quality,Quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
             use std::collections::BTreeMap;
             let root=args.next().ok_or("missing game directory")?;
@@ -191,7 +226,7 @@ fn run() -> Result<(), String> {
             let quality=match args.next(){None=>Quality::Low,Some(s)=>Quality::parse(s.to_str().ok_or("invalid quality")?)?};
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             let install=Installation::open(Path::new(&root))?;
-            let session=if command.as_deref().and_then(|a|a.to_str())==Some("play-world"){
+            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world")){
                 let data=install.load_collision(level)?;
                 let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
                 let session=xray_rust::physics::Session::new(collision,&data.candidates)?;
@@ -230,7 +265,7 @@ fn run() -> Result<(), String> {
             drop(lightmaps);
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
-            let (scene,missing)=batch_quality(parts,quality,|key|{
+            let (mut scene,missing)=batch_quality(parts,quality,|key|{
                 let id=key.parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
                 let base=s.base.as_deref().and_then(|p|read(p).ok());
@@ -247,12 +282,18 @@ fn run() -> Result<(), String> {
             })?;
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
-            if let Some(session)=session{return xray_rust::render::gpu::play_world(scene,session);}
+            if let Some(mut session)=session{
+                if command.as_deref().and_then(|a|a.to_str())==Some("play-populated-world"){
+                    let doors=objects::populate(&install,level,&mut scene,&mut session)?;
+                    return xray_rust::render::gpu::play_populated(scene,session,doors);
+                }
+                return xray_rust::render::gpu::play_world(scene,session);
+            }
             if command.as_deref().and_then(|a|a.to_str())==Some("view-world"){return xray_rust::render::gpu::run_world(scene);}
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world <game> <level> [low|medium|high] | native-xrf: check-physics <game> <level> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn <game> <level> | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

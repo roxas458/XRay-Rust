@@ -148,3 +148,39 @@ mod tests{
     }
     #[test]fn reset(){let w=floor();let mut p=settled(&w);p.feet[1]=-100.;p.step(&w,Input::default());assert!(p.feet[1]>-1.);}
 }
+
+
+#[derive(Clone,Copy,Debug)]
+pub struct ObjectCollider(ColliderHandle);
+impl CollisionWorld{
+    /// Conservative axis-aligned proxy for a placed object, not its authored bone shapes.
+    pub fn add_object_box(&mut self,min:[f32;3],max:[f32;3])->Result<ObjectCollider,String>{
+        if !finite(min)||!finite(max)||(0..3).any(|i|max[i]-min[i]<=0.01||max[i]-min[i]>30.){return Err("invalid proxy bounds".into());}
+        let half:[f32;3]=std::array::from_fn(|i|(max[i]-min[i])*0.5);
+        let center:[f32;3]=std::array::from_fn(|i|(max[i]+min[i])*0.5);
+        let h=self.colliders.insert(ColliderBuilder::cuboid(half[0],half[1],half[2]).translation(vector![center[0],center[1],center[2]]).build());
+        self.queries.update(&self.colliders);Ok(ObjectCollider(h))
+    }
+    pub fn set_object_enabled(&mut self,h:ObjectCollider,enabled:bool)->bool{
+        if let Some(c)=self.colliders.get_mut(h.0){c.set_enabled(enabled);self.queries.update(&self.colliders);true}else{false}
+    }
+    pub fn player_overlaps_box(&self,p:&Player,min:[f32;3],max:[f32;3])->bool{
+        let height=if p.crouched{CROUCH}else{STAND};
+        let lo=[p.feet[0]-RADIUS-GAP,p.feet[1]-GAP,p.feet[2]-RADIUS-GAP];
+        let hi=[p.feet[0]+RADIUS+GAP,p.feet[1]+height+GAP,p.feet[2]+RADIUS+GAP];
+        (0..3).all(|i|lo[i]<=max[i]&&hi[i]>=min[i])
+    }
+}
+#[cfg(test)]
+mod object_tests{
+    use super::*;
+    #[test]fn invalid_box(){
+        let mut w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
+        assert!(w.add_object_box([0.;3],[0.;3]).is_err());
+    }
+    #[test]fn box_toggle(){
+        let mut w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
+        let h=w.add_object_box([0.,1.,0.],[1.,2.,1.]).unwrap();
+        assert!(w.set_object_enabled(h,false));assert!(w.set_object_enabled(h,true));
+    }
+}
