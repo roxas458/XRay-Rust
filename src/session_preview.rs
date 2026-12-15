@@ -1,12 +1,13 @@
 use xray_rust::{render::{Scene,Texture,gpu::ui::UiConfig,world::shrink},physics::Session,upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
 use std::path::PathBuf;
-pub fn run(install:&Installation,level:&str,scene:&mut Scene,mut session:Session,cycle:&str,hour:f32,save:PathBuf,background:Option<String>,dialog:Option<(String,String)>)->Result<(),String>{
+pub fn run(install:&Installation,level:&str,scene:&mut Scene,mut session:Session,quality:xray_rust::render::world::Quality,cycle:&str,hour:f32,save:PathBuf,background:Option<String>,dialog:Option<(String,String)>)->Result<(),String>{
     let inv=crate::item_world::attach(install,level,scene,session.player.feet)?;
     let data=install.load_alife(level)?;
     println!("XRAY_ALIFE_IMPORT: squads={}; generated={}; unresolved_squads={}; agents={}",data.squads,data.generated,data.unresolved_squads,data.simulation.agents.len());
     let live=crate::alife_preview::attach(install,data.simulation,scene,session.player.feet,None)?;
     let doors=crate::objects::populate_mode(install,level,scene,&mut session,true)?;
     println!("XRAY_SESSION: scene_meshes={}; estimated_scene_bytes={}; remaining_scene_bytes={}; doors={}",scene.meshes.len(),scene.estimated_bytes(),scene.remaining_bytes(),doors.len());
+    if let Err(e)=crate::detail_preview::attach(install,level,scene,&session,quality){eprintln!("XRAY_DETAILS: unavailable: {e}");}
     let env=crate::environment_preview::attach(install,level,cycle,hour,[None,None,None])?;
     let background=background.map(|p|->Result<Texture,String>{
         if !install.ui_paths().contains(&p){return Err("select an original UI DDS from list-ui".into());}

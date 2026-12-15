@@ -222,3 +222,13 @@ mod runtime_tests{
         let mut p=Player::new([0.;3]);p.vitals.restore(0.5,0.2).unwrap();p.reset();assert_eq!(p.vitals.health(),0.5);assert_eq!(p.vitals.stamina(),0.2);
     }
 }
+
+
+impl CollisionWorld{
+    pub fn detail_ground(&self,base:[f32;3],height:f32)->Option<[f32;3]>{
+        if base.iter().any(|v|!v.is_finite())||!height.is_finite()||!(0.0..=30.).contains(&height){return None;}
+        let origin=[base[0],base[1]+height+0.5,base[2]];
+        let p=self.ground(origin,height+1.)?;
+        (p[1]>=base[1]-0.5&&p[1]<=origin[1]).then_some(p)
+    }
+}

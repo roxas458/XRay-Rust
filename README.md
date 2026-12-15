@@ -164,3 +164,7 @@ Use the mounted logical path for `all.spawn` in the entity, inventory and A-Life
 ## 0.15.3 — Retail Rendering, NPC & Resource Compatibility Fixes
 
 Import explicit startup squads from local simulation.ltx, look up character profile visuals, retry retail XML string tables with literal ampersands repaired, redistribute texture budget across materials, and report unique unresolved audio references. The Windows workflow is manual-only. No compilation or retail test has been run for this revision. See docs/retail-compatibility.md.
+
+## 0.15.4 — Advanced Retail World & NPC Compatibility
+
+Initial detail vegetation preview uses original level.details models and slots, collision-ground placement and bounded mesh/texture budgets. Windows workflow remains manual-only. No compilation or retail test has been run for this revision.

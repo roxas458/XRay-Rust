@@ -1,6 +1,8 @@
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod session_preview;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
+mod detail_preview;
+#[cfg(all(feature="viewer",feature="native-xrf"))]
 mod environment_preview;
 #[cfg(feature="native-xrf")]
 mod story_preview;
@@ -440,7 +442,7 @@ fn run() -> Result<(), String> {
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
             if let Some(mut session)=session{
-                if let Some((cycle,hour,save,background,dialog))=session_args{return session_preview::run(&install,level,&mut scene,session,&cycle,hour,save,background,dialog);}
+                if let Some((cycle,hour,save,background,dialog))=session_args{return session_preview::run(&install,level,&mut scene,session,quality,&cycle,hour,save,background,dialog);}
                 if let Some((cycle,hour,clips))=env_args{
                     let view=environment_preview::attach(&install,level,&cycle,hour,clips)?;
                     return xray_rust::render::gpu::play_environment(scene,session,view);
