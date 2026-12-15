@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
-pub mod archive;
-pub mod binary;
-pub mod ltx;
-pub mod vfs;
+pub use xray_core::{binary, ltx};
+pub use xray_vfs::{archive, vfs};
+pub use xray_formats as formats;
+pub use xray_upstream as upstream;
 pub use ltx::{parse_ltx, parse_ltx_bytes, Sections};
 
 use std::path::Path;

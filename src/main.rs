@@ -34,8 +34,34 @@ fn run() -> Result<(), String> {
                 println!("id={} compressed={} offset={} size={}", chunk.id, chunk.compressed, chunk.offset, chunk.size);
             }
         }
+        Some("dds") => {
+            let path = args.next().ok_or("missing DDS file")?;
+            if !Path::new(&path).is_file() { return Err("not a regular file".into()); }
+            let mut bytes = Vec::new();
+            File::open(path).map_err(|e| e.to_string())?.take(148)
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            println!("{:?}", xray_rust::formats::dds_header(&bytes)?);
+        }
+        Some("ogf") | Some("omf") => {
+            let path = args.next().ok_or("missing model or motion file")?;
+            if !Path::new(&path).is_file() { return Err("not a regular file".into()); }
+            let stream = File::open(path).map_err(|e| e.to_string())?;
+            for chunk in xray_rust::formats::model_chunks(stream)? {
+                println!("{chunk:?}");
+            }
+        }
+        Some("xrf") => {
+            let exe = args.next().ok_or("missing XRF executable path")?;
+            let op = args.next().ok_or("missing operation")?;
+            let operation = op.to_str().and_then(xray_rust::upstream::Operation::parse)
+                .ok_or("unknown XRF operation")?;
+            let input = args.next().ok_or("missing input")?;
+            if args.next().is_some() { return Err("unexpected extra arguments".into()); }
+            xray_rust::upstream::inspect(Path::new(&exe), operation, Path::new(&input))?;
+            return Ok(());
+        }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

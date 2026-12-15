@@ -1,5 +1,5 @@
 use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path};
-use crate::binary::Reader;
+use xray_core::binary::Reader;
 
 const COMPRESSED: u32 = 1 << 31;
 const MAX_CHUNKS: usize = 100_000;

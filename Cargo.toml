@@ -1,8 +1,21 @@
-[package]
-name = "xray-rust"
-version = "0.2.0"
+[workspace]
+members = [".", "crates/xray-core", "crates/xray-vfs", "crates/xray-formats", "crates/xray-upstream"]
+resolver = "2"
+
+[workspace.package]
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
+
+[package]
+name = "xray-rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 description = "Independent Rust implementation of X-Ray engine components"
 
 [dependencies]
+xray-core = { path = "crates/xray-core" }
+xray-vfs = { path = "crates/xray-vfs" }
+xray-formats = { path = "crates/xray-formats" }
+xray-upstream = { path = "crates/xray-upstream" }

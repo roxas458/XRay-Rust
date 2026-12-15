@@ -1,0 +1,12 @@
+# External projects and licensing
+
+XRay-Rust's independently authored code is MIT. No upstream source or assets are vendored in 0.3.0.
+
+| Project | Source | Status |
+| --- | --- | --- |
+| OpenXRay | https://github.com/OpenXRay/xray-16/blob/dev/License.txt | MIT covers the team's modifications/new code, not automatically the original GSC code. Reference only pending file-level review. |
+| IX-Ray | https://github.com/ixray-team/ixray-1.6-stcop | Custom noncommercial MIT-like terms unless otherwise stated. Reference only. |
+| XRF Tools | https://github.com/xray-forge/xrf-tools | MIT at repository level; user-installed CLI is optional and not redistributed. |
+| XRay Anomaly | https://github.com/fincedev/xray-anomaly/blob/main/License.txt | Repository notice identifies proprietary GSC code and noncommercial redistribution conditions unless otherwise declared. Reference only pending provenance review. |
+
+When distributing third-party code or binaries later, preserve their original notices, licenses, and attribution, including dependencies; document exact revision and file provenance. No license clearance is inferred from repository visibility. Do not copy upstream commit authorship or claim authorship of upstream code.

@@ -1,0 +1,9 @@
+[package]
+name = "xray-formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+xray-core = { path = "../xray-core" }
+xray-vfs = { path = "../xray-vfs" }
