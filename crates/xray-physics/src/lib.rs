@@ -73,9 +73,9 @@ fn pose(feet:[f32;3],height:f32)->Isometry<Real>{Isometry::translation(feet[0],f
 
 #[derive(Clone,Copy,Debug,Default)]
 pub struct Input{pub move_x:f32,pub move_z:f32,pub sprint:bool,pub crouch:bool,pub jump:bool}
-pub struct Player{pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3]}
+pub struct Player{pub vitals:xray_game::inventory::Vitals,pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3]}
 impl Player{
-    pub fn new(feet:[f32;3])->Self{Self{feet,grounded:false,crouched:false,vertical:0.,spawn:feet}}
+    pub fn new(feet:[f32;3])->Self{Self{vitals:Default::default(),feet,grounded:false,crouched:false,vertical:0.,spawn:feet}}
     pub fn reset(&mut self){*self=Self::new(self.spawn);}
     pub fn eye(&self)->[f32;3]{[self.feet[0],self.feet[1]+if self.crouched{1.02}else{1.62},self.feet[2]]}
     pub fn step(&mut self,world:&CollisionWorld,input:Input){
@@ -87,8 +87,10 @@ impl Player{
         let mut horizontal=vector![input.move_x,0.,input.move_z];
         if !horizontal.iter().all(|v|v.is_finite()){horizontal=Vector::zeros();}
         if horizontal.norm_squared()>1.{horizontal=horizontal.normalize();}
-        let speed=if self.crouched{1.5}else if input.sprint{5.5}else{3.};
-        if input.jump&&self.grounded&&!self.crouched{self.vertical=4.5;self.grounded=false;}
+        let sprinting=!self.crouched&&input.sprint&&horizontal.norm_squared()>0.01&&self.vitals.can_sprint();
+        self.vitals.step(DT,sprinting);
+        let speed=if self.vitals.health()<=0.{0.}else if self.crouched{1.5}else if sprinting{5.5}else{3.};
+        if input.jump&&self.grounded&&!self.crouched&&self.vitals.jump(){self.vertical=4.5;self.grounded=false;}
         self.vertical=(self.vertical-9.81*DT).max(-35.);
         let desired=horizontal*(speed*DT)+vector![0.,self.vertical*DT,0.];
         let controller=KinematicCharacterController{

@@ -73,3 +73,29 @@ mod tests{
     #[test]fn trigger_once(){let mut s=Story::default();let e=Event::Signal("enter".into());let mut t=[Trigger{event:e.clone(),effects:vec![Effect::Give("started".into())],once:true,fired:false}];assert_eq!(dispatch(&mut s,&mut t,&[e.clone(),e]).unwrap(),1);assert!(s.has("started"));}
     #[test]fn trigger_atomic(){let mut s=Story::default();let e=Event::Signal("enter".into());let mut t=[Trigger{event:e.clone(),effects:vec![Effect::Give("a".into()),Effect::Task("missing".into(),TaskState::Completed)],once:true,fired:false}];assert!(dispatch(&mut s,&mut t,&[e]).is_err());assert!(!s.has("a"));assert!(!t[0].fired);}
 }
+
+
+/// Bridge ownership changes into story events. No retail quest completion is inferred.
+pub fn inventory_events(story:&mut Story,changes:&[xray_game::inventory::Change])->Result<(),String>{
+    use xray_game::inventory::Owner;
+    let mut next=story.clone();
+    for change in changes{
+        let action=match (change.from,change.to){
+            (_,Owner::Player)=>"inventory_acquired",
+            (Owner::Player,_)=>"inventory_removed",
+            _=>continue,
+        };
+        next.signal(&format!("{action}:{}",change.section))?;
+    }
+    *story=next;Ok(())
+}
+#[cfg(test)]
+mod inventory_tests{
+    use super::*;
+    #[test]fn item_event(){
+        use xray_game::inventory::{Change,Owner};
+        let mut s=Story::default();
+        inventory_events(&mut s,&[Change{id:1,section:"test".into(),from:Owner::Ground,to:Owner::Player}]).unwrap();
+        assert_eq!(s.drain(),vec![Event::Signal("inventory_acquired:test".into())]);
+    }
+}

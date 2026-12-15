@@ -33,6 +33,9 @@ pub fn compile(name:&str,bytes:&[u8])->Result<(),String>{
 /// Execute an explicitly requested trusted script in a fresh VM. Script writes to
 /// story state are committed only when execution returns successfully.
 pub fn execute(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc])->Result<(),String>{
+    execute_with_inventory(name,bytes,story,npcs,None)
+}
+pub fn execute_with_inventory(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:Option<&xray_game::inventory::Inventory>)->Result<(),String>{
     text_only(bytes)?;
     let lua=vm()?;
     let state=Rc::new(RefCell::new(story.clone()));
@@ -59,6 +62,15 @@ pub fn execute(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc])->Result<(),St
         rows.set(i+1,t).map_err(err)?;
     }
     api.set("npcs",rows).map_err(err)?;
+    if let Some(inventory)=inventory{
+        use xray_game::inventory::Owner;
+        let mut counts=std::collections::BTreeMap::<String,u32>::new();
+        for i in inventory.items().filter(|i|i.owner==Owner::Player){*counts.entry(i.section.clone()).or_default()+=1;}
+        let counts=Rc::new(counts);
+        api.set("item_count",lua.create_function(move |_,key:String|Ok(counts.get(&key).copied().unwrap_or(0))).map_err(err)?).map_err(err)?;
+        api.set("inventory_weight",inventory.mass(Owner::Player) as f64/1000.).map_err(err)?;
+        api.set("money",inventory.money()).map_err(err)?;
+    }
     lua.globals().set("xray",api).map_err(err)?;
     // Small actor-like compatibility surface. This is not a game object binding.
     lua.load("db = {actor = {has_info = function(self,k) return xray.has_info(k) end, give_info_portion = function(self,k) xray.give_info(k) end, disable_info_portion = function(self,k) xray.disable_info(k) end}}").exec().map_err(err)?;

@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.11.0 — Native Lua Scripting, Dialogue & Quest Systems (experimental).**
+**0.12.0 — Native Inventory, Items & Gameplay Interaction (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -121,3 +121,10 @@ The optional fourth argument after the command is an existing OGF preview model 
     xray-rust.exe check-story-alife "C:/Games/STALKER" zaton
 
 Use the discovered paths with list-dialogs, list-tasks and dialog-preview. The latter is a console conversation, not an in-world NPC UI. Original scripts are syntax-checked only; the engine's full Lua object API and retail quest logic are not implemented. See [story notes](docs/story-preview.md). No build has been run for 0.11.0.
+
+## Inventory preview (experimental)
+
+    xray-rust.exe check-inventory "C:/Games/STALKER" zaton
+    xray-rust.exe inventory-preview "C:/Games/STALKER" zaton
+
+Inspect authored items and containers, then test pickup/drop, equipment, storage and preview trading in the console. The observer can visit an authored object for this diagnostic. The Lua API exposes a read-only inventory snapshot and story events on ownership changes. Character movement includes prototype stamina. See [inventory notes](docs/inventory-preview.md). No build has been run for 0.12.0.

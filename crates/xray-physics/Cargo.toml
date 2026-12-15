@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 rapier3d = "=0.22.0"
+xray-game = { path = "../xray-game" }

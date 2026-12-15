@@ -63,3 +63,5 @@ mod tests{
     #[test]fn transform(){assert_eq!(entity(1).transform_point([1.,2.,3.]),[4.,6.,8.]);}
     #[test]fn motion_selection(){let names=vec!["idle_0".into(),"walk_fwd".into(),"run_fwd".into()];assert_eq!(select_clip(&names,locomotion(2.)),Some("walk_fwd"));assert_eq!(select_clip(&names,locomotion(5.)),Some("run_fwd"));}
 }
+
+pub mod inventory;

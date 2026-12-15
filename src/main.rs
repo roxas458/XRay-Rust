@@ -1,5 +1,7 @@
 #[cfg(feature="native-xrf")]
 mod story_preview;
+#[cfg(feature="native-xrf")]
+mod inventory_preview;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod objects;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
@@ -169,6 +171,18 @@ fn run() -> Result<(), String> {
             let mut resources=xray_rust::resources::ResourceManager::installation(Path::new(&root),16*1024*1024)?;
             let (v,i)=xray_rust::upstream::native::level_geometry_counts(resources.load(name.to_str().ok_or("invalid logical path")?)?.to_vec())?;
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
+        }
+        #[cfg(feature="native-xrf")]
+        Some("check-inventory") | Some("inventory-preview")=>{
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level name")?;
+            let level=level.to_str().ok_or("invalid level name")?;
+            if args.next().is_some(){return Err("unexpected arguments".into());}
+            let install=xray_rust::upstream::native::Installation::open(Path::new(&root))?;
+            if command.as_deref().and_then(|a|a.to_str())==Some("inventory-preview"){return inventory_preview::run(&install,level);}
+            let report=install.load_inventory(level)?;
+            inventory_preview::summary(&report.inventory);
+            println!("Unresolved items: {}; unreadable spawn records: {}",report.unresolved,report.skipped);
         }
         #[cfg(feature="native-xrf")]
         Some("check-story")=>{
@@ -378,7 +392,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

@@ -175,3 +175,5 @@ pub mod entities;
 pub mod alife;
 
 pub mod story;
+
+pub mod inventory;

@@ -1,0 +1,146 @@
+//! Session-local game inventory. Each item has exactly one owner.
+use std::collections::{BTreeMap,VecDeque};
+
+pub type Id=u32;
+pub const MAX_ITEMS:usize=100_000;
+pub const MAX_EVENTS:usize=4096;
+#[derive(Clone,Debug)]
+pub struct ItemDef{pub section:String,pub name:String,pub grams:u32,pub price:Option<u32>,pub slots:Vec<u16>,pub visual:Option<String>}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Owner{Ground,Player,Container(Id),Trader(Id)}
+#[derive(Clone,Debug)]
+pub struct Item{pub id:Id,pub section:String,pub owner:Owner,pub position:[f32;3]}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum HolderKind{Container,Trader}
+#[derive(Clone,Debug)]
+pub struct Holder{pub id:Id,pub name:String,pub kind:HolderKind,pub position:[f32;3],pub capacity:u64,pub money:u64}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Change{pub id:Id,pub section:String,pub from:Owner,pub to:Owner}
+fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
+pub fn nearby(a:[f32;3],b:[f32;3])->bool{finite(a)&&finite(b)&&a.iter().zip(b).map(|(x,y)|(x-y).powi(2)).sum::<f32>()<=9.}
+#[derive(Clone)]
+pub struct Inventory{
+    definitions:BTreeMap<String,ItemDef>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
+    equipped:BTreeMap<u16,Id>,capacity:u64,money:u64,events:VecDeque<Change>,
+}
+impl Inventory{
+    pub fn new(capacity:u64,money:u64)->Result<Self,String>{
+        if capacity==0||capacity>10_000_000||money>1_000_000_000{return Err("invalid inventory limits".into());}
+        Ok(Self{definitions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new()})
+    }
+    pub fn define(&mut self,mut d:ItemDef)->Result<(),String>{
+        if d.section.is_empty()||d.section.len()>256||d.grams>1_000_000||d.slots.len()>32||self.definitions.len()>=32768||self.definitions.contains_key(&d.section){return Err("invalid or duplicate item definition".into());}
+        d.slots.sort_unstable();d.slots.dedup();self.definitions.insert(d.section.clone(),d);Ok(())
+    }
+    pub fn add_holder(&mut self,h:Holder)->Result<(),String>{
+        if !finite(h.position)||h.capacity==0||h.capacity>100_000_000||h.money>1_000_000_000||self.holders.len()>=16384||self.holders.contains_key(&h.id){return Err("invalid or duplicate holder".into());}
+        self.holders.insert(h.id,h);Ok(())
+    }
+    pub fn insert(&mut self,item:Item)->Result<(),String>{
+        if self.items.len()>=MAX_ITEMS||self.items.contains_key(&item.id)||!finite(item.position)||!self.definitions.contains_key(&item.section){return Err("invalid or duplicate item".into());}
+        self.check_room(item.owner,self.definitions[&item.section].grams.into())?;
+        self.items.insert(item.id,item);Ok(())
+    }
+    pub fn definitions(&self)->impl Iterator<Item=&ItemDef>{self.definitions.values()}
+    pub fn items(&self)->impl Iterator<Item=&Item>{self.items.values()}
+    pub fn holders(&self)->impl Iterator<Item=&Holder>{self.holders.values()}
+    pub fn item(&self,id:Id)->Option<&Item>{self.items.get(&id)}
+    pub fn definition(&self,section:&str)->Option<&ItemDef>{self.definitions.get(section)}
+    pub fn holder(&self,id:Id)->Option<&Holder>{self.holders.get(&id)}
+    pub fn equipped(&self)->impl Iterator<Item=(u16,Id)>+'_ {self.equipped.iter().map(|(s,i)|(*s,*i))}
+    pub fn money(&self)->u64{self.money}
+    pub fn capacity(&self)->u64{self.capacity}
+    pub fn mass(&self,owner:Owner)->u64{self.items.values().filter(|i|i.owner==owner).map(|i|u64::from(self.definitions[&i.section].grams)).sum()}
+    pub fn count(&self,section:&str)->usize{self.items.values().filter(|i|i.owner==Owner::Player&&i.section==section).count()}
+    fn check_room(&self,owner:Owner,grams:u64)->Result<(),String>{
+        let limit=match owner{
+            Owner::Ground=>return Ok(()),
+            Owner::Player=>self.capacity,
+            Owner::Container(id)=>self.holders.get(&id).filter(|h|h.kind==HolderKind::Container).ok_or("unknown container")?.capacity,
+            Owner::Trader(id)=>self.holders.get(&id).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown trader")?.capacity,
+        };
+        if self.mass(owner).checked_add(grams).ok_or("mass overflow")?>limit{return Err("inventory capacity exceeded".into());}Ok(())
+    }
+    fn check_access(&self,owner:Owner,position:[f32;3],observer:[f32;3])->Result<(),String>{
+        let location=match owner{Owner::Player=>return Ok(()),Owner::Ground=>position,Owner::Container(id)|Owner::Trader(id)=>self.holders.get(&id).ok_or("unknown holder")?.position};
+        if !nearby(location,observer){return Err("item or holder is out of reach".into());}Ok(())
+    }
+    fn move_item(&mut self,id:Id,from:Owner,to:Owner,observer:[f32;3])->Result<(),String>{
+        if from==to||!finite(observer)||self.events.len()>=MAX_EVENTS{return Err("invalid transfer or event queue full".into());}
+        let item=self.items.get(&id).ok_or("unknown item")?;
+        if item.owner!=from{return Err("item owner changed".into());}
+        self.check_access(from,item.position,observer)?;
+        self.check_access(to,observer,observer)?;
+        self.check_room(to,self.definitions[&item.section].grams.into())?;
+        let section=item.section.clone();
+        let item=self.items.get_mut(&id).unwrap();item.owner=to;
+        if to==Owner::Ground{item.position=observer;}
+        if from==Owner::Player{self.equipped.retain(|_,v|*v!=id);}
+        self.events.push_back(Change{id,section,from,to});Ok(())
+    }
+    pub fn pickup(&mut self,id:Id,observer:[f32;3])->Result<(),String>{self.move_item(id,Owner::Ground,Owner::Player,observer)}
+    pub fn drop_item(&mut self,id:Id,observer:[f32;3])->Result<(),String>{self.move_item(id,Owner::Player,Owner::Ground,observer)}
+    pub fn take(&mut self,id:Id,holder:Id,observer:[f32;3])->Result<(),String>{self.move_item(id,Owner::Container(holder),Owner::Player,observer)}
+    pub fn store(&mut self,id:Id,holder:Id,observer:[f32;3])->Result<(),String>{self.move_item(id,Owner::Player,Owner::Container(holder),observer)}
+    pub fn equip(&mut self,id:Id,slot:u16)->Result<(),String>{
+        let item=self.items.get(&id).ok_or("unknown item")?;
+        if item.owner!=Owner::Player||!self.definitions[&item.section].slots.contains(&slot){return Err("item cannot occupy this slot".into());}
+        if self.equipped.get(&slot).is_some_and(|&other|other!=id){return Err("slot occupied".into());}
+        self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
+    }
+    pub fn unequip(&mut self,slot:u16)->bool{self.equipped.remove(&slot).is_some()}
+    /// Preview prices use authored base cost, with no retail reputation multipliers.
+    pub fn trade(&mut self,id:Id,trader:Id,buy:bool,observer:[f32;3])->Result<u64,String>{
+        let item=self.items.get(&id).ok_or("unknown item")?;
+        let h=self.holders.get(&trader).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown trader")?;
+        let base=u64::from(self.definitions[&item.section].price.ok_or("no authored base cost")?);
+        if base==0{return Err("item has no positive trade cost".into());}
+        let price=if buy{base}else{(base/2).max(1)};
+        let (from,to,player_money,trader_money)=if buy{
+            (Owner::Trader(trader),Owner::Player,self.money.checked_sub(price).ok_or("insufficient player funds")?,h.money.checked_add(price).ok_or("trader balance overflow")?)
+        }else{
+            (Owner::Player,Owner::Trader(trader),self.money.checked_add(price).ok_or("player balance overflow")?,h.money.checked_sub(price).ok_or("insufficient trader funds")?)
+        };
+        if player_money>1_000_000_000||trader_money>1_000_000_000{return Err("balance exceeds preview limit".into());}
+        self.move_item(id,from,to,observer)?;
+        self.money=player_money;self.holders.get_mut(&trader).unwrap().money=trader_money;Ok(price)
+    }
+    pub fn drain(&mut self)->Vec<Change>{self.events.drain(..).collect()}
+}
+/// Normalised in-game health and stamina, independent from real-world measurements.
+#[derive(Clone,Copy,Debug)]
+pub struct Vitals{health:f32,stamina:f32}
+impl Default for Vitals{fn default()->Self{Self{health:1.,stamina:1.}}}
+impl Vitals{
+    pub fn health(&self)->f32{self.health}
+    pub fn stamina(&self)->f32{self.stamina}
+    pub fn set_health(&mut self,value:f32)->Result<(),String>{if !value.is_finite(){return Err("invalid health".into());}self.health=value.clamp(0.,1.);Ok(())}
+    pub fn can_sprint(&self)->bool{self.health>0.&&self.stamina>0.08}
+    pub fn jump(&mut self)->bool{if self.health<=0.||self.stamina<0.15{return false;}self.stamina=(self.stamina-0.15).max(0.);true}
+    pub fn step(&mut self,dt:f32,sprinting:bool){
+        if !dt.is_finite()||dt<0.{return;}
+        self.stamina=(self.stamina+dt.min(0.25)*if sprinting{-0.12}else{0.10}).clamp(0.,1.);
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn sample()->Inventory{
+        let mut i=Inventory::new(2000,100).unwrap();
+        i.define(ItemDef{section:"sample".into(),name:"Sample".into(),grams:1000,price:Some(40),slots:vec![2],visual:None}).unwrap();
+        for (id,kind) in [(10,HolderKind::Container),(11,HolderKind::Trader)]{i.add_holder(Holder{id,name:"holder".into(),kind,position:[0.;3],capacity:5000,money:100}).unwrap();}
+        for (id,owner) in [(1,Owner::Ground),(2,Owner::Container(10)),(3,Owner::Trader(11)),(4,Owner::Ground)]{i.insert(Item{id,section:"sample".into(),owner,position:[0.;3]}).unwrap();}
+        i
+    }
+    #[test]fn no_duplicate_pickup(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();assert!(i.pickup(1,[0.;3]).is_err());assert_eq!(i.count("sample"),1);}
+    #[test]fn capacity_atomic(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.take(2,10,[0.;3]).unwrap();assert!(i.pickup(4,[0.;3]).is_err());assert_eq!(i.item(4).unwrap().owner,Owner::Ground);}
+    #[test]fn equipment_cleared_on_drop(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.equip(1,2).unwrap();i.drop_item(1,[1.,0.,0.]).unwrap();assert_eq!(i.equipped().count(),0);assert_eq!(i.item(1).unwrap().position,[1.,0.,0.]);}
+    #[test]fn invalid_slot(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();assert!(i.equip(1,3).is_err());}
+    #[test]fn container_roundtrip(){let mut i=sample();i.take(2,10,[0.;3]).unwrap();i.store(2,10,[0.;3]).unwrap();assert_eq!(i.mass(Owner::Container(10)),1000);}
+    #[test]fn distance_check(){let mut i=sample();assert!(i.pickup(1,[50.,0.,0.]).is_err());assert!(i.take(2,10,[50.,0.,0.]).is_err());}
+    #[test]fn trade_conserves_money(){let mut i=sample();i.trade(3,11,true,[0.;3]).unwrap();assert_eq!(i.money(),60);i.trade(3,11,false,[0.;3]).unwrap();assert_eq!(i.money()+i.holder(11).unwrap().money,200);}
+    #[test]fn trade_capacity_atomic(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.pickup(4,[0.;3]).unwrap();assert!(i.trade(3,11,true,[0.;3]).is_err());assert_eq!(i.money(),100);assert_eq!(i.item(3).unwrap().owner,Owner::Trader(11));}
+    #[test]fn cannot_bypass_trade(){let mut i=sample();assert!(i.take(3,11,[0.;3]).is_err());}
+    #[test]fn stamina_bounds(){let mut v=Vitals::default();for _ in 0..100{v.step(0.25,true);}assert!(!v.can_sprint());for _ in 0..100{v.step(0.25,false);}assert_eq!(v.stamina(),1.);assert!(v.jump());assert!(v.stamina()<1.);}
+    #[test]fn health_validation(){let mut v=Vitals::default();assert!(v.set_health(f32::NAN).is_err());v.set_health(-1.).unwrap();assert_eq!(v.health(),0.);assert!(!v.can_sprint());}
+}
