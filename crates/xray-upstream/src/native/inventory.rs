@@ -4,7 +4,6 @@ use std::collections::{BTreeMap,BTreeSet};
 use xray_game::inventory::{Inventory,Item,ItemDef,Owner,Holder,HolderKind};
 use xrf_spawn::{SpawnFile,AlifeClass};
 use xrf_chunk::ChunkReader;
-use xrf_vfs::XrayAssetType;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 
 pub struct InventoryReport{pub inventory:Inventory,pub skipped:usize,pub unresolved:usize,pub actor_position:Option<[f32;3]>}
@@ -15,12 +14,7 @@ fn grams(value:&str)->Option<u32>{
 impl Installation{
     pub fn load_inventory(&self,level:&str)->Result<InventoryReport,String>{
         if level.is_empty()||level.len()>80||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid level name".into());}
-        let r=self.search.resolve(XrayAssetType::Spawn,"all.spawn").map_err(err)?;
-        let path=r.get_asset().ok_or("all.spawn not found")?.get_logical_path().as_str().to_owned();
-        let size=self.search.read_size(&path).ok_or("spawn size unavailable")?;
-        if size>256*1024*1024{return Err("spawn exceeds input budget".into());}
-        let bytes=self.search.read(&path).map_err(err)?;
-        if bytes.len() as u64!=size{return Err("spawn size changed".into());}
+        let bytes=self.read_all_spawn()?;
         let mut reader=ChunkReader::from_vec(bytes).map_err(err)?;
         let chunks=reader.read_children().map_err(err)?;
         let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;

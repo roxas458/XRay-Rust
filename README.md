@@ -156,3 +156,7 @@ The play-session mode adds static props and interactive door proxies while exclu
 ## 0.15.1 Windows validation
 
 This version adds a synthetic inventory/Lua/save roundtrip smoke command, disk save regression test and build logs. Windows validation runs only by manual dispatch or an explicit edit to .github/windows-build-request.txt. Normal source pushes do not launch builds. The downloadable artifact is produced only after successful compilation and tests. Real Zaton validation requires a local retail installation. See [Windows runtime checklist](docs/windows-runtime-validation.md).
+
+## 0.15.2 — Retail spawn resolution fix
+
+Use the mounted logical path for `all.spawn` in the entity, inventory and A-Life readers. Generic asset-reference resolution does not support Spawn. Adds regression tests and an `XRAY_SPAWN_RESOURCE` diagnostic. Retail session still requires local validation.

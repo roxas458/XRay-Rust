@@ -3,7 +3,6 @@ use super::{Installation,err};
 use xray_alife::{Navigation,Node,NONE,GameGraph,GameVertex,Terrain,Patrol,Seed,Simulation};
 use xrf_spawn::{SpawnFile,AlifeClass,AlifeObjectInherited};
 use xrf_chunk::ChunkReader;
-use xrf_vfs::XrayAssetType;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 
 pub struct AlifeData{
@@ -14,12 +13,7 @@ fn list(value:&str)->Vec<String>{value.split(',').map(|s|s.trim().trim_matches('
 impl Installation{
     pub fn load_alife(&self,level:&str)->Result<AlifeData,String>{
         if level.is_empty()||level.len()>80||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid level name".into());}
-        let asset=self.search.resolve(XrayAssetType::Spawn,"all.spawn").map_err(err)?;
-        let path=asset.get_asset().ok_or("all.spawn not found")?.get_logical_path().as_str().to_owned();
-        let size=self.search.read_size(&path).ok_or("spawn size unavailable")?;
-        if size>256*1024*1024{return Err("spawn exceeds input budget".into());}
-        let bytes=self.search.read(&path).map_err(err)?;
-        if bytes.len() as u64!=size{return Err("spawn size changed".into());}
+        let bytes=self.read_all_spawn()?;
         let mut reader=ChunkReader::from_vec(bytes).map_err(err)?;
         let chunks=reader.read_children().map_err(err)?;
         let graph=SpawnFile::read_graphs_from_chunks(&chunks).map_err(err)?;

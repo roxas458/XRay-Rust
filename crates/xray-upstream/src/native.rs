@@ -198,3 +198,57 @@ impl Installation{
         Ok(doc.elements_named("texture").count())
     }
 }
+
+
+/// Spawn assets have no single-directory reference rule in XRF. Resolve the
+/// campaign file by its mounted logical path, not by the generic asset resolver.
+fn select_all_spawn(paths: &[String]) -> Result<&str, String> {
+    let normalize = |p: &str| p.replace('/', "\\").to_ascii_lowercase();
+    for preferred in ["spawns\\all.spawn", "all.spawn"] {
+        if let Some(path) = paths.iter().find(|p| normalize(p) == preferred) {
+            return Ok(path.as_str());
+        }
+    }
+    let mut candidates = paths.iter().filter(|p| {
+        normalize(p).rsplit('\\').next() == Some("all.spawn")
+    });
+    let first = candidates.next().ok_or("all.spawn not found in mounted game resources")?;
+    if candidates.next().is_some() {
+        return Err("multiple noncanonical all.spawn paths; cannot choose safely".into());
+    }
+    Ok(first.as_str())
+}
+impl Installation {
+    pub fn read_all_spawn(&self) -> Result<Vec<u8>, String> {
+        let paths = self.search.list_assets(xrf_vfs::XrayAssetType::Spawn)
+            .iter().map(|a| a.get_logical_path().as_str().to_owned()).collect::<Vec<_>>();
+        let path = select_all_spawn(&paths)?;
+        let size = self.search.read_size(path).ok_or("spawn size unavailable")?;
+        if size == 0 || size > 256 * 1024 * 1024 {
+            return Err("spawn size outside input budget".into());
+        }
+        let bytes = self.search.read(path).map_err(err)?;
+        if bytes.len() as u64 != size { return Err("spawn size changed".into()); }
+        println!("XRAY_SPAWN_RESOURCE: path={path}; bytes={size}");
+        Ok(bytes)
+    }
+}
+#[cfg(test)]
+mod spawn_resolution_tests {
+    use super::*;
+    #[test] fn prefers_campaign_path() {
+        let paths = vec!["other/all.spawn".into(), "all.spawn".into(), "spawns\\all.spawn".into()];
+        assert_eq!(select_all_spawn(&paths).unwrap(), "spawns\\all.spawn");
+    }
+    #[test] fn case_and_separator() {
+        let paths = vec!["Spawns/ALL.SPAWN".into()];
+        assert_eq!(select_all_spawn(&paths).unwrap(), "Spawns/ALL.SPAWN");
+    }
+    #[test] fn no_random_spawn() {
+        assert!(select_all_spawn(&["spawns\\test.spawn".into()]).is_err());
+    }
+    #[test] fn unique_fallback() {
+        assert_eq!(select_all_spawn(&["alternate\\all.spawn".into()]).unwrap(), "alternate\\all.spawn");
+        assert!(select_all_spawn(&["a\\all.spawn".into(),"b\\all.spawn".into()]).is_err());
+    }
+}
