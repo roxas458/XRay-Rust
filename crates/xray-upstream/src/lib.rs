@@ -52,3 +52,6 @@ mod tests {
         assert_eq!(Operation::parse("omf-info").unwrap().args(), &["omf","info"]);
     }
 }
+
+#[cfg(feature = "native-xrf")]
+pub mod native;
