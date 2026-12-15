@@ -164,8 +164,32 @@ fn run() -> Result<(), String> {
             let (v,i)=xray_rust::upstream::native::level_geometry_counts(resources.load(name.to_str().ok_or("invalid logical path")?)?.to_vec())?;
             println!("Level geometry: {v} vertex buffers, {i} index buffers");
         }
+        #[cfg(all(feature="viewer",feature="native-xrf"))]
+        Some("check-world") | Some("view-world") => {
+            use xray_rust::{render::{world::{Part,batch,texture_path},Vertex,Texture},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
+            let root=args.next().ok_or("missing game directory")?;
+            let level=args.next().ok_or("missing level name")?;
+            let level=level.to_str().ok_or("invalid level name")?;
+            if args.next().is_some(){return Err("unexpected extra arguments".into());}
+            let install=Installation::open(Path::new(&root))?;
+            let world=install.load_world(level)?;
+            println!("World {level}: {:?}",world.stats);
+            let parts=world.meshes.into_iter().map(|m|Part{
+                vertices:m.positions.into_iter().zip(m.uv).map(|(position,uv)|Vertex{position,uv}).collect(),
+                indices:m.indices,texture:m.texture.map(|s|texture_path(&s)).unwrap_or_default()
+            }).collect();
+            let (scene,missing)=batch(parts,|path|{
+                let raw=install.read(path,MAX_RESOURCE)?;
+                let t=decode_texture(&raw,0)?;
+                Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
+            })?;
+            let (center,radius)=scene.bounds()?;
+            println!("XRAY_WORLD: level={level}; batches={}; fallback={missing}; center={center:?}; radius={radius}",scene.meshes.len());
+            if command.as_deref().and_then(|a|a.to_str())==Some("view-world"){return xray_rust::render::gpu::run_world(scene);}
+            return Ok(());
+        }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world <game> <level> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }

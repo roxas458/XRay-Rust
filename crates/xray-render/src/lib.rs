@@ -37,13 +37,13 @@ impl Mesh {
 pub struct Scene { pub meshes:Vec<Mesh> }
 impl Scene {
     pub fn bounds(&self) -> Result<([f32;3],f32),String> {
-        if self.meshes.is_empty() || self.meshes.len()>128 { return Err("invalid scene mesh count".into()); }
+        if self.meshes.is_empty() || self.meshes.len()>4096 { return Err("invalid scene mesh count".into()); }
         let mut min=[f32::INFINITY;3]; let mut max=[f32::NEG_INFINITY;3];
         let mut total=0usize;
         for m in &self.meshes {
             m.validate()?;
             total=total.checked_add(m.vertices.len()*20+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
-            if total>128*1024*1024 { return Err("scene exceeds memory budget".into()); }
+            if total>384*1024*1024 { return Err("scene exceeds memory budget".into()); }
             for v in &m.vertices { for i in 0..3 { min[i]=min[i].min(v.position[i]); max[i]=max[i].max(v.position[i]); } }
         }
         let center=std::array::from_fn(|i|(min[i]+max[i])*0.5);
@@ -68,3 +68,5 @@ mod tests {
     #[test] fn empty_scene(){assert!(Scene{meshes:vec![]}.bounds().is_err());}
     #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
 }
+
+pub mod world;

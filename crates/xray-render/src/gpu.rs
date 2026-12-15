@@ -1,8 +1,8 @@
 use crate::{Scene, Vertex};
 use glam::{Mat4, Vec3};
-use std::sync::Arc;
+use std::{sync::Arc, collections::HashSet, time::Instant};
 use wgpu::util::DeviceExt;
-use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop,
+use winit::{event::{Event, WindowEvent, ElementState, MouseButton, DeviceEvent}, event_loop::EventLoop,
     keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowBuilder}};
 
 struct GpuMesh {
@@ -13,7 +13,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,
-    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool,
+    meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant,
 }
 fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
@@ -21,7 +21,7 @@ fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
         usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
 }
 impl State {
-    async fn new(window:Arc<Window>,scene:Scene)->Result<Self,String>{
+    async fn new(window:Arc<Window>,scene:Scene,free:bool)->Result<Self,String>{
         let (center,radius)=scene.bounds()?;
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
         let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
@@ -71,7 +71,7 @@ impl State {
         }
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
-        Ok(Self{surface,device,queue,config,depth:d,pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:0.6,pitch:0.25,zoom:3.5,drawable:size.width>0&&size.height>0})
+        Ok(Self{surface,device,queue,config,depth:d,pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:0.6,pitch:0.25,zoom:3.5,drawable:size.width>0&&size.height>0,free,eye:Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6),held:HashSet::new(),looking:false,last:Instant::now()})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -86,13 +86,32 @@ impl State {
             KeyCode::ArrowUp=>self.pitch=(self.pitch+0.12).min(1.45),KeyCode::ArrowDown=>self.pitch=(self.pitch-0.12).max(-1.45),
             KeyCode::KeyW=>self.zoom=(self.zoom*0.9).max(1.4),KeyCode::KeyS=>self.zoom=(self.zoom*1.1).min(40.),_=>{}}
     }
+    fn forward(&self)->Vec3{
+        Vec3::new(-self.yaw.sin()*self.pitch.cos(),-self.pitch.sin(),-self.yaw.cos()*self.pitch.cos())
+    }
+    fn tick(&mut self){
+        let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
+        if !self.free{return;}
+        let forward=self.forward();let right=forward.cross(Vec3::Y).normalize_or_zero();
+        let mut move_dir=Vec3::ZERO;
+        for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right),(KeyCode::Space,Vec3::Y),(KeyCode::ControlLeft,-Vec3::Y)]{
+            if self.held.contains(&key){move_dir+=axis;}
+        }
+        let speed=if self.held.contains(&KeyCode::ShiftLeft){80.}else{20.};
+        self.eye+=move_dir.normalize_or_zero()*speed*dt;
+    }
     fn draw(&self)->Result<(),wgpu::SurfaceError>{
         if !self.drawable{return Ok(());}
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
         let aspect=self.config.width as f32/self.config.height as f32;
         let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
-        let vp=Mat4::perspective_rh(50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
-            *Mat4::look_at_rh(eye,self.center,Vec3::Y);
+        let vp=if self.free {
+            Mat4::perspective_rh(70f32.to_radians(),aspect,0.2,(self.radius*8.).max(2000.))
+                *Mat4::look_at_rh(self.eye,self.eye+self.forward(),Vec3::Y)
+        }else{
+            Mat4::perspective_rh(50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
+                *Mat4::look_at_rh(eye,self.center,Vec3::Y)
+        };
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
@@ -108,23 +127,43 @@ impl State {
         self.queue.submit(Some(enc.finish()));frame.present();Ok(())
     }
 }
-pub fn run(scene:Scene)->Result<(),String>{
+pub fn run(scene:Scene)->Result<(),String>{run_mode(scene,false)}
+pub fn run_world(scene:Scene)->Result<(),String>{run_mode(scene,true)}
+fn run_mode(scene:Scene,free:bool)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
-    let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Model preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
-    let mut state=pollster::block_on(State::new(window.clone(),scene))?;
+    let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Scene preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
+    let mut state=pollster::block_on(State::new(window.clone(),scene,free))?;
     let mut first_frame=true;
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_fatal=Arc::clone(&fatal);
     window.request_redraw();
     // EventLoop::run owns its closure. Runtime fatal GPU errors are logged.
     let result=events.run(move |event,target|{
+        if state.free {
+            match &event {
+                Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if state.looking=>{
+                    state.yaw=(state.yaw+delta.0 as f32*0.003).rem_euclid(std::f32::consts::TAU);
+                    state.pitch=(state.pitch+delta.1 as f32*0.003).clamp(-1.45,1.45);
+                }
+                Event::AboutToWait=>{state.tick();if state.drawable{window.request_redraw();}},
+                _=>{}
+            }
+        }
         if let Event::WindowEvent{window_id,event}=event{
             if window_id!=window.id(){return;}
             match event{
                 WindowEvent::CloseRequested=>target.exit(),
                 WindowEvent::Resized(s)=>{state.resize(s.width,s.height);window.request_redraw();}
-                WindowEvent::KeyboardInput{event,..} if event.state==ElementState::Pressed=>{
-                    if let PhysicalKey::Code(k)=event.physical_key{if k==KeyCode::Escape{target.exit();}else{state.key(k);window.request_redraw();}}
+                WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;}
+                WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed;}
+                WindowEvent::KeyboardInput{event,..}=>{
+                    if let PhysicalKey::Code(k)=event.physical_key{
+                        if event.state==ElementState::Pressed{
+                            if k==KeyCode::Escape{target.exit();}
+                            else if state.free{state.held.insert(k);}
+                            else{state.key(k);window.request_redraw();}
+                        }else{state.held.remove(&k);}
+                    }
                 }
                 WindowEvent::RedrawRequested=>match state.draw(){
                     Ok(())=>{if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }},

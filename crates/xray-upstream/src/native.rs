@@ -167,3 +167,5 @@ mod validation_tests {
         assert!(decode_texture(&b,1).is_err());
     }
 }
+
+pub mod world;

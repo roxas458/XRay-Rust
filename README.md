@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.5.2 — First Retail Model Rendering & Runtime Fixes (experimental).**
+**0.6.0 — Native World Rendering & Level Integration (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -73,3 +73,11 @@ See [Actions](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-va
 ## Retail validation
 
 Previous Windows validation failed at XRF checkout due to long paths. 0.5.2 shortens Cargo/target paths and adds strict asset diagnostics. See [retail validation](docs/validation-0.5.2.md). Use list-models to discover actual OGF paths and check-model to validate geometry and decode referenced DDS before launching view-model. Successful compilation and retail rendering are not yet established.
+
+
+## World preview (experimental)
+
+    xray-rust.exe check-world "C:\GOG Games\S.T.A.L.K.E.R. Call of Pripyat" zaton
+    xray-rust.exe view-world "C:\GOG Games\S.T.A.L.K.E.R. Call of Pripyat" zaton
+
+WASD fly, Space/left Ctrl vertical movement, left Shift fast movement, hold right mouse button and move mouse to look, Esc closes. Static geometry preview only; not a playable level. Read docs/world-preview.md.
