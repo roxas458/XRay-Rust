@@ -29,7 +29,7 @@ pub enum Quality { Low,Medium,High }
 impl Quality {
     pub fn parse(s:&str)->Result<Self,String>{match s{"low"=>Ok(Self::Low),"medium"=>Ok(Self::Medium),"high"=>Ok(Self::High),_=>Err("quality must be low, medium or high".into())}}
     pub fn side(self)->u32{match self{Self::Low=>256,Self::Medium=>512,Self::High=>1024}}
-    pub fn budget(self)->usize{match self{Self::Low=>96,Self::Medium=>128,Self::High=>160}*1024*1024}
+    pub fn budget(self)->usize{(match self{Self::Low=>96,Self::Medium=>128,Self::High=>160})*1024*1024}
 }
 pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
     batch_quality(parts,Quality::Low,load)

@@ -92,7 +92,7 @@ impl Installation {
                     XraySurfaceDraw::Invisible=>(3,0),
                     XraySurfaceDraw::Water{..}=>(4,0),
                 };
-                let terrain=desc.terrain.is_some();
+                let terrain=desc.terrain.is_some() || key.1.first().is_some_and(|s|s.replace('\\',"/").to_ascii_lowercase().starts_with("terrain/"));
                 let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask));
                 let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)));
                 let name=key.1.first().cloned().unwrap_or_default();
