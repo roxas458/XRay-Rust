@@ -128,3 +128,7 @@ Use the discovered paths with list-dialogs, list-tasks and dialog-preview. The l
     xray-rust.exe inventory-preview "C:/Games/STALKER" zaton
 
 Inspect authored items and containers, then test pickup/drop, equipment, storage and preview trading in the console. The observer can visit an authored object for this diagnostic. The Lua API exposes a read-only inventory snapshot and story events on ownership changes. Character movement includes prototype stamina. See [inventory notes](docs/inventory-preview.md). No build has been run for 0.12.0.
+
+    xray-rust.exe play-inventory "C:/Games/STALKER" zaton low
+
+The separate world inventory preview shows a bounded set of nearby ground items. F picks the nearest rendered item within reach, G drops the last picked item, I prints the bag. The window title shows weight, health and stamina. Trading, storage and equipment remain console-only; no retail HUD, item rigid bodies or save persistence yet.

@@ -3,6 +3,8 @@ mod story_preview;
 #[cfg(feature="native-xrf")]
 mod inventory_preview;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
+mod item_world;
+#[cfg(all(feature="viewer",feature="native-xrf"))]
 mod objects;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod alife_preview;
@@ -308,7 +310,7 @@ fn run() -> Result<(), String> {
             if !session.player.grounded{return Err("player did not settle on static ground".into());}
         }
         #[cfg(all(feature="viewer",feature="native-xrf"))]
-        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") | Some("play-alife") => {
+        Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") | Some("play-alife") | Some("play-inventory") => {
             use xray_rust::{render::{world::{Part,batch_quality,Quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
             use std::collections::BTreeMap;
             let root=args.next().ok_or("missing game directory")?;
@@ -319,7 +321,7 @@ fn run() -> Result<(), String> {
             let fallback=if alife_mode{args.next().map(|a|a.into_string().map_err(|_|"invalid preview model")).transpose()?}else{None};
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             let install=Installation::open(Path::new(&root))?;
-            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife")){
+            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife"|"play-inventory")){
                 let data=install.load_collision(level)?;
                 let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
                 let session=xray_rust::physics::Session::new(collision,&data.candidates)?;
@@ -376,6 +378,10 @@ fn run() -> Result<(), String> {
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
             if let Some(mut session)=session{
+                if command.as_deref().and_then(|a|a.to_str())==Some("play-inventory"){
+                    let view=item_world::attach(&install,level,&mut scene,session.player.feet)?;
+                    return xray_rust::render::gpu::play_inventory(scene,session,view);
+                }
                 if alife_mode{
                     let data=install.load_alife(level)?;
                     // Keep the 0.9 placed-object preview separate to avoid duplicate explicit NPC visuals.
@@ -392,7 +398,7 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
-        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | --version"),
+        None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | --version"),
         _ => return Err("unknown command; use --help".into()),
     }
     if args.next().is_some() { return Err("unexpected extra arguments".into()); }
