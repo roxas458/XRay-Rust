@@ -2,7 +2,7 @@
 
 Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
 
-**0.5.0 — Native Rust Rendering & World Geometry Integration (experimental).**
+**0.5.1 — First Native Rendering Validation & Build Stability (experimental).**
 
 First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
 
@@ -41,7 +41,7 @@ Tests are authored but not executed in the delivery environment.
 
 ## Roadmap
 
-0.5.1: compile, dependency audit and original model validation. Next: level buffer decoding and world rendering. Later: physics, animation, A-Life, Lua and gameplay. These are goals, not completed functionality.
+0.5.1: validation workflow and static fixes. Next: finish Windows and retail model validation, then level buffer decoding and world rendering. Later: physics, animation, A-Life, Lua and gameplay. These are goals, not completed functionality.
 
 ## Attribution and licenses
 
@@ -65,3 +65,7 @@ See [integration and validation notes](docs/native-xrf.md). No build or full dep
     cargo +1.100.1 run --features native-xrf -- level-geometry "C:/Games/STALKER" "levels/zaton/level.geom"
 
 Use a real model path from your installation. Arrow keys orbit; W/S zoom; Escape closes. No full world drawing, skinning, animation, original shader emulation or mobile window lifecycle yet. See [viewer notes](docs/render-preview.md).
+
+## Windows x64 validation
+
+See [Actions](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and [validation checklist](docs/validation-0.5.1.md). The workflow runs base and all-feature tests, compiles the release and uploads an experimental artifact on success. A queued workflow does not establish a successful build. Interactive rendering and retail resource tests are separate.

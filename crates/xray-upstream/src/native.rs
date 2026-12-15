@@ -89,7 +89,7 @@ pub struct PreviewMesh {
 /// Extract embedded geometry only; skinned vertices are shown in stored/rest coordinates.
 pub fn preview_meshes(bytes:Vec<u8>)->Result<Vec<PreviewMesh>,String>{
     fn collect(file:&xrf_ogf::OgfFile,out:&mut Vec<PreviewMesh>,depth:usize)->Result<(),String>{
-        if depth>32||out.len()>128{return Err("visual hierarchy limit exceeded".into());}
+        if depth>32||out.len()>=128{return Err("visual hierarchy limit exceeded".into());}
         if file.geometry_container.is_some() && file.geometry.is_none(){return Err("external level buffers not supported by model viewer".into());}
         if let Some(g)=&file.geometry{
             let indices=g.indices.as_ref().ok_or("visual has no indices")?;
@@ -99,7 +99,8 @@ pub fn preview_meshes(bytes:Vec<u8>)->Result<Vec<PreviewMesh>,String>{
             }else if let Some(vs)=g.get_skinned_vertices(){
                 for v in vs{positions.push([v.position.x,v.position.y,v.position.z]);uv.push([v.texture_u,v.texture_v]);}
             }else{return Err("unsupported OGF vertex layout".into());}
-            if positions.is_empty()||indices.is_empty(){return Err("empty geometry".into());}
+            if positions.is_empty()||indices.is_empty()||indices.len()%3!=0{return Err("invalid geometry counts".into());}
+            if positions.len()>2_000_000||indices.len()>6_000_000||indices.iter().any(|&i|usize::from(i)>=positions.len()){return Err("geometry count or index out of bounds".into());}
             out.push(PreviewMesh{positions,uv,indices:indices.iter().map(|&i|u32::from(i)).collect(),
                 texture:file.texture.as_ref().map(|t|t.texture_name.clone()).filter(|s|!s.is_empty())});
         }
@@ -114,4 +115,51 @@ pub fn level_geometry_counts(bytes:Vec<u8>)->Result<(usize,usize),String>{
     if bytes.len()>MAX_RESOURCE{return Err("level geometry exceeds current read limit".into());}
     let geom=xrf_level::LevelGeomFile::read_from_bytes(bytes).map_err(err)?;
     Ok((geom.vertex_buffers.len(),geom.index_buffers.len()))
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    fn chunk(out:&mut Vec<u8>,id:u32,payload:&[u8]){
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+    }
+    fn triangle()->Vec<u8>{
+        let mut data=Vec::new();
+        // OGF v4 normal visual: header, XYZ/normal/UV vertices and u16 indices.
+        let mut header=vec![4,0,0,0];
+        for f in [0f32,0.,0.,1.,1.,0.,0.5,0.5,0.,1.]{header.extend_from_slice(&f.to_le_bytes());}
+        chunk(&mut data,1,&header);
+        let mut verts=Vec::new();
+        verts.extend_from_slice(&0x112u32.to_le_bytes());
+        verts.extend_from_slice(&3u32.to_le_bytes());
+        for v in [[0f32,0.,0.,0.,0.,1.,0.,0.],[1.,0.,0.,0.,0.,1.,1.,0.],[0.,1.,0.,0.,0.,1.,0.,1.]] {
+            for f in v {verts.extend_from_slice(&f.to_le_bytes());}
+        }
+        chunk(&mut data,3,&verts);
+        let mut indices=3u32.to_le_bytes().to_vec();
+        for i in [0u16,1,2]{indices.extend_from_slice(&i.to_le_bytes());}
+        chunk(&mut data,4,&indices);
+        data
+    }
+    #[test] fn synthetic_ogf_triangle() {
+        let meshes=preview_meshes(triangle()).unwrap();
+        assert_eq!(meshes.len(),1);
+        assert_eq!(meshes[0].indices,[0,1,2]);
+        assert_eq!(meshes[0].positions[1],[1.,0.,0.]);
+        assert_eq!(meshes[0].uv[2],[0.,1.]);
+    }
+    #[test] fn invalid_ogf_rejected(){assert!(preview_meshes(vec![1,0,0]).is_err());}
+    #[test] fn synthetic_dds_rgba(){
+        let mut b=vec![0u8;132];b[..4].copy_from_slice(b"DDS ");
+        for (off,value) in [(4,124u32),(8,0x100f),(12,1),(16,1),(20,4),(76,32),(80,0x41),(88,32),(92,0xff),(96,0xff00),(100,0xff0000),(104,0xff000000),(108,0x1000)]{
+            b[off..off+4].copy_from_slice(&value.to_le_bytes());
+        }
+        b[128..132].copy_from_slice(&[17,34,51,255]);
+        let texture=decode_texture(&b,0).unwrap();
+        assert_eq!((texture.width,texture.height),(1,1));
+        assert_eq!(texture.pixels,[17,34,51,255]);
+        assert!(decode_texture(&b,1).is_err());
+    }
 }

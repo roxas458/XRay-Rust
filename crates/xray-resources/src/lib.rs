@@ -29,8 +29,8 @@ impl<S: ResourceSource> ResourceManager<S> {
         if let Some(bytes) = self.cache.get(&key) { return Ok(Arc::clone(bytes)); }
         let bytes: Arc<[u8]> = self.source.read(&key, DEFAULT_LIMIT)?.into();
         if bytes.len() > DEFAULT_LIMIT { return Err("resource exceeds size limit".into()); }
-        if bytes.len() <= self.budget && self.cache.len() < 4096 {
-            if bytes.len() > self.budget - self.used { self.clear(); }
+        if self.budget > 0 && bytes.len() <= self.budget {
+            if self.cache.len() >= 4096 || bytes.len() > self.budget - self.used { self.clear(); }
             self.used += bytes.len();
             self.cache.insert(key, Arc::clone(&bytes));
         }
@@ -151,5 +151,26 @@ mod tests {
         r.load("a").unwrap(); r.load("b").unwrap();
         assert_eq!(r.cached_bytes(),3);
         r.clear(); assert_eq!(r.cached_bytes(),0);
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    struct Source;
+    impl ResourceSource for Source {
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, String> { Ok(vec![1]) }
+    }
+    #[test] fn zero_budget_disables_cache() {
+        let mut r = ResourceManager::new(Source, 0);
+        r.load("a").unwrap();
+        assert_eq!(r.cached_bytes(), 0);
+        assert!(r.cache.is_empty());
+    }
+    #[test] fn full_entry_table_is_reclaimed() {
+        let mut r = ResourceManager::new(Source, 8192);
+        for i in 0..4097 { r.load(&format!("asset{i}")).unwrap(); }
+        assert_eq!(r.cache.len(),1);
+        assert_eq!(r.cached_bytes(),1);
     }
 }

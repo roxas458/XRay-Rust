@@ -30,7 +30,10 @@ impl State {
         eprintln!("GPU: {:?}",adapter.get_info());
         let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{label:Some("XRay GPU"),
             required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::default().using_resolution(adapter.limits())},None).await.map_err(|e|e.to_string())?;
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
         let size=window.inner_size();
+        let max_side=device.limits().max_texture_dimension_2d;
+        if size.width>max_side || size.height>max_side {return Err("window exceeds GPU texture limit".into());}
         let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -67,17 +70,19 @@ impl State {
             meshes.push(GpuMesh{vertices,indices,count:m.indices.len() as u32,material,_texture:texture});
         }
         let d=depth(&device,config.width,config.height);
+        if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
         Ok(Self{surface,device,queue,config,depth:d,pipeline,camera,camera_group,meshes,center:Vec3::from_array(center),radius,yaw:0.6,pitch:0.25,zoom:3.5,drawable:size.width>0&&size.height>0})
     }
     fn resize(&mut self,w:u32,h:u32){
-        self.drawable=w>0&&h>0;
+        let max_side=self.device.limits().max_texture_dimension_2d;
+        self.drawable=w>0&&h>0&&w<=max_side&&h<=max_side;
         if !self.drawable{return;}
         self.config.width=w;self.config.height=h;
         self.surface.configure(&self.device,&self.config);
         self.depth=depth(&self.device,w,h);
     }
     fn key(&mut self,k:KeyCode){
-        match k{KeyCode::ArrowLeft=>self.yaw-=0.12,KeyCode::ArrowRight=>self.yaw+=0.12,
+        match k{KeyCode::ArrowLeft=>self.yaw=(self.yaw-0.12).rem_euclid(std::f32::consts::TAU),KeyCode::ArrowRight=>self.yaw=(self.yaw+0.12).rem_euclid(std::f32::consts::TAU),
             KeyCode::ArrowUp=>self.pitch=(self.pitch+0.12).min(1.45),KeyCode::ArrowDown=>self.pitch=(self.pitch-0.12).max(-1.45),
             KeyCode::KeyW=>self.zoom=(self.zoom*0.9).max(1.4),KeyCode::KeyS=>self.zoom=(self.zoom*1.1).min(40.),_=>{}}
     }
@@ -104,8 +109,10 @@ impl State {
 }
 pub fn run(scene:Scene)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
-    let window=Arc::new(WindowBuilder::new().with_title("XRay-Rust 0.5.0 | Model preview").with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
+    let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Model preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
     let mut state=pollster::block_on(State::new(window.clone(),scene))?;
+    let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let event_fatal=Arc::clone(&fatal);
     window.request_redraw();
     // EventLoop::run owns its closure. Runtime fatal GPU errors are logged.
     let result=events.run(move |event,target|{
@@ -121,10 +128,12 @@ pub fn run(scene:Scene)->Result<(),String>{
                     Ok(())=>{},
                     Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
                     Err(wgpu::SurfaceError::Timeout)=>eprintln!("surface timeout"),
-                    Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");target.exit();}
+                    Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();}
                 },_=>{}
             }
         }
     });
-    result.map_err(|e|e.to_string())
+    result.map_err(|e|e.to_string())?;
+    if fatal.load(std::sync::atomic::Ordering::Relaxed){return Err("GPU out of memory".into());}
+    Ok(())
 }

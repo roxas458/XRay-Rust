@@ -1,0 +1,71 @@
+name: Windows x64 validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-validation.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.100.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc +1.100.1 -Vv
+          cargo +1.100.1 -V
+      - name: Resolve dependencies and record metadata
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force validation | Out-Null
+          cargo metadata --format-version 1 --all-features | Set-Content -Encoding utf8 validation/cargo-metadata.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo tree --workspace --all-features | Set-Content -Encoding utf8 validation/cargo-tree.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item Cargo.lock validation/
+      - name: Test base workspace
+        run: cargo test --locked --workspace --target x86_64-pc-windows-msvc
+      - name: Test native libraries and renderer
+        run: cargo test --locked --workspace --all-features --target x86_64-pc-windows-msvc
+      - name: Compile Windows x64 release
+        run: cargo build --locked -p xray-rust --release --all-features --target x86_64-pc-windows-msvc
+      - name: CLI smoke and package
+        shell: pwsh
+        run: |
+          $exe = 'target/x86_64-pc-windows-msvc/release/xray-rust.exe'
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item $exe, README.md, LICENSE, AUTHORS.md, THIRD_PARTY_NOTICES.md, Cargo.lock package/
+          Copy-Item licenses, docs package/ -Recurse
+          Get-FileHash $exe -Algorithm SHA256 | Format-List | Out-File package/SHA256.txt
+          'Experimental CI output; no interactive GPU or retail-game test; review dependency licenses before redistribution.' | Set-Content package/VALIDATION.txt
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: XRay-Rust-validation
+          path: validation/
+          if-no-files-found: warn
+      - name: Upload experimental Windows x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: XRay-Rust-0.5.1-Windows-x64-experimental
+          path: package/
+          if-no-files-found: error

@@ -115,7 +115,9 @@ fn run() -> Result<(), String> {
                 let (material_name,texture)=match m.texture{
                     Some(t)=>{
                         let t=t.replace('\\',"/");
-                        let path=format!("textures/{}{}",t,if t.to_ascii_lowercase().ends_with(".dds"){""}else{".dds"});
+                        let suffix=if t.to_ascii_lowercase().ends_with(".dds"){""}else{".dds"};
+                        let prefix=if t.to_ascii_lowercase().starts_with("textures/"){""}else{"textures/"};
+                        let path=format!("{prefix}{t}{suffix}");
                         match resources.texture(&path,0){
                             Ok(img)=>(path,Texture{width:img.width,height:img.height,rgba:img.pixels}),
                             Err(e)=>{eprintln!("texture unavailable {path}: {e}; using white fallback");(path,Texture::white())}
