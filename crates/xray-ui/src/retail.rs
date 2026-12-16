@@ -19,7 +19,7 @@ pub struct Layout{
     pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
 }
 #[derive(Default)]
-pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>}
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub video_picture:Option<String>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};

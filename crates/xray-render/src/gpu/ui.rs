@@ -3,7 +3,7 @@ use std::{path::PathBuf,collections::BTreeMap};
 use xray_ui::{Save,FORMAT,panels::{Panels,Model,Row,Action}};
 use xray_script::dialogue::Dialog;
 use winit::{window::Window,event::WindowEvent};
-pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>,pub audio:xray_audio::Bank,pub music:Option<String>,pub click:Option<String>}
+pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>,pub audio:xray_audio::Bank,pub music:Option<String>,pub click:Option<String>,pub video:Option<xray_ui::video::Clip>}
 pub struct UiConfig{
     pub retail:Option<RetailAssets>,
     pub level:String,pub path:PathBuf,pub background:Option<crate::Texture>,
@@ -32,7 +32,8 @@ impl GameUi{
                 let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
                 (path,(tex,t.width,t.height))
             }).collect();
-            xray_ui::retail_gui::Skin{catalog:assets.catalog,images}
+            let video=assets.video.map(|clip|xray_ui::retail_gui::Video::new(&context,clip));
+            xray_ui::retail_gui::Skin{catalog:assets.catalog,images,video}
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
         let save_label=save_summary(&config.path);
@@ -118,6 +119,7 @@ impl GameUi{
         let mut actions=Vec::new();
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let before=self.panels.screen;
+        if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
         let out=self.context.run(raw,|ctx|{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
             if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}

@@ -47,6 +47,30 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
     if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}
+    let mut video=None;
+    // Match video by the same texture reference in an authored menu picture.
+    let candidates=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|{
+        let mut path=p.reference.replace('/',"\\").to_ascii_lowercase();
+        if !path.starts_with("textures\\"){path=format!("textures\\{path}");}
+        if path.ends_with(".dds"){path.truncate(path.len()-4);}
+        if !path.ends_with(".ogm"){path.push_str(".ogm");}
+        let actual=mounted.iter().find(|v|norm(v)==path)?;
+        Some((p.reference.clone(),actual.clone()))
+    }).collect::<Vec<_>>();
+    if let Some((picture,path))=candidates.first(){
+        match install.read(path,32*1024*1024){
+            Ok(bytes) if xray_rust::ui::video::ogm_header(&bytes)=>{
+                println!("XRAY_MENU_OGM: {path}; recognised stream");
+                if let Some(exe)=std::env::var_os("XRAY_FFMPEG"){
+                    match xray_rust::ui::video::decode_preview(std::path::Path::new(&exe),bytes){
+                        Ok(clip)=>{println!("XRAY_MENU_VIDEO: frames={}; fps={}",clip.frames.len(),clip.fps);catalog.video_picture=Some(picture.clone());video=Some(clip);},
+                        Err(e)=>println!("XRAY_MENU_VIDEO_SKIP: {e}")
+                    }
+                }else{println!("XRAY_MENU_VIDEO: optional local decoder not configured; static fallback");}
+            },
+            _=>println!("XRAY_MENU_VIDEO_SKIP: unsupported OGM stream")
+        }
+    }
     let mut images=BTreeMap::new();let mut bytes=0usize;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
     // Menu first, then the remaining HUD and panel resources.
@@ -74,5 +98,5 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     }
     let click=catalog.click_sound.clone().filter(|k|install.cache_sound(&mut audio,k).is_ok());
     println!("XRAY_MENU_MEDIA: bitmap_font={}; map={}; music={}; click={}; audio_bytes={}",catalog.menu_font.is_some(),catalog.map.is_some(),music.is_some(),click.is_some(),audio.bytes());
-    RetailAssets{catalog,images,audio,music,click}
+    RetailAssets{catalog,images,audio,music,click,video}
 }

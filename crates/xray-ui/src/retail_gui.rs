@@ -1,13 +1,28 @@
 use crate::{retail::{Catalog,Layout,Rect,Picture,uv},panels::{Action,Panels,Screen,Model}};
 use egui::{Color32,Pos2,Vec2,TextureHandle,Align2,FontId,Sense};
 use std::collections::BTreeMap;
-pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>}
+pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>,pub video:Option<Video>}
+pub struct Video{clip:crate::video::Clip,texture:TextureHandle,start:std::time::Instant,last:usize}
+impl Video{
+    pub fn new(ctx:&egui::Context,clip:crate::video::Clip)->Self{
+        let texture=ctx.load_texture("original OGM preview",egui::ColorImage::from_rgba_unmultiplied([clip.width as usize,clip.height as usize],&clip.frames[0]),egui::TextureOptions::LINEAR);
+        Self{clip,texture,start:std::time::Instant::now(),last:0}
+    }
+    fn advance(&mut self){
+        let index=crate::video::frame_index(self.start.elapsed().as_secs_f64(),self.clip.fps,self.clip.frames.len());
+        if index!=self.last{self.texture.set(egui::ColorImage::from_rgba_unmultiplied([self.clip.width as usize,self.clip.height as usize],&self.clip.frames[index]),egui::TextureOptions::LINEAR);self.last=index;}
+    }
+}
 fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
     let scale=Vec2::new(canvas.width()/1024.,canvas.height()/768.);
     egui::Rect::from_min_size(canvas.min+Vec2::new(r.x*scale.x,r.y*scale.y),Vec2::new(r.w*scale.x,r.h*scale.y))
 }
 impl Skin{
+    pub fn advance_video(&mut self){if let Some(v)=self.video.as_mut(){v.advance();}}
     fn picture(&self,p:&Picture)->Option<(&TextureHandle,egui::Rect)>{
+        if self.catalog.video_picture.as_deref()==Some(p.reference.as_str()){
+            if let Some(v)=&self.video{return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
+        }
         let sprite=self.catalog.sprite(&p.reference,p.crop)?;
         let (tex,w,h)=self.images.get(&sprite.texture)?;
         let u=uv(sprite.rect,*w,*h)?;
