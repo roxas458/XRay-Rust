@@ -10,9 +10,10 @@ fn cell(index:usize,width:u32,ox:i32,oz:i32)->[f32;2]{
      (index/width as usize) as f32*DETAIL_SLOT_METERS-oz as f32*DETAIL_SLOT_METERS]
 }
 fn unit(mut n:u32)->f32{n^=n>>16;n=n.wrapping_mul(0x7feb352d);n^=n>>15;n=n.wrapping_mul(0x846ca68b);((n^(n>>16))&0xffff) as f32/65535.}
+pub struct DetailSource{data:LevelDetailsFile,pub models:Vec<Option<PreviewMesh>>,pub planted_slots:u64}
 impl Installation{
-    pub fn detail_preview(&self,level:&str,observer:[f32;3],radius:f32,limit:usize)->Result<DetailPreview,String>{
-        if level.is_empty()||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||!radius.is_finite()||!(2.0..=120.).contains(&radius)||observer.iter().any(|v|!v.is_finite()){return Err("invalid detail preview bounds".into());}
+    pub fn detail_source(&self,level:&str)->Result<DetailSource,String>{
+        if level.is_empty()||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid detail preview bounds".into());}
         let base=format!("levels\\{level}");
         let d=LevelDetailsFile::read_from_bytes(self.read(&format!("{base}\\level.details"),64*1024*1024)?).map_err(err)?;
         let h=&d.header;
@@ -26,12 +27,32 @@ impl Installation{
             if positions.iter().flatten().chain(uv.iter().flatten()).any(|x|!x.is_finite()||x.abs()>1000.){return None;}
             Some(PreviewMesh{positions,uv,indices:m.indices.iter().copied().map(u32::from).collect(),texture:Some(texture)})
         }).collect::<Vec<_>>();
+        let planted_slots=d.get_planted_slots_count();
+        Ok(DetailSource{data:d,models,planted_slots})
+    }
+    pub fn detail_preview(&self,level:&str,observer:[f32;3],radius:f32,limit:usize)->Result<DetailPreview,String>{
+        let source=self.detail_source(level)?;
+        let plants=source.sample(observer,radius,limit)?;
+        Ok(DetailPreview{models:source.models,plants,planted_slots:source.planted_slots})
+    }
+}
+impl DetailSource{
+    pub fn sample(&self,observer:[f32;3],radius:f32,limit:usize)->Result<Vec<Plant>,String>{
+        if !radius.is_finite()||!(2.0..=120.).contains(&radius)||observer.iter().any(|v|!v.is_finite()){return Err("invalid detail preview bounds".into());}
+        let d=&self.data;let h=&d.header;let models=&self.models;
+        let range=|v:f32,offset:i32,size:u32|{
+            let lo=((v-radius)/DETAIL_SLOT_METERS+offset as f32-1.).floor().clamp(0.,size as f32) as usize;
+            let hi=((v+radius)/DETAIL_SLOT_METERS+offset as f32+2.).ceil().clamp(0.,size as f32) as usize;
+            lo..hi
+        };
+        let xs=range(observer[0],h.offset_x,h.size_x);let zs=range(observer[2],h.offset_z,h.size_z);
         let mut candidates=Vec::new();
-        for (i,words) in d.slots.iter().enumerate(){
+        for z in zs{for x in xs.clone(){
+            let i=z*h.size_x as usize+x;let Some(words)=d.slots.get(i) else{continue;};
             let [x,z]=cell(i,h.size_x,h.offset_x,h.offset_z);
             let dist=(x+1.-observer[0]).powi(2)+(z+1.-observer[2]).powi(2);
             if dist<=radius*radius&&LevelDetailsSlot::of(words).is_planted(){candidates.push((dist,i,x,z));}
-        }
+        }}
         candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
         let mut plants=Vec::new();
         'slots:for (_,i,x,z) in candidates{
@@ -49,7 +70,7 @@ impl Installation{
                 if plants.len()>=limit.clamp(1,12000){break 'slots;}
             }
         }
-        Ok(DetailPreview{models,plants,planted_slots:d.get_planted_slots_count()})
+        Ok(plants)
     }
 }
 #[cfg(test)]

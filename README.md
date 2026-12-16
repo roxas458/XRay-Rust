@@ -174,3 +174,7 @@ Initial detail vegetation preview uses original level.details models and slots, 
 ## 0.15.5 — Retail World Validation & Rendering Stability
 
 Restores the material loader after a malformed source edit, retains foliage and sampler improvements, adds check-details and five-second presentation FPS diagnostics. GPU payload estimates include known vertex, index, unique texture and material uniform bytes only, not actual driver memory, render targets or UI. Explicit Windows build request; ordinary source pushes do not trigger CI. See docs/retail-validation-0155.md.
+
+## 0.16.0 — Advanced Retail Rendering & Living World
+
+Terrain textures have priority within the existing budget. Moving grass cache retains decoded detail models, samples nearby grid cells and rebuilds only after horizontal movement; vertex shader bends vegetation. Windows workflow is manual-only. No build or retail FPS verification for this revision.

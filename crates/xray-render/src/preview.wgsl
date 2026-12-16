@@ -10,10 +10,20 @@ struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @locat
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world_pos: vec3<f32>, @location(2) light: f32, @location(3) depth: f32, }
 @vertex fn vs_main(v: In) -> Out {
     var o: Out;
-    o.clip = camera.view_proj * vec4<f32>(v.position,1.0);
+    var pos=v.position;
+    var light=v.light;
+    if material.values.w>0.5 {
+        let packed=max(-v.light-1.0,0.0);
+        let bend=floor(packed)/255.0;
+        light=fract(packed)*2.0;
+        let wave=sin(atmosphere.direction.w*1.8+pos.x*0.12+pos.z*0.09);
+        pos.x += wave*bend*bend*0.12;
+        pos.z += cos(atmosphere.direction.w*1.2+pos.z*0.14)*bend*bend*0.07;
+    }
+    o.clip = camera.view_proj * vec4<f32>(pos,1.0);
     o.uv = v.uv;
-    o.world_pos = v.position;
-    o.light = v.light;
+    o.world_pos = pos;
+    o.light = light;
     o.depth = o.clip.w;
     return o;
 }

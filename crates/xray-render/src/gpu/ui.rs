@@ -5,6 +5,7 @@ use xray_script::dialogue::Dialog;
 use winit::{window::Window,event::WindowEvent};
 pub struct UiConfig{
     pub level:String,pub path:PathBuf,pub background:Option<crate::Texture>,
+    pub grass:Option<super::grass::GrassStream>,
     pub dialog:Option<Dialog>,pub text_en:BTreeMap<String,String>,pub text_ru:BTreeMap<String,String>,
 }
 pub(super) struct GameUi{

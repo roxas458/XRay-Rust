@@ -430,21 +430,21 @@ fn run() -> Result<(), String> {
                     position,uv,light:match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.}
                 }).collect();
                 let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
-                parts.push(Part{vertices,indices:m.indices,texture:entry.surface.to_string(),mode});
+                parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
             drop(lightmaps);
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
             let (mut scene,missing)=batch_quality(parts,quality,|key|{
-                let id=key.parse::<usize>().map_err(|e|e.to_string())?;
+                let id=key.strip_prefix("terrain:").unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
                 let base=s.base.as_deref().and_then(|p|read(p).ok());
                 if s.terrain{
                     let mask=s.mask.as_deref().and_then(|p|read(p).ok());
-                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.side())).ok()));
+                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.terrain_side())).ok()));
                     if let Some(mask)=mask.as_ref(){
-                        if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.side()){terrain_baked+=1;return Ok(t);}
+                        if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.terrain_side()){terrain_baked+=1;return Ok(t);}
                     }
                     if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
                 }

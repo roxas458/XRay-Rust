@@ -1,0 +1,50 @@
+//! Small moving vegetation cache. Static mesh indices never change.
+use super::{GpuMesh,Vec3};
+use crate::{Mesh,Vertex};
+use xray_physics::Session;
+use wgpu::util::DeviceExt;
+use std::{collections::BTreeMap,sync::Arc};
+type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>>;
+pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<String,Arc<wgpu::Texture>>}
+impl GrassStream{
+    pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new()}}
+    pub(super) fn set_first(&mut self,first:usize){self.first=first;}
+    pub(super) fn advance(&mut self,dt:f32,session:&Session,meshes:&mut Vec<GpuMesh>,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler){
+        self.cooldown=(self.cooldown-dt).max(0.);
+        let feet=session.player.feet;
+        if self.cooldown>0.||self.last.is_some_and(|p|!needs_refresh(p,feet,self.distance)){return;}
+        self.cooldown=0.75;
+        let started=std::time::Instant::now();
+        let data=match (self.build)(session){Ok(m)=>m,Err(e)=>{eprintln!("XRAY_GRASS: {e}");self.cooldown=5.;return;}};
+        if self.first+data.len()>4096{return;}
+        let mut next=Vec::with_capacity(data.len());
+        let mut triangles=0usize;
+        for m in data{
+            if m.validate().is_err(){continue;}
+            let name=m.material.name;let t=m.material.texture;
+            let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
+            let texture=self.textures.entry(name.clone()).or_insert_with(||{
+                let t_gpu=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&name),size:extent,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
+                queue.write_texture(wgpu::ImageCopyTexture{texture:&t_gpu,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+                t_gpu
+            }).clone();
+            let view=texture.create_view(&Default::default());
+            let mut values=m.material.mode.params(true);values[3]=1.;
+            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&values),usage:wgpu::BufferUsages::UNIFORM});
+            let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[
+                wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
+                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(sampler)},
+                wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()}]});
+            let center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
+            let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage:wgpu::BufferUsages::VERTEX});
+            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&m.indices),usage:wgpu::BufferUsages::INDEX});
+            triangles+=m.indices.len()/3;
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_params:params,transparent:false,center});
+        }
+        meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
+        println!("XRAY_GRASS: batches={}; triangles={triangles}; rebuild_ms={:.1}",meshes.len()-self.first,started.elapsed().as_secs_f64()*1000.);
+    }
+}
+fn needs_refresh(a:[f32;3],b:[f32;3],d:f32)->bool{(a[0]-b[0]).powi(2)+(a[2]-b[2]).powi(2)>=d*d}
+#[cfg(test)]
+mod tests{use super::*;#[test]fn moving_cache(){assert!(!needs_refresh([0.;3],[11.,100.,0.],12.));assert!(needs_refresh([0.;3],[12.,0.,0.],12.));}}

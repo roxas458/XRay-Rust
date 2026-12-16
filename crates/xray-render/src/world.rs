@@ -29,6 +29,7 @@ pub enum Quality { Low,Medium,High }
 impl Quality {
     pub fn parse(s:&str)->Result<Self,String>{match s{"low"=>Ok(Self::Low),"medium"=>Ok(Self::Medium),"high"=>Ok(Self::High),_=>Err("quality must be low, medium or high".into())}}
     pub fn side(self)->u32{match self{Self::Low=>256,Self::Medium=>512,Self::High=>1024}}
+    pub fn terrain_side(self)->u32{match self{Self::Low=>512,Self::Medium|Self::High=>1024}}
     pub fn budget(self)->usize{(match self{Self::Low=>96,Self::Medium=>128,Self::High=>160})*1024*1024}
 }
 pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
@@ -38,6 +39,8 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
     let mut groups:BTreeMap<(String,DrawMode),Vec<Part>>=BTreeMap::new();
     for p in parts{groups.entry((p.texture.clone(),p.mode)).or_default().push(p);}
     let mut meshes=Vec::new();let mut missing=0;let mut resized=0;let mut tex_bytes=0usize;
+    let mut groups=groups.into_iter().collect::<Vec<_>>();
+    groups.sort_by_key(|((name,_),_)|!name.starts_with("terrain:"));
     let mut remaining=groups.len();
     for ((name,mode),parts) in groups {
         let mut vertices=Vec::new();let mut indices=Vec::new();
@@ -52,7 +55,7 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
             indices.extend(p.indices.into_iter().map(|i|i+base));vertices.extend(p.vertices);
         }
         let texture=if name.is_empty(){Texture::white()}else{
-            let cap=texture_side(quality.side(),quality.budget().saturating_sub(tex_bytes),remaining);
+            let cap=if name.starts_with("terrain:"){quality.terrain_side().min(texture_side(1024,quality.budget().saturating_sub(tex_bytes),1))}else{texture_side(quality.side(),quality.budget().saturating_sub(tex_bytes),remaining)};
             match load(&name).and_then(|t|{if t.width.max(t.height)>cap{resized+=1;}shrink(t,cap)}){
                 Ok(t) if tex_bytes+t.rgba.len()<=quality.budget()=>t,
                 Ok(_)=>{missing+=1;Texture::white()},
@@ -150,3 +153,6 @@ mod budget_compat_tests{
     #[test]fn shares_budget(){assert_eq!(texture_side(256,96*1024*1024,640),198);assert_eq!(texture_side(256,4,1),1);}
     #[test]fn low_quality_cap(){assert_eq!(texture_side(256,64*1024*1024,1),256);}
 }
+
+#[cfg(test)]
+mod terrain_budget_tests{use super::*;#[test]fn low_terrain_priority(){assert_eq!(Quality::Low.terrain_side(),512);assert_eq!(Quality::Low.side(),256);}}
