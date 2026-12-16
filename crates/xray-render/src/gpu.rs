@@ -35,7 +35,7 @@ fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
 }
 impl State {
     async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,mut environment:Option<environment::EnvironmentView>,mut ui_config:Option<ui::UiConfig>)->Result<Self,String>{
-        let (center,radius)=scene.bounds()?;
+        let (center,radius)=if scene.meshes.is_empty()&&player.is_none()&&ui_config.is_some(){([0.;3],1.)}else{scene.bounds()?};
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
         let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
         let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions{power_preference:wgpu::PowerPreference::HighPerformance,
@@ -280,10 +280,21 @@ pub fn play_environment(scene:Scene,session:Session,view:environment::Environmen
 pub fn play_session(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live::LivePreview,inventory:inventory::InventoryView,environment:environment::EnvironmentView,config:ui::UiConfig)->Result<(),String>{
     run_mode(scene,true,Some(session),None,doors,Some(live),Some(inventory),Some(environment),Some(config))
 }
+pub struct PreparedSession{
+    pub scene:Scene,pub session:Session,pub doors:Vec<DoorPreview>,pub live:live::LivePreview,
+    pub inventory:inventory::InventoryView,pub environment:environment::EnvironmentView,pub config:ui::UiConfig,
+}
+pub type DeferredLoader=Box<dyn FnMut(&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>>;
+pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
+    run_mode_inner(Scene{meshes:vec![]},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+}
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
+    run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)
+}
+fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>,mut deferred:Option<DeferredLoader>)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
     let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Scene preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
-    let mut state=pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment,ui_config))?;
+    let mut state_slot=Some(pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment,ui_config))?);
     let mut first_frame=true;
     let mut title_time=Instant::now();
     let mut perf_time=Instant::now();
@@ -295,7 +306,47 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
     window.request_redraw();
     // EventLoop::run owns its closure. Runtime fatal GPU errors are logged.
     let result=events.run(move |event,target|{
-        if state.free || state.animation.is_some() {
+        if matches!(&event,Event::AboutToWait){
+            if let Some(state)=state_slot.as_mut(){
+                if state.player.is_none(){
+                    let request=state.ui.as_mut().and_then(|u|u.take_start());
+                    if let Some(request)=request{
+                        let mut report=|fraction:f32,label:&str|{
+                            println!("XRAY_LOADING: {:.0}%; {label}",fraction*100.);
+                            if let Some(u)=state.ui.as_mut(){u.set_loading(fraction,label);}
+                            if let Err(e)=state.draw(&window){eprintln!("loading screen: {e:?}");}
+                        };
+                        report(0.01,"starting");
+                        let prepared=match deferred.as_mut(){Some(loader)=>loader(&mut report),None=>Err("session loader unavailable".into())};
+                        match prepared{
+                            Ok(prepared)=>{
+                                report(0.96,"GPU resources");
+                                let settings=state.ui.as_ref().map(|u|u.panels.settings.clone()).unwrap_or_default();
+                                // Release the menu device, media workers and surface before creating the world renderer.
+                                drop(state_slot.take());
+                                let PreparedSession{scene,session,doors,live,inventory,environment,config}=prepared;
+                                match pollster::block_on(State::new(window.clone(),scene,true,Some(session),None,doors,Some(live),Some(inventory),Some(environment),Some(config))){
+                                    Ok(mut world)=>{
+                                        if let Some(mut u)=world.ui.take(){
+                                            u.panels.settings=settings;
+                                            u.panels.screen=xray_ui::panels::Screen::Game;
+                                            if let Some(slot)=request.slot{if let Err(e)=u.load(&mut world,slot){u.panels.status=e;u.panels.screen=xray_ui::panels::Screen::Pause;}}
+                                            world.ui=Some(u);
+                                        }
+                                        println!("XRAY_LOADING: 100%; session ready");
+                                        state_slot=Some(world);deferred=None;first_frame=true;previous_frame=None;
+                                    },
+                                    Err(e)=>{eprintln!("world initialization: {e}");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();return;}
+                                }
+                            },
+                            Err(e)=>{if let Some(u)=state.ui.as_mut(){u.fail_start(e);}}
+                        }
+                    }
+                }
+            }
+        }
+        let Some(state)=state_slot.as_mut()else{return;};
+        if state.free || state.animation.is_some() || state.ui.is_some() {
             match &event {
                 Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if state.looking&&!state.ui.as_ref().is_some_and(|u|u.panels.paused())=>{
                     let sensitivity=state.ui.as_ref().map_or(1.,|u|u.panels.settings.sensitivity);

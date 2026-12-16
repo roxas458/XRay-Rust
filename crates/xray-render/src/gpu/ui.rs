@@ -12,8 +12,9 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,
 }
+pub(super) struct StartRequest{pub slot:Option<usize>}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
 impl GameUi{
     pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
@@ -37,7 +38,7 @@ impl GameUi{
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
         let save_labels=slot_summaries(&config.path);
-        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_labels,menu_audio}
+        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None}
     }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
     fn save(&self,s:&State,slot:usize)->Result<(),String>{
@@ -47,7 +48,7 @@ impl GameUi{
             health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),
             npc_nodes:live.sim.saved_nodes(),settings:self.panels.settings.clone(),crouched:p.player.crouched,doors:s.doors.iter().map(|d|(d.id,d.open)).collect()}.write(&xray_ui::slots::path(&self.config.path,slot)?)
     }
-    fn load(&mut self,s:&mut State,slot:usize)->Result<(),String>{
+    pub(super) fn load(&mut self,s:&mut State,slot:usize)->Result<(),String>{
         let data=Save::read(&xray_ui::slots::path(&self.config.path,slot)?)?;
         if data.level!=self.config.level||s.environment.as_ref().is_none_or(|e|e.cycle_name()!=data.cycle){return Err("save level or weather does not match this session".into());}
         let p=s.player.as_ref().ok_or("no player")?;
@@ -97,7 +98,7 @@ impl GameUi{
     }
     fn model(&self,s:&State)->Model{
         use xray_game::inventory::Owner;
-        let p=s.player.as_ref().unwrap();let i=s.inventory.as_ref().unwrap();
+        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),choices:vec![],can_talk:false};};
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
         let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(|v|{
@@ -113,6 +114,9 @@ impl GameUi{
         Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
             money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.config.dialog.is_some()&&near_npc(s)}
     }
+    pub(super) fn take_start(&mut self)->Option<StartRequest>{self.startup.take()}
+    pub(super) fn set_loading(&mut self,fraction:f32,label:&str){self.panels.screen=xray_ui::panels::Screen::Loading;self.panels.loading=(fraction,label.to_owned());}
+    pub(super) fn fail_start(&mut self,e:String){self.panels.status=e;self.panels.screen=xray_ui::panels::Screen::Main;}
     pub fn frame(&mut self,s:&mut State,window:&Window,view:&wgpu::TextureView,encoder:&mut wgpu::CommandEncoder)->Vec<wgpu::CommandBuffer>{
         let model=self.model(s);
         let raw=self.input.take_egui_input(window);
@@ -124,13 +128,22 @@ impl GameUi{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
             if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}
         });
-        if let (Some(menu),Some(env))=(&self.menu_audio,s.environment.as_mut()){
-            env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),self.panels.paused(),before!=self.panels.screen||!actions.is_empty());
+        if s.player.is_none()&&self.panels.screen==xray_ui::panels::Screen::Game{
+            self.startup=Some(StartRequest{slot:None});self.set_loading(0.,"starting");
+        }
+        if let Some(menu)=&self.menu_audio{
+            let active=self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Loading;
+            let changed=before!=self.panels.screen||!actions.is_empty();
+            if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed);}
+            else{
+                if self.menu_output.is_none()&&active&&menu.music.is_some(){self.menu_output=xray_audio::playback::Audio::new().ok();}
+                if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.settings.volume)*0.45);}
+            }
         }
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
             let result=match action{
-                Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>self.load(s,slot),
+                Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot)});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
                 Action::StartDialogue=>{self.current=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),

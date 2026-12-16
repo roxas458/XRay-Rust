@@ -222,3 +222,7 @@ Theora runs on a dedicated 64 MiB stack worker; Windows MSVC executable reserves
 Expanded texture descriptor formats, mounted DDS resolution, equipment atlas selection, font aliases and authored menu region coordinates. Windows workflow is manual-only. No original assets are bundled; runtime results require a later build and retail test.
 
 0.20.3 also supports independent native menu videos by authored reference, two-file stereo music, fixed/proportional bitmap fonts, centred authored menu captions and additional sound-source discovery. These changes are not compiled or retail-tested. See docs/cop-ui-0203.md.
+
+## 0.21.0 — Advanced Retail UI & Original Game Startup
+
+Menu-first startup loads UI assets and strings without level geometry, collision or A-Life. Selecting new/load game invokes deferred preparation with real stage progress and replaces the temporary menu renderer on the same window. CPU stages run on the event-loop thread for now. Windows workflow remains manual-only. No compilation or retail test performed.

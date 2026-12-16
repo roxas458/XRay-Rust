@@ -1,7 +1,7 @@
 //! Mount the retail UI from the user's existing game, never from bundled assets.
 use xray_rust::{render::{Texture,gpu::ui::RetailAssets},ui::retail::{Catalog,expand,parse_atlas,parse_layout},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
 use std::collections::BTreeMap;
-pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
+pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)->RetailAssets{
     let paths=install.ui_paths();
     let mounted=install.mounted_paths();
     let index=xray_rust::ui::retail::ResourceIndex::new(&mounted);
@@ -18,8 +18,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
-    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_load_dlg","pda","pda_16","pda_wnd","pda_wnd_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16"];
+    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_load_dlg","pda","pda_16","pda_wnd","pda_wnd_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16","ui_mm_loading","ui_mm_loading_16","loading","loading_16","load_screen","load_screen_16"];
     for name in names{
+        if menu_only&&!name.starts_with("ui_mm")&&!name.contains("loading")&&!name.contains("load_screen")&&!name.starts_with("ui_cursor"){continue;}
         let p=format!("configs\\ui\\{name}.xml");
         if !paths.iter().any(|v|norm(v)==p){continue;}
         match expand(&p,&mut |p|install.ui_source(p)).and_then(|s|parse_layout(&p,&s)){
@@ -40,12 +41,12 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     println!("XRAY_UI_STAGE: item_icons");
     let icon_path=["textures\\ui\\ui_icon_equipment.dds","textures\\ui\\ui_item_icons.dds"].into_iter().find(|p|index.ui_texture(p).is_some()||install.resolve_ui_texture(p).is_ok()).unwrap_or("textures\\ui\\ui_icon_equipment.dds");
     println!("XRAY_UI_ITEM_ATLAS: {icon_path}");
-    if let Ok(rows)=install.item_icon_cells(sections){
+    if !menu_only{if let Ok(rows)=install.item_icon_cells(sections){
         for (section,[x,y,w,h]) in rows{
             use xray_rust::ui::retail::{Rect,Sprite};
             catalog.sprites.insert(format!("item:{}",section.to_ascii_lowercase()),Sprite{texture:icon_path.into(),rect:Some(Rect{x:(x*50) as f32,y:(y*50) as f32,w:(w*50) as f32,h:(h*50) as f32})});
         }
-    }
+    }}
     println!("XRAY_UI_STAGE: mounted_paths");
     println!("XRAY_UI_MOUNT: textures={}; ui_dds={}",mounted.iter().filter(|p|norm(p).ends_with(".dds")).count(),mounted.iter().filter(|p|norm(p).starts_with("textures\\ui\\")&&norm(p).ends_with(".dds")).count());
     println!("XRAY_UI_STAGE: bitmap_font");
@@ -71,7 +72,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
     println!("XRAY_UI_STAGE: map");
-    if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}
+    if !menu_only{if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}}
     println!("XRAY_UI_STAGE: video_discovery");
     let mut videos=BTreeMap::new();
     // Match video by the same texture reference in an authored menu picture.

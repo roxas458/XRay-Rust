@@ -1,22 +1,36 @@
 use crate::{Language,Settings};
 use egui::{Color32,RichText};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty}
+pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty,Loading}
 #[derive(Clone,Debug)]
 pub enum Action{Save(usize),Load(usize),Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
 pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>}
 pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pda_tab:u8}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,pda_tab:0}}}
+pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pda_tab:u8,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,pda_tab:0,loading:(0.,String::new())}}}
 impl Panels{
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
-    pub fn escape(&mut self){self.screen=match self.screen{Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
+    pub fn escape(&mut self){self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
     pub fn open_save(&mut self,load:bool){self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
     pub fn open_difficulty(&mut self){self.back=self.screen;self.screen=Screen::Difficulty;}
     pub fn open_settings(&mut self){self.back=self.screen;self.screen=Screen::Settings;}
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        if self.screen==Screen::Loading{
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
+                if let Some(skin)=retail{
+                    for name in ["ui_mm_loading","loading","load_screen"]{if skin.backgrounds(ui,name,ctx.screen_rect())>0{break;}}
+                }
+                let rect=ctx.screen_rect();let width=(rect.width()*0.65).max(1.);
+                let bar=egui::Rect::from_center_size(egui::pos2(rect.center().x,rect.bottom()-50.),egui::vec2(width,12.));
+                ui.painter().rect_filled(bar,1.,Color32::from_rgb(35,38,31));
+                let progress=self.loading.0.clamp(0.,1.);
+                ui.painter().rect_filled(egui::Rect::from_min_size(bar.min,egui::vec2(width*progress,12.)),1.,Color32::from_rgb(149,151,108));
+                ui.painter().text(bar.center_top()-egui::vec2(0.,12.),egui::Align2::CENTER_BOTTOM,format!("{} · {:.0}% · {}",tr("Loading","Загрузка"),progress*100.,self.loading.1),egui::FontId::proportional(16.),Color32::LIGHT_GRAY);
+            });
+            return a;
+        }
         if self.screen==Screen::Game{
             if !retail.is_some_and(|r|r.hud(ctx,m)) {egui::Area::new(egui::Id::new("hud")).anchor(egui::Align2::LEFT_BOTTOM,[18.,-18.]).interactable(false).show(ctx,|ui|{
                 egui::Frame::none().fill(Color32::from_rgba_unmultiplied(20,24,21,220)).inner_margin(12.).show(ui,|ui|{
@@ -38,7 +52,7 @@ impl Panels{
             if let Some(skin)=retail{skin.panel_art(ui,self.screen,ui.max_rect());}
             ui.add_space(12.);
             ui.label(RichText::new("X R A Y  /  R U S T").size(36.).strong().color(Color32::from_rgb(204,208,174)));
-            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.20.3","ПРОТОТИП ДВИЖКА  •  0.20.3")).color(Color32::GRAY));
+            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.21.0","ПРОТОТИП ДВИЖКА  •  0.21.0")).color(Color32::GRAY));
             ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{
@@ -160,7 +174,7 @@ impl Panels{
                     ui.label(tr("Preview: selection only; original gameplay rules not implemented.","Прототип: только выбор, оригинальные правила сложности ещё не реализованы."));
                     if ui.button(tr("Start preview","Начать прототип")).clicked(){self.screen=Screen::Game;}
                     if ui.button(tr("Back","Назад")).clicked(){self.screen=self.back;}
-                },Screen::Game=>{}
+                },Screen::Game|Screen::Loading=>{}
             }
             ui.add_space(12.);ui.label(&self.status);
             ui.label(format!("{}: {}",tr("Simulated NPCs","NPC в симуляции"),m.npcs));

@@ -360,8 +360,7 @@ fn run() -> Result<(), String> {
         }
         #[cfg(all(feature="viewer",feature="native-xrf"))]
         Some("check-world") | Some("view-world") | Some("play-world") | Some("play-populated-world") | Some("play-alife") | Some("play-inventory") | Some("play-environment") | Some("play-session") => {
-            use xray_rust::{render::{world::{Part,batch_quality,Quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
-            use std::collections::BTreeMap;
+            use xray_rust::{render::world::Quality,upstream::native::Installation};
             let root=args.next().ok_or("missing game directory")?;
             let level=args.next().ok_or("missing level name")?;
             let level=level.to_str().ok_or("invalid level name")?;
@@ -388,77 +387,12 @@ fn run() -> Result<(), String> {
             let fallback=if alife_mode{args.next().map(|a|a.into_string().map_err(|_|"invalid preview model")).transpose()?}else{None};
             if args.next().is_some(){return Err("unexpected extra arguments".into());}
             let install=Installation::open(Path::new(&root))?;
-            let session=if matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife"|"play-inventory"|"play-environment"|"play-session")){
-                let data=install.load_collision(level)?;
-                let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
-                let mut candidates=data.candidates;
-                if session_mode{
-                    match install.load_entities(level){
-                        Ok(report)=>{
-                            let actor=report.registry.iter().find(|e|e.kind==xray_rust::game::Kind::Actor&&!e.attached);
-                            if let Some(actor)=actor{candidates.insert(0,actor.position);println!("XRAY_SPAWN: authored actor candidate found; collision clearance will be checked");}
-                            else{println!("XRAY_SPAWN: no authored actor; using respawn/geometry fallback");}
-                        },
-                        Err(e)=>eprintln!("XRAY_SPAWN: authored actor unavailable: {e}"),
-                    }
-                }
-                let session=xray_rust::physics::Session::new(collision,&candidates)?;
-                println!("XRAY_PHYSICS: static triangles={}; spawn={:?}",session.world.triangles,session.player.feet);
-                Some(session)
-            }else{None};
-            let world=install.load_world(level)?;
-            println!("World {level}: {:?}",world.stats);
-            let read=|path:&str|->Result<Texture,String>{
-                let raw=install.read(path,MAX_RESOURCE)?;
-                let t=decode_texture(&raw,0)?;
-                Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
-            };
-            let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
-            let mut light_bytes=0usize;
-            let mut parts=Vec::new();
-            for entry in world.meshes{
-                let s=&world.surfaces[entry.surface];
-                let light=if let Some(path)=&s.lightmap {
-                    if !lightmaps.contains_key(path){
-                        let t=read(path).and_then(|t|shrink(t,512)).ok().filter(|t|light_bytes+t.rgba.len()<=32*1024*1024);
-                        if let Some(t)=&t{light_bytes+=t.rgba.len();}
-                        else{eprintln!("lightmap unavailable or over budget: {path}");}
-                        lightmaps.insert(path.clone(),t);
-                    }
-                    lightmaps.get(path).and_then(Option::as_ref)
-                }else{None};
-                let m=entry.mesh;
-                let min_y=m.positions.iter().map(|p|p[1]).fold(f32::INFINITY,f32::min);
-                let max_y=m.positions.iter().map(|p|p[1]).fold(f32::NEG_INFINITY,f32::max);
-                let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).map(|((position,uv),lm)|Vertex{
-                    position,uv,light:{let ao=match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.};if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{ao}}
-                }).collect();
-                let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
-                parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
+            let physics=matches!(command.as_deref().and_then(|a|a.to_str()),Some("play-world"|"play-populated-world"|"play-alife"|"play-inventory"|"play-environment"|"play-session"));
+            if let Some((cycle,hour,save,background,dialog))=session_args{
+                return session_preview::launch(std::path::PathBuf::from(root),install,level.to_owned(),quality,cycle,hour,save,background,dialog);
             }
-            println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
-            drop(lightmaps);
-            let mut terrain_baked=0usize;
-            let mut terrain_fallback=0usize;
-            let (mut scene,missing)=batch_quality(parts,quality,|key|{
-                let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
-                let s=world.surfaces.get(id).ok_or("invalid surface")?;
-                let base=s.base.as_deref().and_then(|p|read(p).ok());
-                if s.terrain{
-                    let mask=s.mask.as_deref().and_then(|p|read(p).ok());
-                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.terrain_side())).ok()));
-                    if let Some(mask)=mask.as_ref(){
-                        if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.terrain_side()){terrain_baked+=1;return Ok(t);}
-                    }
-                    if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
-                }
-                if s.name.is_empty(){return Ok(Texture::white());}
-                base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
-            })?;
-            let (center,radius)=scene.bounds()?;
-            println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
+            let (mut scene,session)=prepare_scene(&install,level,quality,physics,false,&mut |_,_|{})?;
             if let Some(mut session)=session{
-                if let Some((cycle,hour,save,background,dialog))=session_args{return session_preview::run(&install,level,&mut scene,session,quality,&cycle,hour,save,background,dialog);}
                 if let Some((cycle,hour,clips))=env_args{
                     let view=environment_preview::attach(&install,level,&cycle,hour,clips)?;
                     return xray_rust::render::gpu::play_environment(scene,session,view);
@@ -512,4 +446,84 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
     }
+}
+
+#[cfg(all(feature="viewer",feature="native-xrf"))]
+fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,quality:xray_rust::render::world::Quality,physics:bool,authored:bool,report:&mut dyn FnMut(f32,&str))->Result<(xray_rust::render::Scene,Option<xray_rust::physics::Session>),String>{
+    use xray_rust::{render::{world::{Part,batch_quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
+    use std::collections::BTreeMap;
+            report(0.08,"collision");
+    let session=if physics{
+                let data=install.load_collision(level)?;
+                let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
+                let mut candidates=data.candidates;
+                if authored{
+                    match install.load_entities(level){
+                        Ok(report)=>{
+                            let actor=report.registry.iter().find(|e|e.kind==xray_rust::game::Kind::Actor&&!e.attached);
+                            if let Some(actor)=actor{candidates.insert(0,actor.position);println!("XRAY_SPAWN: authored actor candidate found; collision clearance will be checked");}
+                            else{println!("XRAY_SPAWN: no authored actor; using respawn/geometry fallback");}
+                        },
+                        Err(e)=>eprintln!("XRAY_SPAWN: authored actor unavailable: {e}"),
+                    }
+                }
+                let session=xray_rust::physics::Session::new(collision,&candidates)?;
+                println!("XRAY_PHYSICS: static triangles={}; spawn={:?}",session.world.triangles,session.player.feet);
+                Some(session)
+            }else{None};
+            report(0.22,"world geometry");
+            let world=install.load_world(level)?;
+            println!("World {level}: {:?}",world.stats);
+            let read=|path:&str|->Result<Texture,String>{
+                let raw=install.read(path,MAX_RESOURCE)?;
+                let t=decode_texture(&raw,0)?;
+                Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
+            };
+            let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
+            let mut light_bytes=0usize;
+            let mut parts=Vec::new();
+            for entry in world.meshes{
+                let s=&world.surfaces[entry.surface];
+                let light=if let Some(path)=&s.lightmap {
+                    if !lightmaps.contains_key(path){
+                        let t=read(path).and_then(|t|shrink(t,512)).ok().filter(|t|light_bytes+t.rgba.len()<=32*1024*1024);
+                        if let Some(t)=&t{light_bytes+=t.rgba.len();}
+                        else{eprintln!("lightmap unavailable or over budget: {path}");}
+                        lightmaps.insert(path.clone(),t);
+                    }
+                    lightmaps.get(path).and_then(Option::as_ref)
+                }else{None};
+                let m=entry.mesh;
+                let min_y=m.positions.iter().map(|p|p[1]).fold(f32::INFINITY,f32::min);
+                let max_y=m.positions.iter().map(|p|p[1]).fold(f32::NEG_INFINITY,f32::max);
+                let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).map(|((position,uv),lm)|Vertex{
+                    position,uv,light:{let ao=match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.};if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{ao}}
+                }).collect();
+                let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
+                parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
+            }
+            println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
+            drop(lightmaps);
+            report(0.40,"materials and lightmaps");
+            let mut terrain_baked=0usize;
+            let mut terrain_fallback=0usize;
+            let (scene,missing)=batch_quality(parts,quality,|key|{
+                let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
+                let s=world.surfaces.get(id).ok_or("invalid surface")?;
+                let base=s.base.as_deref().and_then(|p|read(p).ok());
+                if s.terrain{
+                    let mask=s.mask.as_deref().and_then(|p|read(p).ok());
+                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.terrain_side())).ok()));
+                    if let Some(mask)=mask.as_ref(){
+                        if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.terrain_side()){terrain_baked+=1;return Ok(t);}
+                    }
+                    if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
+                }
+                if s.name.is_empty(){return Ok(Texture::white());}
+                base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
+            })?;
+            let (center,radius)=scene.bounds()?;
+            println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
+
+    Ok((scene,session))
 }
