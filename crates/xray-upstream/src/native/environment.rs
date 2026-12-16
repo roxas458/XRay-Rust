@@ -49,7 +49,7 @@ impl Installation{
                     }
                 }
             }
-            keys.push(Keyframe{time:d.time as f32,sky_texture:d.sky_texture,sky:d.sky_color,fog:d.fog_color,fog_density:d.fog_density,fog_distance:d.fog_distance,
+            keys.push(Keyframe{time:d.time as f32,sky_texture:d.sky_texture,clouds_texture:d.clouds_texture,clouds:d.clouds_color,sky:d.sky_color,fog:d.fog_color,fog_density:d.fog_density,fog_distance:d.fog_distance,
                 ambient:std::array::from_fn(|i|d.ambient_color[i]+d.hemi_color[i]*0.5),sun:d.sun_color,direction:d.sun_direction.unwrap_or([0.,-1.,0.]),rain:d.rain_density,sounds});
         }
         Cycle::new(name.into(),keys)
@@ -68,5 +68,13 @@ impl Installation{
             fog:[m.fog_color.x,m.fog_color.y,m.fog_color.z],density:m.fog_density,ambient:[m.ambient.x,m.ambient.y,m.ambient.z],
             sky:[m.sky_color.x,m.sky_color.y,m.sky_color.z],hemi:[m.hemi_color.x,m.hemi_color.y,m.hemi_color.z],flags:m.use_flags.unwrap_or(u16::MAX)
         }).filter(|m|m.valid()).collect())
+    }
+}
+
+impl Installation{
+    pub fn cloud_image(&self,reference:&str)->Result<super::RgbaTexture,String>{
+        let r=self.search.resolve(XrayAssetType::Dds,reference.trim().trim_matches('"')).map_err(err)?;
+        let p=r.get_asset().ok_or("cloud texture not found")?.get_logical_path().as_str().to_owned();
+        super::decode_texture(&self.read(&p,super::MAX_RESOURCE)?,0)
     }
 }

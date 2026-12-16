@@ -182,3 +182,7 @@ Terrain textures have priority within the existing budget. Moving grass cache re
 NPC model slots are reassigned to nearby online agents of the same original model, with up to 24 allocations under existing memory limits. Placed objects are selected from the full level by distance rather than an initial 240 m radius. String-table recovery preserves individually valid entries, and long ambient clips use a compact half-rate cache. Retail results require testing.
 
 0.16.0 also loads authored legacy DXT sky cubemaps from weather keyframes into a camera-relative sky pass, with a solid-color fallback. Baked lightmap occlusion now influences ambient and direct light separately. Dynamic cast shadows are not implemented. See [0.16.0 compatibility notes](docs/living-world-0160.md).
+
+## 0.17.0 — Native Sky, Shadows & Advanced Graphics Pipeline
+
+Weather cubemaps interpolate adjacent keyframes (including midnight); an authored cloud texture layer uses bounded resources and interpolated weather color. Missing sky faces use existing fallback. Manual Windows workflow only; no build has been run.

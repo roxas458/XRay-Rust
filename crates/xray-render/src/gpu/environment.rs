@@ -8,6 +8,7 @@ impl EnvironmentView{
         let audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};
         Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0,volume:0.65,modifiers:Vec::new(),observer:[0.;3],sky:None}
     }
+    pub fn weather_keys(&self)->&[xray_audio::weather::Keyframe]{self.cycle.keys()}
     pub fn sample(&self)->Sample{xray_audio::weather::local_sample(self.cycle.sample(self.clock.seconds()),self.observer,&self.modifiers)}
     pub fn set_sky(&mut self,assets:super::sky::SkyAssets){self.sky=Some(assets);}
     pub(super) fn take_sky(&mut self)->Option<super::sky::SkyAssets>{self.sky.take()}

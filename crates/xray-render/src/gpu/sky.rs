@@ -1,21 +1,25 @@
 //! Camera-relative sky from authored legacy DDS cube faces.
 use crate::Texture;
 use super::Vec3;
-pub struct SkyAssets{pub cubes:Vec<[Texture;6]>,pub frames:Vec<Option<usize>>}
+pub struct SkyAssets{pub cubes:Vec<[Texture;6]>,pub frames:Vec<Option<usize>>,pub clouds:Vec<Texture>,pub cloud_frames:Vec<Option<usize>>}
 pub(super) struct SkyRenderer{
-    pipeline:wgpu::RenderPipeline,uniform:wgpu::Buffer,groups:Vec<wgpu::BindGroup>,_textures:Vec<wgpu::Texture>,frames:Vec<Option<usize>>,
+    pipeline:wgpu::RenderPipeline,uniform:wgpu::Buffer,groups:Vec<wgpu::BindGroup>,_textures:Vec<wgpu::Texture>,frames:Vec<Option<usize>>,cloud_groups:Vec<wgpu::BindGroup>,cloud_frames:Vec<Option<usize>>,_cloud_textures:Vec<wgpu::Texture>,
 }
 impl SkyRenderer{
     pub fn new(device:&wgpu::Device,queue:&wgpu::Queue,format:wgpu::TextureFormat,assets:SkyAssets)->Option<Self>{
         if assets.cubes.is_empty()||assets.cubes.len()>24{return None;}
         if assets.cubes.iter().any(|c|c.iter().any(|f|f.validate().is_err()||f.width!=f.height||f.width!=c[0].width||f.width>128)){return None;}
-        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("sky camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("sky camera"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("sky layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::Cube,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None}]});
         let sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
-        let pipeline_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("sky pipeline layout"),bind_group_layouts:&[&layout],push_constant_ranges:&[]});
+        let cloud_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("cloud layout"),entries:&[
+            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+            wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None}]});
+        let cloud_sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+        let pipeline_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("sky pipeline layout"),bind_group_layouts:&[&layout,&layout,&cloud_layout],push_constant_ranges:&[]});
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("retail sky"),source:wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into())});
         let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("sky pipeline"),layout:Some(&pipeline_layout),
             vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[]},
@@ -36,18 +40,34 @@ impl SkyRenderer{
                 wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)}]}));
             textures.push(texture);
         }
+        let mut cloud_groups=Vec::new();let mut cloud_textures=Vec::new();
+        // Index zero is a transparent fallback; authored cloud indices are +1.
+        for t in std::iter::once(Texture{width:1,height:1,rgba:vec![0;4]}).chain(assets.clouds.into_iter()){
+            if t.validate().is_err()||t.width.max(t.height)>256{return None;}
+            let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
+            let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("clouds"),size:extent,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+            queue.write_texture(wgpu::ImageCopyTexture{texture:&tex,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+            let view=tex.create_view(&Default::default());bytes+=t.rgba.len();
+            cloud_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&cloud_layout,entries:&[
+                wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&cloud_sampler)}]}));
+            cloud_textures.push(tex);
+        }
         println!("XRAY_SKY_GPU: cubes={}; texture_bytes={bytes}",textures.len());
-        Some(Self{pipeline,uniform,groups,_textures:textures,frames:assets.frames})
+        Some(Self{pipeline,uniform,groups,_textures:textures,frames:assets.frames,cloud_groups,cloud_frames:assets.cloud_frames,_cloud_textures:cloud_textures})
     }
-    pub fn prepare(&self,queue:&wgpu::Queue,key:usize,forward:Vec3,aspect:f32,tint:[f32;3])->Option<usize>{
-        let id=self.frames.get(key).copied().flatten()?;
-        if id>=self.groups.len(){return None;}
+    pub fn prepare(&self,queue:&wgpu::Queue,s:xray_audio::weather::Sample,forward:Vec3,aspect:f32,time:f32)->Option<(usize,usize,usize)>{
+        let a=self.frames.get(s.previous).copied().flatten();
+        let b=self.frames.get(s.next).copied().flatten();
+        let a=a.or(b)?;let b=b.unwrap_or(a);
+        if a>=self.groups.len()||b>=self.groups.len(){return None;}
+        let cloud=self.cloud_frames.get(s.key).copied().flatten().map_or(0,|i|i+1);
+        let cloud=if cloud<self.cloud_groups.len(){cloud}else{0};
         let right=forward.cross(Vec3::Y).normalize_or_zero();let up=right.cross(forward).normalize_or_zero();
         let scale=(35_f32.to_radians()).tan();
-        let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,0.],[tint[0],tint[1],tint[2],0.]];
-        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&values));Some(id)
+        let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],0.],s.clouds,[time,0.,0.,0.]];
+        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&values));Some((a,b,cloud))
     }
-    pub fn draw<'a>(&'a self,id:usize,pass:&mut wgpu::RenderPass<'a>){
-        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.groups[id],&[]);pass.draw(0..3,0..1);
+    pub fn draw<'a>(&'a self,id:(usize,usize,usize),pass:&mut wgpu::RenderPass<'a>){
+        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.groups[id.0],&[]);pass.set_bind_group(1,&self.groups[id.1],&[]);pass.set_bind_group(2,&self.cloud_groups[id.2],&[]);pass.draw(0..3,0..1);
     }
 }
