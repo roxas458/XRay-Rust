@@ -25,7 +25,7 @@ impl Panels{
                     ui.label(format!("{:.1}/{:.1} kg · {} RU",m.weight,m.capacity,m.money));
                 });
             });}
-            if let Some(skin)=retail{egui::Area::new(egui::Id::new("map_preview")).anchor(egui::Align2::LEFT_TOP,[14.,14.]).interactable(false).show(ctx,|ui|{skin.map(ui,m,egui::vec2(150.,150.));});}
+            if let Some(skin)=retail{egui::Area::new(egui::Id::new("map_preview")).anchor(egui::Align2::LEFT_TOP,[14.,14.]).interactable(false).show(ctx,|ui|{skin.radar(ui,m,150.);});}
             let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("crosshair")));
             let p=ctx.screen_rect().center();
             for (x,y) in [(egui::vec2(-7.,0.),egui::vec2(-2.,0.)),(egui::vec2(2.,0.),egui::vec2(7.,0.)),(egui::vec2(0.,-7.),egui::vec2(0.,-2.)),(egui::vec2(0.,2.),egui::vec2(0.,7.))]{painter.line_segment([p+x,p+y],egui::Stroke::new(1.5,Color32::LIGHT_GRAY));}
@@ -119,6 +119,16 @@ impl Panels{
                             }
                         });
                     });
+                    if let Some(skin)=retail{
+                        let rects=skin.equipment_rects(ui.max_rect());
+                        for (slot,rect) in rects{
+                            if !m.rows.iter().any(|r|r.slots.contains(&slot)){continue;}
+                            let hit=ui.interact(rect,ui.id().with(("authored_slot",slot)),egui::Sense::hover());
+                            ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(115)));
+                            if let Some(row)=m.equipped.iter().find(|v|v.0==slot).and_then(|v|m.rows.iter().find(|r|r.id==v.1)){skin.paint_item(ui,&row.section,rect.shrink(2.));}
+                            if hit.hovered()&&ui.input(|i|i.pointer.any_released()){if let Some(id)=self.drag.take(){if m.rows.iter().any(|r|r.id==id&&r.slots.contains(&slot)){a.push(Action::Equip(id,slot));}}}
+                        }
+                    }
                     if ui.input(|i|i.pointer.any_released()){self.drag=None;}
                     if ui.button(tr("Back to game","Вернуться в игру")).clicked(){self.screen=Screen::Game;}
                 },

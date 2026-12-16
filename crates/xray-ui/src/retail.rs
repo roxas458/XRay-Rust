@@ -10,13 +10,13 @@ impl Rect{
 #[derive(Clone,Debug)]
 pub struct Sprite{pub texture:String,pub rect:Option<Rect>}
 #[derive(Clone,Debug)]
-pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:Option<Rect>}
+pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:Option<Rect>,pub animation:Option<Animation>}
 #[derive(Clone,Debug)]
 pub struct MenuEntry{pub name:String,pub caption:String}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
+    pub equipment:BTreeMap<u16,Rect>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
 }
 #[derive(Default)]
 pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub video_picture:Option<String>}
@@ -84,7 +84,7 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),pictures:vec![],anchors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
         if let Some(rect)=rectangle(n){
@@ -96,10 +96,13 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if !r.valid(){continue;}
             let name=n.attribute("name").unwrap_or(tag).to_owned();
             l.anchors.entry(name.clone()).or_insert(r);
+            if let Some(slot)=n.attribute("slot_id").or_else(||n.attribute("slot")).and_then(|v|v.parse::<u16>().ok()){
+                l.equipment.entry(slot).or_insert(r);
+            }
             if tag=="shniaga_wnd"{l.menu=r;}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
                 if let Some(reference)=t.text().map(normalize).filter(|v|!v.is_empty()){
-                    if l.pictures.len()<2048{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t)});}
+                    if l.pictures.len()<2048{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t))});}
                 }
             }
         }
@@ -107,7 +110,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
         if tag=="button"{if let Some(h)=attr(n,"h").filter(|h|*h>=10.&&*h<=100.){l.row_height=h;}}
         if tag.starts_with("menu_"){
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
-                Some(MenuEntry{name:b.attribute("name")?.to_owned(),caption:b.attribute("caption")?.to_owned()})
+                Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
             }).take(40).collect::<Vec<_>>();
             if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);}
         }
@@ -193,4 +196,41 @@ mod fidelity_tests{
     #[test]fn font_coordinates(){let f=bitmap_font("f".into(),"[mb_symbol_coords]\nheight=16\n01041=2,4,9").unwrap();assert_eq!(f.glyphs[&'Б'].w,8.);}
     #[test]fn map_axis(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,200.]};assert_eq!(m.position([25.,9.,150.]),Some([0.25,0.25]));assert!(m.position([-1.,0.,0.]).is_none());}
     #[test]fn sound_tags(){let (m,c)=menu_audio("<menu_sound><menu_music>music/test</menu_music><whell_click>ui/click</whell_click></menu_sound>").unwrap();assert_eq!(m,vec!["music/test"]);assert_eq!(c.as_deref(),Some("ui/click"));}
+}
+
+
+#[derive(Clone,Copy,Debug)]
+pub struct Animation{pub frames:u32,pub columns:u32,pub duration:f64}
+impl Animation{
+    fn from_node(n:Node<'_, '_>)->Option<Self>{
+        let frames=n.attribute("frames_count").or_else(||n.attribute("frame_count"))?.parse::<u32>().ok()?;
+        let columns=n.attribute("columns")?.parse::<u32>().ok()?;
+        // Only consume explicit seconds; ambiguous legacy timing is not guessed.
+        let duration=n.attribute("duration_seconds")?.parse::<f64>().ok()?;
+        if !(2..=256).contains(&frames)||columns==0||columns>frames||!duration.is_finite()||!(0.05..=120.).contains(&duration){return None;}
+        Some(Self{frames,columns,duration})
+    }
+    pub fn crop(self,base:Rect,time:f64,width:u32,height:u32)->Option<Rect>{
+        if !time.is_finite()||self.frames==0||self.columns==0||self.duration<=0.{return None;}
+        let index=((time.rem_euclid(self.duration)/self.duration)*f64::from(self.frames)).floor() as u32;
+        let r=Rect{x:base.x+(index%self.columns) as f32*base.w,y:base.y+(index/self.columns) as f32*base.h,..base};
+        uv(Some(r),width,height).map(|_|r)
+    }
+}
+/// Map-local player-relative square in metres, rotating with the camera.
+pub fn radar_uv(map:&MapImage,p:[f32;3],yaw:f32,offset:[f32;2])->Option<[f32;2]>{
+    if !yaw.is_finite()||offset.iter().any(|v|!v.is_finite()){return None;}
+    let (s,c)=yaw.sin_cos();
+    let x=p[0]+c*offset[0]+s*offset[1];
+    let z=p[2]-s*offset[0]+c*offset[1];
+    let [x0,z0,x1,z1]=map.bounds;
+    if !map.bounds.iter().chain(p.iter()).all(|v|v.is_finite())||x1<=x0||z1<=z0{return None;}
+    Some([(x-x0)/(x1-x0),1.-(z-z0)/(z1-z0)])
+}
+#[cfg(test)]
+mod fidelity_0200_tests{
+    use super::*;
+    #[test]fn animation_bounds(){let a=Animation{frames:4,columns:2,duration:1.};let r=Rect{x:0.,y:0.,w:40.,h:40.};assert_eq!(a.crop(r,0.75,80,80).unwrap().x,40.);assert!(a.crop(r,0.75,40,40).is_none());}
+    #[test]fn radar_heading(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,100.]};assert_eq!(radar_uv(&m,[50.,0.,50.],0.,[0.,-10.]),Some([0.5,0.6]));}
+    #[test]fn equipment_anchor(){let l=parse_layout("x","<slot slot_id='3' x='10' y='20' width='40' height='80'/>").unwrap();assert_eq!(l.equipment[&3].h,80.);}
 }

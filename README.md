@@ -206,3 +206,5 @@ Original OGM menu backgrounds are detected from authored picture references; an 
 ## 0.20.0 — Full Retail UI Compatibility & Native Video Runtime
 
 Eight independent preview save slots, difficulty selection UI (no retail difficulty rules yet), inventory reordering and drag to compatible equipment slots, PDA task/map tabs. Manual build only. Source changes are not yet compiled or validated.
+
+0.20.0 integrates an experimental native Theora stream via siglus_omv_decoder, loops at EOF, converts YUV420 to RGBA and uses authored menu texture references. Adds rotating local map, HUD values at recognised anchors, optional authored equipment rectangles and animation metadata. Original UI controllers, exact cursor animation metadata and difficulty gameplay rules remain incomplete. See docs/cop-ui-0200.md. Manual build only.

@@ -34,20 +34,22 @@ fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
 }
 impl Skin{
     pub fn advance_video(&mut self){if let Some(v)=self.video.as_mut(){v.advance();}}
-    fn picture(&self,p:&Picture)->Option<(&TextureHandle,egui::Rect)>{
+    fn picture(&self,p:&Picture)->Option<(&TextureHandle,egui::Rect)>{self.picture_at(p,0.)}
+    fn picture_at(&self,p:&Picture,time:f64)->Option<(&TextureHandle,egui::Rect)>{
         if self.catalog.video_picture.as_deref()==Some(p.reference.as_str()){
             if let Some(v)=&self.video{return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
         }
         let sprite=self.catalog.sprite(&p.reference,p.crop)?;
         let (tex,w,h)=self.images.get(&sprite.texture)?;
-        let u=uv(sprite.rect,*w,*h)?;
+        let crop=p.animation.and_then(|a|a.crop(sprite.rect?,time,*w,*h)).or(sprite.rect);
+        let u=uv(crop,*w,*h)?;
         Some((tex,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3]))))
     }
     fn layout(&self,name:&str,canvas:egui::Rect)->Option<&Layout>{self.catalog.layout(name,canvas.width()/canvas.height().max(1.)>1.45)}
     pub fn backgrounds(&self,ui:&egui::Ui,name:&str,canvas:egui::Rect)->usize{
         let Some(l)=self.layout(name,canvas)else{return 0;};let mut count=0;
         for p in &l.pictures{
-            if let Some((tex,uv))=self.picture(p){
+            if let Some((tex,uv))=self.picture_at(p,ui.input(|i|i.time)){
                 ui.painter().image(tex.id(),place(canvas,p.rect),uv,Color32::WHITE);count+=1;
             }
         }count
@@ -60,7 +62,8 @@ impl Skin{
         true
     }
     pub fn cursor(&self,ctx:&egui::Context)->bool{
-        let Some(s)=self.catalog.sprites.get("retail_cursor")else{return false;};let Some((tex,w,h))=self.images.get(&s.texture)else{return false;};let Some(u)=uv(s.rect,*w,*h)else{return false;};
+        let Some(s)=self.catalog.sprites.get("retail_cursor")else{return false;};let Some((tex,w,h))=self.images.get(&s.texture)else{return false;};let crop=self.catalog.layouts.values().flat_map(|l|l.pictures.iter()).find(|p|p.reference.contains("ui_ani_cursor")).and_then(|p|p.animation).and_then(|a|a.crop(s.rect?,ctx.input(|i|i.time),*w,*h)).or(s.rect);
+        let Some(u)=uv(crop,*w,*h)else{return false;};
         let Some(pos)=ctx.pointer_hover_pos()else{return false;};ctx.set_cursor_icon(egui::CursorIcon::None);
         ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("retail_cursor"))).image(tex.id(),egui::Rect::from_min_size(pos,Vec2::splat(40.*ctx.screen_rect().height()/768.)),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
     }
@@ -68,6 +71,24 @@ impl Skin{
         let Some(map)=&self.catalog.map else{return false;};let Some((tex,w,h))=self.images.get(&map.texture)else{return false;};let Some([u,v])=map.position(m.position)else{return false;};
         let size=Vec2::new(size.x,size.y.min(size.x*(*h as f32/ *w as f32)));let (rect,_)=ui.allocate_exact_size(size,Sense::hover());
         ui.painter().image(tex.id(),rect,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);let p=rect.min+Vec2::new(rect.width()*u,rect.height()*v);ui.painter().circle_filled(p,4.,Color32::from_rgb(220,210,120));true
+    }
+    pub fn radar(&self,ui:&mut egui::Ui,m:&Model,size:f32)->bool{
+        let Some(map)=&self.catalog.map else{return false;};let Some((tex,_,_))=self.images.get(&map.texture)else{return false;};
+        let radius=65.;let offsets=[[-radius,-radius],[radius,-radius],[radius,radius],[-radius,radius]];
+        let Some(coords)=offsets.iter().map(|&o|crate::retail::radar_uv(map,m.position,m.yaw,o)).collect::<Option<Vec<_>>>() else{return false;};
+        let (rect,_)=ui.allocate_exact_size(Vec2::splat(size),Sense::hover());
+        let points=[rect.left_top(),rect.right_top(),rect.right_bottom(),rect.left_bottom()];
+        let mut mesh=egui::Mesh::with_texture(tex.id());
+        for (pos,uv) in points.into_iter().zip(coords){mesh.vertices.push(egui::epaint::Vertex{pos,uv:Pos2::new(uv[0],uv[1]),color:Color32::WHITE});}
+        mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);ui.painter().add(egui::Shape::mesh(mesh));
+        let painter=ui.painter_at(rect);
+        painter.rect_stroke(rect,0.,egui::Stroke::new(2.,Color32::from_rgb(128,133,106)));
+        painter.circle_stroke(rect.center(),size*0.36,egui::Stroke::new(1.,Color32::from_white_alpha(100)));
+        painter.add(egui::Shape::convex_polygon(vec![rect.center()+Vec2::new(0.,-7.),rect.center()+Vec2::new(-5.,5.),rect.center()+Vec2::new(5.,5.)],Color32::from_rgb(235,220,150),egui::Stroke::NONE));
+        true
+    }
+    pub fn equipment_rects(&self,canvas:egui::Rect)->BTreeMap<u16,egui::Rect>{
+        self.layout("actor_menu",canvas).or_else(||self.layout("ui_inventory",canvas)).map(|l|l.equipment.iter().map(|(&slot,&r)|(slot,place(canvas,r))).collect()).unwrap_or_default()
     }
     pub fn item_size(&self,section:&str)->(usize,usize){self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())).and_then(|s|s.rect).map_or((1,1),|r|((r.w/50.).ceil() as usize,(r.h/50.).ceil() as usize))}
     pub fn paint_item(&self,ui:&egui::Ui,section:&str,rect:egui::Rect)->bool{
@@ -89,7 +110,7 @@ impl Skin{
         let candidates:&[&str]=match screen{
             Screen::Inventory=>&["actor_menu","ui_inventory"],
             Screen::Dialogue=>&["talk","ui_talk"],
-            Screen::Settings=>&["ui_mm_opt"],Screen::Pda=>&["pda","pda_wnd"],Screen::Save=>&["ui_mm_save_dlg"],Screen::Load=>&["ui_mm_load_dlg"],
+            Screen::Difficulty=>&["ui_mm_main"],Screen::Settings=>&["ui_mm_opt"],Screen::Pda=>&["pda","pda_wnd"],Screen::Save=>&["ui_mm_save_dlg"],Screen::Load=>&["ui_mm_load_dlg"],
             _=>&[],
         };
         for name in candidates{
@@ -127,7 +148,17 @@ impl Skin{
                 let response=ui.interact(rect,ui.id().with((&entry.name,index)),Sense::click());
                 let fallback=match *k{"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit","Выход"),"inventory"=>tr("Inventory","Инвентарь"),_=>tr("Dialogue","Диалог")};
                 let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
-                let color=if !enabled{Color32::GRAY}else if response.hovered()||response.has_focus(){Color32::from_rgb(222,198,144)}else{Color32::from_rgb(190,190,166)};
+                let highlighted=enabled&&(response.hovered()||response.has_focus());
+                let fade=ctx.animate_bool(response.id,highlighted);
+                let color=if !enabled{Color32::GRAY}else{Color32::from_rgb((190.+32.*fade) as u8,(190.+8.*fade) as u8,(166.-22.*fade) as u8)};
+                if fade>0.01{
+                    if let Some(picture)=layout.pictures.iter().find(|p|p.name.to_ascii_lowercase().contains("magnifire")||p.name.to_ascii_lowercase().contains("magnifier")){
+                        if let Some((tex,uv))=self.picture_at(picture,ctx.input(|i|i.time)){
+                            let art=place(canvas,picture.rect);let target=egui::Rect::from_center_size(Pos2::new(art.center().x,rect.center().y),art.size());
+                            ui.painter().image(tex.id(),target,uv,Color32::from_white_alpha((fade*255.) as u8));
+                        }
+                    }
+                }
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
                 if !self.bitmap_caption(ui.painter(),rect.left_center(),caption,font.size,color){ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);}
                 if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
@@ -167,7 +198,12 @@ impl Skin{
             let rect=place(canvas,r);painter.rect_filled(rect,1.,Color32::from_black_alpha(170));
             let filled=egui::Rect::from_min_size(rect.min,Vec2::new(rect.width()*value.clamp(0.,1.),rect.height()));
             painter.rect_filled(filled,1.,color);
-        }true
+        }
+        let status=[(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity)),(&["money","money_value","money_text"][..],format!("{}",m.money)),(&["clock","time","clock_value"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60))];
+        for (names,value) in status{
+            if let Some(r)=find(names){let rect=place(canvas,r);painter.text(rect.center(),Align2::CENTER_CENTER,value,FontId::proportional((rect.height()*0.72).clamp(10.,22.)),Color32::LIGHT_GRAY);}
+        }
+        true
     }
 }
 fn kind(name:&str)->Option<&'static str>{
