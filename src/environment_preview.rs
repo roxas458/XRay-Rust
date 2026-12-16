@@ -14,7 +14,28 @@ pub fn attach(install:&Installation,level:&str,cycle:&str,hour:f32,clips:[Option
         }
     }
     println!("XRAY_ENVIRONMENT: cycle={}; keyframes={}; cached_sounds={}; decoded_bytes={}; unresolved_unique_sounds={failed}",cycle.name,cycle.keys().len(),bank.len(),bank.bytes());
+    use xray_rust::render::{Texture,world::shrink,gpu::sky::SkyAssets};
+    let mut cubes=Vec::new();let mut mapping=std::collections::BTreeMap::<String,Option<usize>>::new();
+    let mut frames=vec![None;cycle.keys().len()];
+    // Prioritise the starting key and then the rest of the authored day.
+    for index in std::iter::once(initial).chain(0..cycle.keys().len()){
+        let key=&cycle.keys()[index].sky_texture;
+        if key.is_empty(){continue;}
+        let id=*mapping.entry(key.clone()).or_insert_with(||{
+            if cubes.len()>=24{return None;}
+            let cube=install.sky_cube(key).and_then(|faces|{
+                faces.into_iter().map(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},128)).collect::<Result<Vec<_>,_>>()
+            });
+            match cube{
+                Ok(faces)=>{let Ok(faces):Result<[Texture;6],_>=faces.try_into() else{return None;};let id=cubes.len();cubes.push(faces);Some(id)},
+                Err(e)=>{println!("XRAY_SKY_SKIP: {key}: {e}");None}
+            }
+        });
+        frames[index]=id;
+    }
+    println!("XRAY_SKY: unique_cubes={}; keyframes_resolved={}/{}",cubes.len(),frames.iter().flatten().count(),frames.len());
     let mut view=EnvironmentView::new(cycle,Clock::new(hour,60.)?,bank,step,interaction,voice);
+    if !cubes.is_empty(){view.set_sky(SkyAssets{cubes,frames});}
     match install.local_environment(level){Ok(m)=>{println!("XRAY_ENV_MOD: count={}",m.len());view.set_modifiers(m);},Err(e)=>eprintln!("XRAY_ENV_MOD: {e}")}
     Ok(view)
 }

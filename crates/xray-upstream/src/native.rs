@@ -256,3 +256,5 @@ mod spawn_resolution_tests {
 mod retail_compat;
 
 pub mod details;
+
+pub mod sky;

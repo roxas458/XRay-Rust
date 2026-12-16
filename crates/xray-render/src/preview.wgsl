@@ -38,8 +38,13 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     if atmosphere.distance.w > 0.5 {
         // Two-sided preview surfaces need consistent diffuse shading.
         let sun = abs(dot(normal,-normalize(atmosphere.direction.xyz)));
-        let illumination = max(atmosphere.ambient.rgb + atmosphere.sun.rgb*sun,vec3<f32>(0.045));
-        rgb = texel.rgb * illumination * clamp(v.light,0.0,1.0);
+        // Authored lightmap hemisphere values act as baked occlusion.
+        // Separate diffuse ambient and direct sunlight rather than applying
+        // the same attenuation to both. This is not a dynamic shadow map.
+        let ao=clamp(v.light,0.0,1.0);
+        let indirect=atmosphere.ambient.rgb*(0.30+0.70*ao);
+        let direct=atmosphere.sun.rgb*sun*ao*ao;
+        rgb=texel.rgb*max(indirect+direct,vec3<f32>(0.045));
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     var alpha = 1.0;

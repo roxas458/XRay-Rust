@@ -2,7 +2,7 @@
 pub const DAY:f32=86400.;
 #[derive(Clone,Debug)]
 pub struct Keyframe{
-    pub time:f32,pub sky:[f32;3],pub fog:[f32;3],pub fog_density:f32,pub fog_distance:f32,
+    pub time:f32,pub sky_texture:String,pub sky:[f32;3],pub fog:[f32;3],pub fog_density:f32,pub fog_distance:f32,
     pub ambient:[f32;3],pub sun:[f32;3],pub direction:[f32;3],pub rain:f32,pub sounds:Vec<String>,
 }
 #[derive(Clone,Copy,Debug)]
@@ -51,7 +51,7 @@ impl Clock{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn key(time:f32,value:f32)->Keyframe{Keyframe{time,sky:[value;3],fog:[value;3],fog_density:0.5,fog_distance:100.,ambient:[value;3],sun:[value;3],direction:[0.,-1.,0.],rain:value,sounds:vec![]}}
+    fn key(time:f32,value:f32)->Keyframe{Keyframe{time,sky_texture:String::new(),sky:[value;3],fog:[value;3],fog_density:0.5,fog_distance:100.,ambient:[value;3],sun:[value;3],direction:[0.,-1.,0.],rain:value,sounds:vec![]}}
     #[test]fn midpoint(){let c=Cycle::new("x".into(),vec![key(0.,0.),key(43200.,1.)]).unwrap();assert_eq!(c.sample(21600.).sky,[0.5;3]);}
     #[test]fn midnight(){let c=Cycle::new("x".into(),vec![key(3600.,1.),key(82800.,0.)]).unwrap();assert_eq!(c.sample(0.).rain,0.5);}
     #[test]fn duplicate(){assert!(Cycle::new("x".into(),vec![key(0.,0.),key(0.,1.)]).is_err());}
