@@ -1,0 +1,11 @@
+# 0.22.0 — Native Campaign Runtime & Original Game Logic
+
+- Experimental actor-state interpreter reads exact actor LTX candidates, logic/active and on_info/on_timer. Supports one branch with +/- info conditions and effects; unsupported event keys/callbacks disable the entire imported machine rather than silently bypassing an earlier branch. Timers use simulated update time. State markers persist in existing story saves, timers reset on load. No proof that retail Zaton uses these exact actor files or that its intro is supported. No original scripts automatically executed.
+- Lua adds information aliases to the existing explicit trusted-source preview. No complete Lua game-object API, zone callbacks, combat AI, scripted cutscenes, or original startup sequence yet.
+- Task metadata imported from level-related configs, journal resolves titles for actual recorded tasks. No fabricated quest progression, original status functors or automatic quest assignment.
+- Original difficulty profile factors read when available; selection propagated to loader. No actual retail damage/health rules implemented or difficulty persistence in save format. 
+- Original startup NPC smart-terrain associations retained and used for bounded navigation when no patrol is available; no original full NPC logic, combat, squad hierarchy or offline cross-level simulation.
+- Original dialogue includes expanded within configs/gameplay, depth/byte/cycle limits, existing strict gate and action support. Still requires explicit selected dialogue; no automatic original NPC dialogue binding.
+- Original graph cross-level edges recorded for discovery only; player level changer/transfer and cross-level saves not implemented.
+- Asynchronous geometry/collision preparation on a dedicated 32 MiB stack thread, small progress messages and one result. Winit/render/audio and remaining world preparation on main thread. Separate VFS mount for worker and finalizer; final phases remain synchronous. Worker is not forcibly cancelled on window close. No measured loading-time or memory improvement. No builds/tests run; Windows workflow_dispatch only.
+- Nine new source tests: conditions, unsupported branches, saved state, missing target, effect-only branch, explicit terminal, assigned terrain, include expansion and cycle. No original assets bundled.

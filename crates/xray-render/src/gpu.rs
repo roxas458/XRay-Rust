@@ -285,7 +285,13 @@ pub struct PreparedSession{
     pub scene:Scene,pub session:Session,pub doors:Vec<DoorPreview>,pub live:live::LivePreview,
     pub inventory:inventory::InventoryView,pub environment:environment::EnvironmentView,pub config:ui::UiConfig,
 }
-pub type DeferredLoader=Box<dyn FnMut(u8,&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>>;
+pub type Geometry= (Scene,Session);
+pub struct DeferredLoader{
+    pub geometry:Arc<dyn Fn(&mut dyn FnMut(f32,&str))->Result<Geometry,String>+Send+Sync>,
+    pub finish:Box<dyn FnMut(Geometry,u8,&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>>,
+}
+enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
+struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
     run_mode_inner(Scene{meshes:vec![]},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
@@ -304,21 +310,50 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
     let mut performance_label=String::new();
     let fatal=Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_fatal=Arc::clone(&fatal);
+    let mut pending:Option<PendingLoad>=None;
     window.request_redraw();
     // EventLoop::run owns its closure. Runtime fatal GPU errors are logged.
     let result=events.run(move |event,target|{
         if matches!(&event,Event::AboutToWait){
             if let Some(state)=state_slot.as_mut(){
                 if state.player.is_none(){
-                    let request=state.ui.as_mut().and_then(|u|u.take_start());
-                    if let Some(request)=request{
+                    if pending.is_none(){
+                        if let Some(request)=state.ui.as_mut().and_then(|u|u.take_start()){
+                            if let Some(loader)=deferred.as_ref(){
+                                let geometry=Arc::clone(&loader.geometry);
+                                let (tx,receiver)=std::sync::mpsc::channel();
+                                match std::thread::Builder::new().name("xray-geometry".into()).stack_size(32*1024*1024).spawn(move||{
+                                    let result=geometry(&mut |fraction,label|{let _=tx.send(LoadMessage::Progress(fraction,label.to_owned()));});
+                                    let _=tx.send(LoadMessage::Ready(result));
+                                }){
+                                    Ok(_)=>{pending=Some(PendingLoad{request,receiver});}
+                                    Err(e)=>{if let Some(u)=state.ui.as_mut(){u.fail_start(e.to_string());}}
+                                }
+                            }else if let Some(u)=state.ui.as_mut(){u.fail_start("session loader unavailable".into());}
+                        }
+                    }
+                    let mut ready=None;
+                    if let Some(work)=pending.as_ref(){
+                        for _ in 0..32{
+                            match work.receiver.try_recv(){
+                                Ok(LoadMessage::Progress(fraction,label))=>{
+                                    println!("XRAY_LOADING: {:.0}%; {label}",fraction*100.);
+                                    if let Some(u)=state.ui.as_mut(){u.set_loading(fraction,&label);}
+                                },
+                                Ok(LoadMessage::Ready(result))=>{ready=Some(result);break;}
+                                Err(std::sync::mpsc::TryRecvError::Empty)=>break,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected)=>{ready=Some(Err("geometry worker stopped".into()));break;}
+                            }
+                        }
+                    }
+                    if let Some(geometry)=ready{
+                        let request=pending.take().expect("pending geometry").request;
                         let mut report=|fraction:f32,label:&str|{
                             println!("XRAY_LOADING: {:.0}%; {label}",fraction*100.);
                             if let Some(u)=state.ui.as_mut(){u.set_loading(fraction,label);}
                             if let Err(e)=state.draw(&window){eprintln!("loading screen: {e:?}");}
                         };
-                        report(0.01,"starting");
-                        let prepared=match deferred.as_mut(){Some(loader)=>loader(request.difficulty,&mut report),None=>Err("session loader unavailable".into())};
+                        let prepared=geometry.and_then(|geometry|match deferred.as_mut(){Some(loader)=>(loader.finish)(geometry,request.difficulty,&mut report),None=>Err("session loader unavailable".into())});
                         match prepared{
                             Ok(prepared)=>{
                                 report(0.96,"GPU resources");
@@ -329,7 +364,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                 match pollster::block_on(State::new(window.clone(),scene,true,Some(session),None,doors,Some(live),Some(inventory),Some(environment),Some(config))){
                                     Ok(mut world)=>{
                                         if let Some(mut u)=world.ui.take(){
-                                            u.panels.settings=settings;
+                                            u.panels.settings=settings;u.panels.difficulty=request.difficulty;
                                             u.panels.screen=xray_ui::panels::Screen::Game;
                                             if let Some(slot)=request.slot{if let Err(e)=u.load(&mut world,slot){u.panels.status=e;u.panels.screen=xray_ui::panels::Screen::Pause;}}
                                             world.ui=Some(u);

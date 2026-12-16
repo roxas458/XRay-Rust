@@ -1,4 +1,4 @@
-use xray_rust::{render::{Texture,gpu::{ui::UiConfig,PreparedSession},world::{shrink,Quality}},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
+use xray_rust::{render::{Texture,gpu::{ui::UiConfig,PreparedSession,DeferredLoader},world::{shrink,Quality}},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
 use std::path::PathBuf;
 fn ui(install:&Installation,level:&str,save:PathBuf,background:Option<String>,dialog:Option<(String,String)>,sections:&[String],menu_only:bool)->Result<UiConfig,String>{
     let background=background.map(|p|->Result<Texture,String>{
@@ -17,11 +17,15 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
     let config=ui(&install,&level,save.clone(),background.clone(),None,&[],true)?;
     drop(install);
     println!("XRAY_STARTUP: menu ready; world deferred");
-    xray_rust::render::gpu::play_deferred(config,Box::new(move |difficulty,report|{
+    let geometry_root=root.clone();let geometry_level=level.clone();
+    let geometry=std::sync::Arc::new(move |report:&mut dyn FnMut(f32,&str)|{
         report(0.03,"mounting game");
+        let install=Installation::open(&geometry_root)?;
+        let (scene,session)=crate::prepare_scene(&install,&geometry_level,quality,true,true,report)?;
+        Ok((scene,session.ok_or("missing player physics")?))
+    });
+    let finish=Box::new(move |(mut scene,mut session):xray_rust::render::gpu::Geometry,difficulty:u8,report:&mut dyn FnMut(f32,&str)|{
         let install=Installation::open(&root)?;
-        let (mut scene,session)=crate::prepare_scene(&install,&level,quality,true,true,report)?;
-        let mut session=session.ok_or("missing player physics")?;
         report(0.55,"inventory and A-Life");
         let mut inv=crate::item_world::attach(&install,&level,&mut scene,session.player.feet)?;
         let data=install.load_alife(&level)?;
@@ -41,5 +45,6 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         let mut config=ui(&install,&level,save.clone(),background.clone(),dialog.clone(),&inv.item_sections(),false)?;
         config.grass=grass;
         Ok(PreparedSession{scene,session,doors,live,inventory:inv,environment,config})
-    }))
+    });
+    xray_rust::render::gpu::play_deferred(config,DeferredLoader{geometry,finish})
 }

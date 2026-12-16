@@ -14,7 +14,7 @@ impl Installation{
         for relative in [format!("scripts\\{level}\\{short}_actor.ltx"),format!("scripts\\{level}\\actor.ltx"),format!("scripts\\{level}\\{short}_actor_logic.ltx")]{
             let Ok(c)=configs.config_path(&relative).and_then(|p|configs.read_resolution(&p))else{continue;};
             let Some(initial)=c.ltx.get_from("logic","active").map(str::trim).filter(|s|!s.is_empty())else{continue;};
-            let mut states=BTreeMap::new();
+            let mut states=BTreeMap::new();let blocked_before=blocked;
             for section in c.ltx.sections().filter(|s|s.contains('@')).take(128){
                 let mut rules=Vec::new();
                 if let Some(rows)=c.ltx.section(section){
@@ -30,7 +30,7 @@ impl Installation{
                 states.insert(section.to_owned(),rules);
             }
             let machine=Machine{id:format!("{short}_actor"),initial:initial.to_owned(),states};
-            if machine.validate().is_ok(){out.machines.push(machine);break;}else{blocked+=1;}
+            if blocked==blocked_before&&machine.validate().is_ok(){out.machines.push(machine);break;}else{blocked+=1;}
         }
         for path in self.story_catalog().tasks.into_iter().filter(|p|p.to_ascii_lowercase().contains(short)||p.to_ascii_lowercase().contains(level)).take(32){
             if let Ok(rows)=self.task_sections(&path){for t in rows.into_iter().take(1024){

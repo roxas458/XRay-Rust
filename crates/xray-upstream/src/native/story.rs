@@ -46,10 +46,13 @@ impl Installation{
     pub fn dialog_file(&self,path:&str)->Result<DialogFile,String>{
         let p=norm(path);if !p.starts_with("configs\\gameplay\\")||!p.ends_with(".xml"){return Err("expected gameplay dialog XML path".into());}
         let bytes=self.read(path,8*1024*1024)?;
-        // Includes need engine-relative expansion. Refuse rather than silently omit.
         let text=XmlEngineSource::decode(&bytes).map_err(err)?;
-        if text.lines().any(|l|l.trim_start().starts_with("#include")){return Err("dialog XML includes require expanded project reader".into());}
-        DialogFile::read_from_bytes(&bytes).map_err(err)
+        if !text.lines().any(|l|l.trim_start().starts_with("#include")){return DialogFile::read_from_bytes(&bytes).map_err(err);}
+        let mut budget=0usize;
+        let expanded=expand_dialog(&p,&mut |path|{
+            XmlEngineSource::decode(&self.read(path,8*1024*1024)?).map_err(err)
+        },&mut std::collections::BTreeSet::new(),&mut budget,0)?;
+        DialogFile::read_from_bytes(expanded.as_bytes()).map_err(err)
     }
     pub fn dialogue(&self,path:&str,id:&str)->Result<Dialog,String>{
         let file=self.dialog_file(path)?;
@@ -107,3 +110,27 @@ impl Installation{
 }
 #[derive(Debug)]
 pub struct TaskConfig{pub id:String,pub title:Option<String>,pub description:Option<String>,pub target:Option<String>,pub status_functor:Option<String>}
+
+
+fn expand_dialog(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>,stack:&mut std::collections::BTreeSet<String>,budget:&mut usize,depth:usize)->Result<String,String>{
+    if depth>16||!stack.insert(path.to_owned()){return Err("recursive dialogue include".into());}
+    let source=read(path)?;*budget=budget.checked_add(source.len()).ok_or("dialogue include overflow")?;
+    if *budget>8*1024*1024{return Err("dialogue include budget".into());}
+    let mut out=String::new();
+    for line in source.lines(){
+        let l=line.trim_start();
+        if let Some(rest)=l.strip_prefix("#include"){
+            let name=rest.trim().strip_prefix('"').and_then(|v|v.split_once('"')).map(|(v,_)|norm(v)).ok_or("invalid dialogue include")?;
+            if !name.ends_with(".xml")||name.contains(':')||name.split('\\').any(|v|v.is_empty()||v=="."||v==".."){return Err("invalid dialogue include path".into());}
+            let child=if name.starts_with("gameplay\\"){format!("configs\\{name}")}else if name.starts_with("configs\\gameplay\\"){name}else{format!("{}\\{name}",path.rsplit_once('\\').ok_or("invalid parent")?.0)};
+            out.push_str(&expand_dialog(&child,read,stack,budget,depth+1)?);out.push('\n');
+        }else if depth==0||!l.starts_with("<?xml"){out.push_str(line);out.push('\n');}
+    }
+    stack.remove(path);Ok(out)
+}
+#[cfg(test)]
+mod dialogue_include_tests{
+    use super::*;
+    #[test]fn local_include(){let mut n=0;let s=expand_dialog("configs\\gameplay\\a.xml",&mut |p|Ok(if p.ends_with("a.xml"){"<root>\n#include \"b.xml\"\n</root>"}else{"<dialog/>"}.into()),&mut Default::default(),&mut n,0).unwrap();assert!(s.contains("<dialog/>"));}
+    #[test]fn cycle(){assert!(expand_dialog("configs\\gameplay\\a.xml",&mut |_|Ok("#include \"a.xml\"".into()),&mut Default::default(),&mut 0,0).is_err());}
+}

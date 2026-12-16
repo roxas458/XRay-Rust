@@ -102,7 +102,7 @@ pub struct Agent{
     pub seed:Seed,pub position:Point,pub yaw:f32,pub online:bool,pub motion:Motion,pub behavior:Behavior,
     node:u32,route:Vec<u32>,cursor:usize,pause:f32,offline_time:f32,patrol:Option<(usize,usize)>,
 }
-pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize}
+pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -115,13 +115,18 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0}
+        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0,assigned:HashMap::new()}
+    }
+    /// Keep a starting agent associated with its authored smart terrain.
+    pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
+        if self.agents.iter().any(|a|a.seed.id==id)&&self.terrains.iter().any(|t|t.node==node){self.assigned.insert(id,node);true}else{false}
     }
     fn plan(&mut self,i:usize){
         let a=&mut self.agents[i];
         if a.cursor<a.route.len()||a.pause>0.{return;}
         let mut goal=None;
-        let home=a.seed.position;
+        let assigned=self.assigned.get(&a.seed.id).copied();
+        let home=assigned.and_then(|n|self.nav.position(n)).unwrap_or(a.seed.position);
         if let Some((p,j))=a.patrol{
             if let Some(patrol)=self.patrols.get(p){
                 let current=patrol.nodes.get(j).copied();
@@ -130,6 +135,12 @@ impl Simulation{
                     goal=Some(patrol.nodes[*to]);a.patrol=Some((p,*to));
                 }
                 if goal.is_some(){a.behavior=Behavior::Patrol;}
+            }
+        }
+        if goal.is_none(){
+            if let Some(node)=assigned{
+                if node!=a.node&&distance(home,a.position)>8.{goal=Some(node);a.behavior=Behavior::VisitTerrain;}
+                else{a.pause=2.;a.behavior=Behavior::Waiting;return;}
             }
         }
         if goal.is_none(){
@@ -212,4 +223,10 @@ impl Simulation{
             a.route.clear();a.cursor=0;a.pause=0.;a.offline_time=0.;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.online=false;
         }self.accumulator=0.;self.plan_cursor=0;Ok(())
     }
+}
+
+#[cfg(test)]
+mod assigned_tests{
+    use super::*;
+    #[test]fn authored_home(){let nav=Navigation::new(vec![Node{position:[0.,0.,0.],links:[1,NONE,NONE,NONE]},Node{position:[12.,0.,0.],links:[0,NONE,NONE,NONE]}]).unwrap();let mut s=Simulation::new(nav,vec![Terrain{name:"home".into(),position:[12.,0.,0.],node:1}],vec![],vec![Seed{id:5,squad:None,section:"test".into(),visual:None,position:[0.;3],node:0}]);assert!(!s.assign_terrain(5,99));assert!(s.assign_terrain(5,1));for _ in 0..100{s.advance(0.1,[0.;3]);}assert_eq!(s.agents[0].position,[12.,0.,0.]);}
 }

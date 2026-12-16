@@ -2,7 +2,7 @@
 use crate::{Story,Effect,dialogue::Gate};
 use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Debug)]
-pub struct Branch{pub gate:Gate,pub next:Option<String>,pub effects:Vec<Effect>}
+pub struct Branch{pub gate:Gate,pub next:Option<String>,pub effects:Vec<Effect>,pub terminal:bool}
 fn identifier(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'@'||b==b'.')}
 fn tokens(text:&str,gate:bool)->Result<Vec<(bool,String)>,String>{
     let mut out=Vec::new();
@@ -26,8 +26,8 @@ pub fn parse_branch(text:&str)->Result<Branch,String>{
         (head.trim(),effects)
     }else{(rest,Vec::new())};
     let next=if target.is_empty()||target=="nil"{None}else if identifier(target){Some(target.into())}else{return Err("unsupported transition target".into());};
-    if next.is_none()&&effects.is_empty(){return Err("empty or unsupported terminal branch".into());}
-    Ok(Branch{gate,next,effects})
+    if target.is_empty()&&effects.is_empty(){return Err("empty branch".into());}
+    Ok(Branch{gate,next,effects,terminal:target=="nil"})
 }
 #[derive(Clone,Debug)]
 pub struct Rule{pub branch:Branch,pub after:Option<f32>}
@@ -37,7 +37,7 @@ impl Machine{
     pub fn validate(&self)->Result<(),String>{
         if !identifier(&self.id)||self.states.len()>128||!self.states.contains_key(&self.initial){return Err("invalid authored state machine".into());}
         for (name,rules) in &self.states{
-            if !identifier(name)||rules.len()>64{return Err("state budget".into());}
+            if !identifier(name)||name=="__finished"||marker(&self.id,name).len()>256||rules.len()>64{return Err("state budget".into());}
             for r in rules{if r.branch.next.as_ref().is_some_and(|s|!self.states.contains_key(s))||r.after.is_some_and(|v|!v.is_finite()||v<0.){return Err("unresolved state or timer".into());}}
         }Ok(())
     }
@@ -75,9 +75,9 @@ impl Runtime{
             if let Some(target)=&rule.branch.next{
                 if target!=&current{next.set_info(&marker(&machine.id,&current),false)?;next.set_info(&marker(&machine.id,target),true)?;*age=(target.clone(),0.);}
                 else{age.1=0.;}
-            }else{
+            }else if rule.branch.terminal{
                 next.set_info(&marker(&machine.id,&current),false)?;next.set_info(&done,true)?;
-            }
+            }else{age.1=0.;}
             changed+=1;
         }
         *story=next;self.ages=ages;Ok(changed)
@@ -102,4 +102,11 @@ mod tests{
     #[test]fn unsupported(){assert!(parse_branch("{=actor_in_zone(zone)} next").is_err());assert!(parse_branch("next %=give_task(t)%").is_err());assert!(parse_branch("{+a} x, y").is_err());}
     #[test]fn state_persist(){let mut r=Runtime::default();r.machines.push(Machine{id:"actor".into(),initial:"start".into(),states:[("start".into(),vec![Rule{branch:parse_branch("end %+intro%").unwrap(),after:Some(0.5)}]),("end".into(),vec![])].into_iter().collect()});let mut s=Story::default();r.update(&mut s,0.25).unwrap();assert!(!s.has("intro"));r.update(&mut s,0.25).unwrap();assert!(s.has("intro"));let saved=s.snapshot();let mut restored=Story::default();restored.restore(&saved).unwrap();r.reset_timers();assert_eq!(r.update(&mut restored,0.25).unwrap(),0);}
     #[test]fn reject_missing_state(){let m=Machine{id:"a".into(),initial:"a".into(),states:[("a".into(),vec![Rule{branch:parse_branch("missing %+flag%").unwrap(),after:None}])].into_iter().collect()};assert!(m.validate().is_err());}
+}
+
+#[cfg(test)]
+mod branch_tests{
+    use super::*;
+    #[test]fn actions_without_target_remain_active(){let b=parse_branch("{+ready} %+done -ready%").unwrap();assert!(!b.terminal);assert!(b.next.is_none());}
+    #[test]fn explicit_nil(){assert!(parse_branch("nil").unwrap().terminal);}
 }

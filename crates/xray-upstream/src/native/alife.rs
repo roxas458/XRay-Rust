@@ -107,7 +107,7 @@ impl Installation{
         }
         // CoP creates starting squads via simulation.ltx rather than storing
         // every NPC in all.spawn. Import explicit section -> smart assignments.
-        let mut startup=0usize;let mut startup_missing=0usize;
+        let mut startup=0usize;let mut startup_missing=0usize;let mut assignments=Vec::new();
         let initial=configs.config_path("misc\\simulation.ltx").and_then(|p|configs.read_resolution(&p)).ok();
         let start_section=format!("start_position_{level}");
         if let Some(initial)=initial.as_ref(){
@@ -139,13 +139,16 @@ impl Installation{
                         let Some(n)=candidates.iter().copied().find(|&n|!seeds.iter().any(|s|s.node==n)) else{startup_missing+=1;continue;};
                         let Some(position)=nav.position(n) else{continue;};
                         seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member),position,node:n});
+                        assignments.push((0x8000_0000|(idx as u32*16+j as u32),terrain.node));
                         startup+=1;
                     }
                 }
             }else{eprintln!("XRAY_ALIFE_START: missing section {start_section}");}
         }else{eprintln!("XRAY_ALIFE_START: simulation.ltx unavailable");}
         println!("XRAY_ALIFE_START: smart_terrains={}; authored_squads={squads}; startup_agents={startup}; unresolved={startup_missing}; total_seeds={}",terrains.len(),seeds.len());
-        let simulation=Simulation::new(nav,terrains,patrols,seeds);
+        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
+        let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
+        println!("XRAY_SMART_ASSIGNMENTS: {assigned}");
         Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects})
     }
 }
