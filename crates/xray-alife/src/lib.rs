@@ -108,7 +108,7 @@ pub struct Job{pub name:String,pub terrain:u32,pub section:String,pub patrol:usi
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Group{pub key:u32,pub members:Vec<u32>,pub online:usize}
 pub mod logic;
-pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32}
+pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -121,14 +121,14 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.}
+        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,pending_signals:HashMap::new()}
     }
     /// Keep a starting agent associated with its authored smart terrain.
     pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
         if !self.terrains.iter().any(|t|t.node==node){return false;}
         let Some(agent)=self.agents.iter_mut().find(|a|a.seed.id==id)else{return false;};
         // Explicit startup assignments override incidental nearest-patrol guesses.
-        self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
+        self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.pending_signals.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
     }
     pub fn assigned_terrain(&self,id:u32)->Option<u32>{self.assigned.get(&id).copied()}
     pub fn job(&self,id:u32)->Option<&Job>{self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))}
@@ -146,7 +146,7 @@ impl Simulation{
         jobs.sort_by(|a,b|b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)).then(a.terrain.cmp(&b.terrain)));
         jobs.truncate(1024);
         let mut keys=std::collections::BTreeSet::new();jobs.retain(|j|keys.insert((j.terrain,j.name.clone())));
-        self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();
+        self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();self.pending_signals.clear();
         let mut ids=(0..self.agents.len()).collect::<Vec<_>>();ids.sort_by_key(|i|self.agents[*i].seed.id);
         for (index,job) in self.jobs.iter().enumerate(){
             let Some(i)=ids.iter().copied().find(|i|{

@@ -290,7 +290,10 @@ mod smart_job_import_tests{
 
 fn parse_npc_rule(key:&str,value:&str)->Option<xray_alife::logic::Rule>{
     let numbered=|prefix:&str|key.strip_prefix(prefix).is_some_and(|s|s.bytes().all(|b|b.is_ascii_digit()));
-    let (after,text)=if numbered("on_timer"){
+    let mut signal=None;
+    let (after,text)=if numbered("on_signal"){
+        let (name,rest)=value.split_once('|')?;let name=name.trim();if !xray_alife::logic::valid_signal(name){return None;}signal=Some(name.to_owned());(0.,rest.trim())
+    }else if numbered("on_timer"){
         let (ms,rest)=value.split_once('|')?;let n=ms.trim().parse::<f32>().ok()?/1000.;
         if !n.is_finite()||n<0.{return None;}(n,rest.trim())
     }else if numbered("on_info"){(0.,value.trim())}else{return None;};
@@ -302,11 +305,19 @@ fn parse_npc_rule(key:&str,value:&str)->Option<xray_alife::logic::Rule>{
         if !safe_component(id)||dst.len()>=16{return None;}dst.push(id.to_owned());
     }
     if required.len()+absent.len()>16{return None;}
-    Some(xray_alife::logic::Rule{target:target.to_owned(),after,required,absent})
+    Some(xray_alife::logic::Rule{target:target.to_owned(),after,required,absent,signal})
 }
 #[cfg(test)]
 mod npc_rule_tests{
     use super::*;
     #[test]fn info_and_timer(){let r=parse_npc_rule("on_info2","{+ready -done} remark@wait").unwrap();assert_eq!(r.required,vec!["ready"]);assert_eq!(r.absent,vec!["done"]);assert_eq!(parse_npc_rule("on_timer","500 | walker@start").unwrap().after,0.5);}
-    #[test]fn reject_unknown(){assert!(parse_npc_rule("on_signal","start | walker@start").is_none());assert!(parse_npc_rule("on_info","{=unknown} walker@start").is_none());assert!(parse_npc_rule("on_info","walker@start %+flag%").is_none());}
+    #[test]fn reject_unknown(){assert!(parse_npc_rule("on_signal","start | walker@start").is_some());assert!(parse_npc_rule("on_signal","bad signal | walker@start").is_none());assert!(parse_npc_rule("on_info","{=unknown} walker@start").is_none());assert!(parse_npc_rule("on_info","walker@start %+flag%").is_none());}
+}
+
+#[cfg(test)]
+mod signal_import_tests{
+    use super::*;
+    #[test]fn authored_signal_gate(){
+        let r=parse_npc_rule("on_signal2","arrived | {+ready} remark@wait").unwrap();assert_eq!(r.signal.as_deref(),Some("arrived"));assert_eq!(r.required,vec!["ready"]);
+    }
 }

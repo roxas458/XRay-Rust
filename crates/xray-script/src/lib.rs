@@ -11,7 +11,7 @@ pub enum TaskState{Active,Completed,Failed}
 pub enum Event{Info{key:String,present:bool},Task{key:String,state:TaskState},Signal(String)}
 #[derive(Clone,Default)]
 pub struct Story{
-    info:BTreeSet<String>,tasks:BTreeMap<String,TaskState>,events:VecDeque<Event>,
+    info:BTreeSet<String>,tasks:BTreeMap<String,TaskState>,events:VecDeque<Event>,npc_signals:VecDeque<(u32,String)>,
 }
 impl Story{
     pub fn has(&self,key:&str)->bool{self.info.contains(key)}
@@ -43,6 +43,13 @@ impl Story{
         if !valid_id(name){return Err("invalid signal".into());}self.emit(Event::Signal(name.into()))
     }
     pub fn drain(&mut self)->Vec<Event>{self.events.drain(..).collect()}
+    /// Transient commands committed with native story transactions; not saved.
+    pub fn queue_npc_signal(&mut self,id:u32,signal:&str)->Result<(),String>{
+        if signal.is_empty()||signal.len()>96||!signal.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid NPC signal".into());}
+        if self.npc_signals.len()>=128{return Err("NPC signal queue full".into());}
+        self.npc_signals.push_back((id,signal.to_owned()));Ok(())
+    }
+    pub fn drain_npc_signals(&mut self)->Vec<(u32,String)>{self.npc_signals.drain(..).collect()}
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub enum Effect{Give(String),Remove(String),Task(String,TaskState),Signal(String)}

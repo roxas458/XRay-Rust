@@ -260,3 +260,7 @@ Experimental exact-name exclusive initial walker job import, deterministic assig
 ## 0.28.0 — Advanced NPC Logic Schemes & Dynamic A-Life Simulation
 
 Experimental reachable NPC logic states, simple info/timer transitions, stationary remark projection and optional saved job state. See [A-Life notes](docs/alife-0280.md). Manual Windows build only; no compilation or retail test performed.
+
+## 0.29.0 — Native Object Registry & Advanced NPC Scheme Integration
+
+Indexed Lua NPC registry, offline object lookup and scoped native on_signal transitions from explicit trusted Lua events. See [runtime notes](docs/alife-0290.md). Manual Windows build only; no compilation or retail test performed.

@@ -34,13 +34,13 @@ impl Program{
 #[derive(Default)]
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
-    npcs:Vec<Npc>,feet:[f32;3],writable:bool,
+    npcs:BTreeMap<u32,Npc>,feet:[f32;3],writable:bool,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
         Self{story:story.clone(),tasks:campaign.tasks.keys().cloned().collect(),
             zones:campaign.zones.keys().filter_map(|n|campaign.zone_status(n).map(|v|(n.clone(),v))).collect(),
-            objects:campaign.story_objects.clone(),npcs:npcs.iter().take(128).cloned().collect(),feet,writable}
+            objects:campaign.story_objects.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
@@ -52,17 +52,23 @@ struct GameObject{key:ObjectKey,context:Rc<RefCell<Context>>}
 impl UserData for GameObject{
     fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
         methods.add_method("id",|_,this,()|match this.key{
-            ObjectKey::Npc(id)=>Ok(id),
+            ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).map(|_|id).ok_or_else(||runtime("NPC no longer registered")),
             _=>Err(runtime("native object id unavailable")),
+        });
+        methods.add_method("registered",|_,this,()|{
+            let c=this.context.borrow();Ok(match this.key{ObjectKey::Actor=>true,ObjectKey::Npc(id)=>c.npcs.contains_key(&id),ObjectKey::Story(id)=>c.objects.contains_key(&id)})
+        });
+        methods.add_method("online",|_,this,()|{
+            let c=this.context.borrow();match this.key{ObjectKey::Actor=>Ok(true),ObjectKey::Npc(id)=>Ok(c.npcs.get(&id).is_some_and(|n|n.online)),ObjectKey::Story(_)=>Err(runtime("story record online status unavailable"))}
         });
         methods.add_method("section",|_,this,()|match this.key{
             ObjectKey::Actor=>Ok("actor".to_owned()),
-            ObjectKey::Npc(id)=>this.context.borrow().npcs.iter().find(|n|n.id==id&&n.online).map(|n|n.section.clone()).ok_or_else(||runtime("NPC unavailable")),
+            ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).filter(|n|n.online).map(|n|n.section.clone()).ok_or_else(||runtime("NPC unavailable")),
             ObjectKey::Story(id)=>this.context.borrow().objects.get(&id).map(|o|o.section.clone()).ok_or_else(||runtime("story object unavailable")),
         });
         methods.add_method("position",|lua,this,()|{
             let c=this.context.borrow();
-            let p=match this.key{ObjectKey::Actor=>c.feet,ObjectKey::Npc(id)=>c.npcs.iter().find(|n|n.id==id&&n.online).ok_or_else(||runtime("NPC offline or unavailable"))?.position,ObjectKey::Story(_)=>return Err(runtime("story object position unavailable"))};
+            let p=match this.key{ObjectKey::Actor=>c.feet,ObjectKey::Npc(id)=>c.npcs.get(&id).filter(|n|n.online).ok_or_else(||runtime("NPC offline or unavailable"))?.position,ObjectKey::Story(_)=>return Err(runtime("story object position unavailable"))};
             let t=lua.create_table()?;t.set("x",p[0])?;t.set("y",p[1])?;t.set("z",p[2])?;Ok(t)
         });
         for method in ["has_info","has_info_portion"]{
@@ -83,6 +89,10 @@ impl UserData for GameObject{
 struct AlifeView(Rc<RefCell<Context>>);
 impl UserData for AlifeView{
     fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
+        methods.add_method("object",|lua,this,id:u32|{
+            if !this.0.borrow().npcs.contains_key(&id){return Ok(None);}
+            Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:this.0.clone()})?))
+        });
         methods.add_method("story_object",|lua,this,id:u32|{
             if !this.0.borrow().objects.contains_key(&id){return Ok(None);}
             Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Story(id),context:this.0.clone()})?))
@@ -120,14 +130,18 @@ impl SessionVm{
             let t=lua.create_table()?;t.set("story_id",id)?;t.set("spawn_id",o.spawn_id)?;t.set("name",o.name.as_str())?;t.set("section",o.section.as_str())?;Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("npc",lua.create_function(move |lua,id:u32|{
-            let c=c.borrow();let Some(n)=c.npcs.iter().find(|n|n.id==id)else{return Ok(None);};
+            let c=c.borrow();let Some(n)=c.npcs.get(&id)else{return Ok(None);};
             let t=lua.create_table()?;t.set("id",n.id)?;t.set("section",n.section.as_str())?;t.set("online",n.online)?;
             t.set("x",n.position[0])?;t.set("y",n.position[1])?;t.set("z",n.position[2])?;Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("actor_position",lua.create_function(move |_,()|{let p=c.borrow().feet;Ok((p[0],p[1],p[2]))}).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("game_object",lua.create_function(move |lua,id:u32|{
-            if !c.borrow().npcs.iter().any(|n|n.id==id&&n.online){return Ok(None);}
+            if !c.borrow().npcs.get(&id).is_some_and(|n|n.online){return Ok(None);}
             Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?))
+        }).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("npc_signal",lua.create_function(move |_,(id,signal):(u32,String)|{
+            let mut c=c.borrow_mut();c.write()?;if !c.npcs.contains_key(&id){return Err(runtime("NPC not registered"));}
+            c.story.queue_npc_signal(id,&signal).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("set_task_state",lua.create_function(move |_,(id,status):(String,String)|{
             let mut c=c.borrow_mut();c.write()?;if !c.tasks.contains(&id){return Err(runtime("unresolved task"));}
@@ -325,5 +339,18 @@ mod dialog_callback_tests{
         let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true}];
         v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();assert!(v.dialogue_predicate("intro.allowed",&s,&r,&n,[0.;3],7).unwrap());
         v.dialogue_action("intro.act",&mut s,&r,&n,[0.;3],7).unwrap();assert!(s.has("talked"));
+    }
+}
+
+#[cfg(test)]
+mod registry_tests{
+    use super::*;
+    #[test]fn offline_handle_and_signal_transaction(){
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"local handle; function start() handle=alife():object(7); assert(handle:registered() and not handle:online()); xray.npc_signal(7,'ready') end; function missing() return not handle:registered() end; function bad(dt) xray.npc_signal(7,'bad'); error('rollback') end".to_vec()}],entry:"intro.start".into()};
+        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:false}];let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&n,[0.;3]).unwrap();
+        assert_eq!(s.drain_npc_signals(),vec![(7,"ready".into())]);
+        assert!(v.predicate("intro.missing",&s,&r,&[],[0.;3]).unwrap());
+        assert!(v.update("intro.bad",&mut s,&r,&n,[0.;3],0.25).is_err());assert!(s.drain_npc_signals().is_empty());
     }
 }
