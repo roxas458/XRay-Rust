@@ -238,3 +238,7 @@ Bounded actor LTX information/timer state machine, imported original task metada
 ## 0.23.0 — Original Lua Runtime & Campaign Event Integration
 
 Experimental authored space-restrictor volumes, actor zone predicates and named zone events, validated task grants, contextual trusted Lua API, and save-state validation. The original campaign is not yet playable. See [campaign notes](docs/campaign-0230.md). Windows workflow remains manual-only; no compilation or runtime test has been performed.
+
+## 0.24.0 — Native NPC Dialogue, Smart Terrain & Campaign Startup
+
+Experimental exact authored character dialogue bindings, speaker-locked interaction, persistent campaign timers and local story object identity import. Explicit startup Smart Terrain assignments override guessed patrols. See [campaign notes](docs/campaign-0240.md). Manual Windows build only; no compilation or retail test performed.

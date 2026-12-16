@@ -10,6 +10,8 @@ pub struct AlifeData{
     pub squads:usize,pub generated:usize,pub unresolved_squads:usize,pub skipped_objects:usize,
     pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
     pub zones:std::collections::BTreeMap<String,xray_script::campaign::Zone>,
+    pub npc_profiles:std::collections::BTreeMap<u32,(String,String)>,
+    pub story_objects:std::collections::BTreeMap<u32,xray_script::campaign::StoryObject>,
 }
 fn list(value:&str)->Vec<String>{value.split(',').map(|s|s.trim().trim_matches('"')).filter(|s|!s.is_empty()).map(str::to_owned).take(16).collect()}
 impl Installation{
@@ -69,10 +71,19 @@ impl Installation{
             .or_else(||profiles.get(section).cloned());
         let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
         let mut zones=std::collections::BTreeMap::new();let mut ambiguous=std::collections::BTreeSet::new();
+        let mut npc_profiles=std::collections::BTreeMap::new();
+        let mut story_objects=std::collections::BTreeMap::new();let mut ambiguous_story=std::collections::BTreeSet::new();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let pos=[h.position.x,h.position.y,h.position.z];
             let node=o.inherited.get_abstract().map(|a|a.level_vertex_id).unwrap_or(NONE);
             let class=o.inherited.get_class();
+            if let Some(a)=o.inherited.get_abstract(){
+                let id=a.story_id;
+                if id!=u32::MAX&&!ambiguous_story.contains(&id){
+                    if story_objects.contains_key(&id){story_objects.remove(&id);ambiguous_story.insert(id);}
+                    else if story_objects.len()<8192{story_objects.insert(id,xray_script::campaign::StoryObject{spawn_id:h.spawn_id,name:h.name.clone(),section:h.section.clone()});}
+                }
+            }
             if class==AlifeClass::SeActor&&!h.has_parent()&&actor_custom_data.is_none(){actor_custom_data=o.inherited.get_abstract().map(|a|a.custom_data.clone());}
             if let AlifeObjectInherited::CseAlifeSpaceRestrictor(c)=&o.inherited{
                 if !h.has_parent()&&zones.len()<2048&&h.name.len()<=240&&!h.name.is_empty()&&h.name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'@'||b==b'.'){
@@ -98,7 +109,11 @@ impl Installation{
             if matches!(class,AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader)&&!h.has_parent(){
                 if seeds.len()<128{
                     let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned).or_else(||visual_for(&h.section));
-                    seeds.push(Seed{id:(i as u32)*16,squad:None,section:h.section.clone(),visual,position:pos,node});
+                    let id=(i as u32)*16;
+                    if let Some(t)=o.inherited.get_trader(){
+                        npc_profiles.insert(id,(t.specific_character.clone(),t.character_profile.clone()));
+                    }
+                    seeds.push(Seed{id,squad:None,section:h.section.clone(),visual,position:pos,node});
                 }
             }
             if let AlifeObjectInherited::SimSquadScripted(squad)=&o.inherited{
@@ -122,6 +137,7 @@ impl Installation{
                     let position=nav.position(n).unwrap_or(pos);
                     if seeds.iter().any(|s|s.position==position){continue;}
                     seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:visual_for(&section),section,position,node:n});
+                    if let Some(profile)=field(&seeds.last().unwrap().section,"character_profile"){npc_profiles.insert((i as u32)*16+j as u32+1,(String::new(),profile));}
                     generated+=1;added+=1;
                 }
                 if added==0{unresolved_squads+=1;}
@@ -161,7 +177,9 @@ impl Installation{
                         let Some(n)=candidates.iter().copied().find(|&n|!seeds.iter().any(|s|s.node==n)) else{startup_missing+=1;continue;};
                         let Some(position)=nav.position(n) else{continue;};
                         seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member),position,node:n});
-                        assignments.push((0x8000_0000|(idx as u32*16+j as u32),terrain.node));
+                        let id=0x8000_0000|(idx as u32*16+j as u32);
+                        if let Some(profile)=field(&member,"character_profile"){npc_profiles.insert(id,(String::new(),profile));}
+                        assignments.push((id,terrain.node));
                         startup+=1;
                     }
                 }
@@ -171,7 +189,7 @@ impl Installation{
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}");
-        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones})
+        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
     }
 }
 #[cfg(test)]

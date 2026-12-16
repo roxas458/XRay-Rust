@@ -56,6 +56,9 @@ impl Installation{
     }
     pub fn dialogue(&self,path:&str,id:&str)->Result<Dialog,String>{
         let file=self.dialog_file(path)?;
+        Self::dialog_from_file(&file,id)
+    }
+    fn dialog_from_file(file:&DialogFile,id:&str)->Result<Dialog,String>{
         let source=file.find_dialog(id).ok_or("dialog not found")?;
         let (mut gate,effects)=fields(source.get_elements());
         if !effects.is_empty(){gate.unsupported.push("dialog-level effects".into());}
@@ -133,4 +136,73 @@ mod dialogue_include_tests{
     use super::*;
     #[test]fn local_include(){let mut n=0;let s=expand_dialog("configs\\gameplay\\a.xml",&mut |p|Ok(if p.ends_with("a.xml"){"<root>\n#include \"b.xml\"\n</root>"}else{"<dialog/>"}.into()),&mut Default::default(),&mut n,0).unwrap();assert!(s.contains("<dialog/>"));}
     #[test]fn cycle(){assert!(expand_dialog("configs\\gameplay\\a.xml",&mut |_|Ok("#include \"a.xml\"".into()),&mut Default::default(),&mut 0,0).is_err());}
+}
+
+fn character_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'.'||b==b'@')}
+fn insert_unique<T>(map:&mut BTreeMap<String,T>,ambiguous:&mut std::collections::BTreeSet<String>,id:&str,value:T){
+    if !character_id(id)||ambiguous.contains(id){return;}
+    if map.contains_key(id){map.remove(id);ambiguous.insert(id.to_owned());}
+    else{map.insert(id.to_owned(),value);}
+}
+impl Installation{
+    /// Resolve explicit character/profile references, not randomized class
+    /// selection or guessed dialogue names. Import start_dialog then actor_dialog.
+    pub fn npc_dialogue_bindings(&self,profiles:&BTreeMap<u32,(String,String)>)->xray_script::dialogue::Bindings{
+        use std::collections::BTreeSet;
+        let mut characters=BTreeMap::<String,Vec<String>>::new();let mut aliases=BTreeMap::<String,String>::new();
+        let mut ambiguous_chars=BTreeSet::new();let mut ambiguous_profiles=BTreeSet::new();let mut bytes=0usize;
+        let mut paths=self.mounted_paths().into_iter().filter(|p|{let n=norm(p);n.starts_with("configs\\gameplay\\")&&n.ends_with(".xml")&&(leaf(&n).starts_with("character_desc")||leaf(&n).starts_with("npc_profile"))}).collect::<Vec<_>>();
+        paths.sort();paths.dedup();
+        for path in paths.into_iter().take(128){
+            let Ok(data)=self.read(&path,8*1024*1024)else{continue;};
+            bytes+=data.len();if bytes>32*1024*1024{break;}
+            let Ok(text)=XmlEngineSource::decode(&data)else{continue;};
+            let Ok((doc,_))=super::retail_compat::parse_xml(&text)else{continue;};
+            for c in doc.elements_named("specific_character"){
+                let Some(id)=c.find_attribute("id")else{continue;};
+                let mut seen=BTreeSet::new();
+                let ids=c.children_named("start_dialog").chain(c.children_named("actor_dialog")).map(|v|v.get_text().trim()).filter(|v|character_id(v)&&seen.insert((*v).to_owned())).take(64).map(str::to_owned).collect();
+                insert_unique(&mut characters,&mut ambiguous_chars,id,ids);
+            }
+            for c in doc.elements_named("character"){
+                let Some(id)=c.find_attribute("id")else{continue;};
+                let choices=c.children_named("specific_character").map(|v|v.get_text().trim()).collect::<Vec<_>>();
+                if choices.len()==1&&character_id(choices[0]){insert_unique(&mut aliases,&mut ambiguous_profiles,id,choices[0].to_owned());}
+            }
+        }
+        let mut out=xray_script::dialogue::Bindings::default();let mut needed=BTreeSet::new();
+        for (npc,(specific,profile)) in profiles.iter().take(128){
+            let exact=if !specific.trim().is_empty(){Some(specific.trim())}else{aliases.get(profile.trim()).map(String::as_str)};
+            let Some(ids)=exact.and_then(|id|characters.get(id))else{continue;};
+            if !ids.is_empty(){needed.extend(ids.iter().cloned());out.by_npc.insert(*npc,ids.clone());}
+        }
+        // Parse each candidate once; retain only required IDs. Conflicting
+        // definitions from different files are removed rather than selected.
+        let mut ambiguous=BTreeSet::new();let mut inspected=0usize;
+        for path in self.story_catalog().dialogues.into_iter().take(128){
+            let Some(size)=self.search.read_size(&path)else{continue;};
+            inspected=inspected.saturating_add(size as usize);if inspected>64*1024*1024{break;}
+            let Ok(file)=self.dialog_file(&path)else{continue;};
+            for id in needed.iter().take(512){
+                if file.find_dialog(id).is_none()||ambiguous.contains(id){continue;}
+                if let Ok(dialog)=Self::dialog_from_file(&file,id){
+                    if let Some(old)=out.dialogs.get(id){
+                        // Expanded include files can contain the same authored definition.
+                        if format!("{old:?}")!=format!("{dialog:?}"){out.dialogs.remove(id);ambiguous.insert(id.clone());}
+                    }else{out.dialogs.insert(id.clone(),dialog);}
+                }
+            }
+        }
+        out.by_npc.retain(|_,ids|{ids.retain(|id|out.dialogs.contains_key(id));!ids.is_empty()});
+        out
+    }
+}
+#[cfg(test)]
+mod binding_import_tests{
+    use super::*;
+    #[test]fn ambiguous_character_is_removed(){
+        let mut m=BTreeMap::new();let mut a=std::collections::BTreeSet::new();
+        insert_unique(&mut m,&mut a,"npc","first");insert_unique(&mut m,&mut a,"npc","second");insert_unique(&mut m,&mut a,"npc","third");
+        assert!(!m.contains_key("npc"));
+    }
 }

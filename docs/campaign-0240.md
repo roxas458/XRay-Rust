@@ -1,0 +1,8 @@
+# 0.24.0 — Native NPC Dialogue, Smart Terrain & Campaign Startup
+
+- Read explicit specific_character and character_profile from trader spawn records and exact configured profiles from generated seeds. Resolve explicit profile-to-character links in local gameplay XML, read start_dialog/actor_dialog in authored order, resolve only required dialog IDs. Ambiguous profile/character IDs are dropped; conflicting dialogue definitions are excluded. Class-randomized selection is not guessed. First eligible authored dialogue of a nearby online NPC is selected; conversation remains tied to that speaker, and choices fail if the speaker is no longer nearby. Explicit CLI dialog override remains diagnostic. No full dialogue selection menu or original Lua dialogue callbacks.
+- Preserve unique numeric story_id to local spawn/name/section mapping, excluding the u32::MAX sentinel and duplicate IDs. No global object lifetime or story-id Lua binding yet.
+- Explicit Smart Terrain assignments override incidental closest patrols and clear old routes. Full job scheduling and squad simulation remain absent.
+- Save optional campaign_timers with simulated elapsed and active-state ages, validate against story and current authored machines before restoring. Old format-2 saves default to empty timers. Timers resume on same level, no retail saves or cross-level transfer.
+- Five added source tests (timer continuation and invalid timer, correct speaker binding and gate, ambiguous character, legacy save). Not compiled or executed.
+- Full original startup scripts/cutscene, persistent Lua modules, new restricter schemes, actual difficulty gameplay factors, cross-level transfers and original Smart Terrain jobs are still pending. No game assets bundled. Windows workflow_dispatch only.

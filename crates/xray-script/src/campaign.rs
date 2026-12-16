@@ -86,7 +86,12 @@ impl Machine{
 #[derive(Clone,Debug)]
 pub struct TaskMeta{pub title:String,pub description:String,pub target:String}
 #[derive(Default)]
-pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
+pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
+#[derive(Clone,Debug)]
+pub struct StoryObject{pub spawn_id:u16,pub name:String,pub section:String}
+#[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimerSave{pub elapsed:f32,pub states:Vec<(String,String,f32)>}
 #[derive(Clone,Debug)]
 pub struct Difficulty{pub name:String,pub factors:BTreeMap<String,f32>}
 #[derive(Clone,Debug)]
@@ -141,8 +146,26 @@ impl Runtime{
         }
         Ok(())
     }
-    /// Persist the active state in existing story info storage; timers restart
-    /// after a load. No authored flags are invented for unsupported callbacks.
+    pub fn timer_snapshot(&self,story:&Story)->TimerSave{
+        TimerSave{elapsed:self.elapsed,states:self.ages.iter().filter(|(id,(state,_))|story.has(&marker(id,state))).map(|(id,(state,age))|(id.clone(),state.clone(),*age)).collect()}
+    }
+    pub fn validate_timers(&self,story:&Story,save:&TimerSave)->Result<(),String>{
+        self.validate_story(story)?;
+        if !save.elapsed.is_finite()||!(0.0..0.25).contains(&save.elapsed)||save.states.len()>128{return Err("invalid saved campaign time".into());}
+        let mut ids=BTreeSet::new();
+        for (id,state,age) in &save.states{
+            if !ids.insert(id)||!age.is_finite()||*age<0.||*age>1.0e9||
+                !self.machines.iter().any(|m|m.id==*id&&m.states.contains_key(state))||
+                !story.has(&marker(id,state)){return Err("invalid saved campaign timer".into());}
+        }
+        Ok(())
+    }
+    pub fn restore_timers(&mut self,story:&Story,save:&TimerSave)->Result<(),String>{
+        self.validate_timers(story,save)?;
+        self.elapsed=save.elapsed;self.ages=save.states.iter().map(|(id,state,age)|(id.clone(),(state.clone(),*age))).collect();self.inside=None;Ok(())
+    }
+    /// Persist active state in story info storage; timer snapshots preserve
+    /// simulated elapsed time. No flags are invented for unsupported callbacks.
     pub fn update(&mut self,story:&mut Story,dt:f32)->Result<usize,String>{
         if !dt.is_finite()||dt<0.{return Err("invalid campaign delta".into());}
         let elapsed=self.elapsed+dt.min(0.25);if elapsed<0.25{self.elapsed=elapsed;return Ok(0);}
@@ -168,7 +191,7 @@ impl Runtime{
             let current=active.first().cloned().unwrap_or_else(||machine.initial.clone());
             let age=ages.entry(machine.id.clone()).or_insert((current.clone(),0.));
             if age.0!=current{*age=(current.clone(),0.);}
-            age.1+=elapsed;
+            age.1=(age.1+elapsed).min(1.0e9);
             if active.is_empty(){next.set_info(&marker(&machine.id,&current),true)?;}
             let Some(rule)=machine.states[&current].iter().find(|r|r.after.is_none_or(|t|age.1>=t)&&r.branch.gate.permits(&next)&&r.branch.zones.iter().all(|(name,inside)|self.zone_status(name)==Some(*inside)))else{continue;};
             for effect in &rule.branch.effects{
@@ -312,5 +335,24 @@ mod campaign_event_tests{
         let mut r=Runtime::default();let branch=parse_branch("{!actor_in_zone(missing)} nil %+done%").unwrap();
         r.machines.push(Machine{id:"test".into(),initial:"start".into(),states:[("start".into(),vec![Rule{branch,after:None}])].into_iter().collect()});
         let mut s=Story::default();assert!(r.update(&mut s,0.25).is_err());assert!(!s.has("done"));
+    }
+}
+
+#[cfg(test)]
+mod timer_save_tests{
+    use super::*;
+    fn runtime()->Runtime{
+        let mut r=Runtime::default();
+        r.machines.push(Machine{id:"intro".into(),initial:"wait".into(),states:[("wait".into(),vec![Rule{branch:parse_branch("nil %+ready%").unwrap(),after:Some(1.)}])].into_iter().collect()});r
+    }
+    #[test]fn timer_continues_after_load(){
+        let mut r=runtime();let mut s=Story::default();r.update(&mut s,0.25).unwrap();r.update(&mut s,0.25).unwrap();r.update(&mut s,0.125).unwrap();
+        let saved=r.timer_snapshot(&s);let mut other=runtime();let mut restored=Story::default();restored.restore(&s.snapshot()).unwrap();other.restore_timers(&restored,&saved).unwrap();
+        other.update(&mut restored,0.125).unwrap();assert!(!restored.has("ready"));other.update(&mut restored,0.25).unwrap();assert!(restored.has("ready"));
+    }
+    #[test]fn invalid_timer_does_not_replace_state(){
+        let mut r=runtime();let mut s=Story::default();r.update(&mut s,0.25).unwrap();let mut bad=r.timer_snapshot(&s);bad.states[0].2=f32::NAN;
+        assert!(r.restore_timers(&s,&bad).is_err());assert_eq!(r.timer_snapshot(&s).states[0].2,0.25);
+        bad.states[0].2=0.25;bad.states[0].1="unknown".into();assert!(r.restore_timers(&s,&bad).is_err());
     }
 }

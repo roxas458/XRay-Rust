@@ -35,6 +35,9 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         if let Some(p)=&campaign.difficulty{println!("XRAY_DIFFICULTY: {}; factors={}; gameplay application pending",p.name,p.factors.len());}
         campaign.changers=data.changers;
         campaign.zones=data.zones;
+        campaign.story_objects=data.story_objects;
+        campaign.npc_dialogues=install.npc_dialogue_bindings(&data.npc_profiles);
+        println!("XRAY_NPC_DIALOGUES: bound_npcs={}; dialogs={}; story_objects={}",campaign.npc_dialogues.by_npc.len(),campaign.npc_dialogues.dialogs.len(),campaign.story_objects.len());
         let machines=std::mem::take(&mut campaign.machines);
         for machine in machines{
             match campaign.validate_references(&machine){

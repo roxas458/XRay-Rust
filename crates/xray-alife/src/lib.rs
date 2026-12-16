@@ -119,7 +119,10 @@ impl Simulation{
     }
     /// Keep a starting agent associated with its authored smart terrain.
     pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
-        if self.agents.iter().any(|a|a.seed.id==id)&&self.terrains.iter().any(|t|t.node==node){self.assigned.insert(id,node);true}else{false}
+        if !self.terrains.iter().any(|t|t.node==node){return false;}
+        let Some(agent)=self.agents.iter_mut().find(|a|a.seed.id==id)else{return false;};
+        // Explicit startup assignments override incidental nearest-patrol guesses.
+        self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
     }
     fn plan(&mut self,i:usize){
         let a=&mut self.agents[i];
