@@ -330,7 +330,7 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                                 if let Some(u)=state.ui.as_mut(){if !event.repeat{u.panels.escape();state.held.clear();state.looking=false;state.jump=false;}}else{target.exit();}
                             }else if state.ui.as_ref().is_some_and(|u|u.panels.paused()){} 
                             else if state.free{
-                                if k==KeyCode::KeyI&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=xray_ui::panels::Screen::Inventory;state.held.clear();state.looking=false;return;}}
+                                if matches!(k,KeyCode::KeyI|KeyCode::KeyP)&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=if k==KeyCode::KeyP{xray_ui::panels::Screen::Pda}else{xray_ui::panels::Screen::Inventory};state.held.clear();state.looking=false;return;}}
                                 let fresh=state.held.insert(k);
                                 if fresh && state.player.is_some(){
                                     if k==KeyCode::Space{state.jump=true;}

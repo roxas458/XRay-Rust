@@ -22,6 +22,11 @@ impl Skin{
             }
         }count
     }
+    pub fn item_size(&self,section:&str)->(usize,usize){self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())).and_then(|s|s.rect).map_or((1,1),|r|((r.w/50.).ceil() as usize,(r.h/50.).ceil() as usize))}
+    pub fn paint_item(&self,ui:&egui::Ui,section:&str,rect:egui::Rect)->bool{
+        let key=format!("item:{}",section.to_ascii_lowercase());let Some(s)=self.catalog.sprites.get(&key)else{return false;};let Some((t,w,h))=self.images.get(&s.texture)else{return false;};let Some(u)=uv(s.rect,*w,*h)else{return false;};
+        ui.painter().image(t.id(),rect,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
+    }
     pub fn item_icon(&self,ui:&mut egui::Ui,section:&str){
         let key=format!("item:{}",section.to_ascii_lowercase());
         let Some(sprite)=self.catalog.sprites.get(&key) else{return;};
@@ -37,7 +42,7 @@ impl Skin{
         let candidates:&[&str]=match screen{
             Screen::Inventory=>&["actor_menu","ui_inventory"],
             Screen::Dialogue=>&["talk","ui_talk"],
-            Screen::Settings=>&["ui_mm_opt"],
+            Screen::Settings=>&["ui_mm_opt"],Screen::Pda=>&["pda","pda_wnd"],Screen::Save=>&["ui_mm_save_dlg"],Screen::Load=>&["ui_mm_load_dlg"],
             _=>&[],
         };
         for name in candidates{
@@ -79,7 +84,7 @@ impl Skin{
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
                 ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);
                 if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
-                    "new"|"resume"=>p.screen=Screen::Game,"load"=>actions.push(Action::Load),"save"=>actions.push(Action::Save),
+                    "new"|"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
                     "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,
                     "dialogue"=>{p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);},_=>{}
                 }}
@@ -94,7 +99,7 @@ impl Skin{
                     });
                 });
             }
-            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.18.0 · preview",FontId::proportional(11.),Color32::GRAY);
+            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.19.0 · preview",FontId::proportional(11.),Color32::GRAY);
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
         });
         Some(actions)

@@ -194,3 +194,7 @@ Weather cubemaps interpolate adjacent keyframes (including midnight); an authore
 Read-only local XML layout, include and texture-atlas interpretation. No original game assets are bundled. Manual Windows workflow only; this source revision requires compilation and visual validation.
 
 The unified session automatically loads supported original UI XML and texture descriptors from the mounted game installation. Supported original menu buttons map to native session operations. HUD uses recognised authored anchors when available. Inventory/dialogue/settings reuse supported background art, with native controls. Missing or unsupported layout elements fall back to the existing native UI. See docs/cop-ui-0180.md. No original UI assets are distributed.
+
+## 0.19.0 — Original CoP Menu, HUD & Interface Fidelity
+
+Grid inventory uses local original atlas cell sizes, with native equipment and drop actions. PDA (P) shows actual recorded task states. Save/load screens preview the current native slot before confirmation. No original campaign save support. Manual Windows workflow only; no compilation performed.

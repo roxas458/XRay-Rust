@@ -87,3 +87,5 @@ pub mod retail;
 
 #[cfg(feature="gui")]
 pub mod retail_gui;
+
+pub mod grid;
