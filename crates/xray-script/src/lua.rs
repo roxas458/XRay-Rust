@@ -75,7 +75,7 @@ pub fn execute_with_inventory(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc]
     // Small actor-like compatibility surface. This is not a game object binding.
     lua.load("db = {actor = {has_info = function(self,k) return xray.has_info(k) end, give_info_portion = function(self,k) xray.give_info(k) end, disable_info_portion = function(self,k) xray.disable_info(k) end}}").exec().map_err(err)?;
     // Common X-Ray information aliases. Unknown engine API stays unresolved.
-    lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; db.actor.has_info_portion = db.actor.has_info").exec().map_err(err)?;
+    lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; db.actor.has_info_portion = db.actor.has_info; db.actor.dont_has_info = function(self,k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
     lua.load(bytes).set_name(name).set_mode(ChunkMode::Text).exec().map_err(err)?;
     *story=state.borrow().clone();Ok(())
 }

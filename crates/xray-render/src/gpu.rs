@@ -165,6 +165,7 @@ impl State {
             self.eye=Vec3::from_array(session.player.eye());
             if let Some(e)=self.environment.as_mut(){e.advance(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded);}
             if let Some(live)=self.live.as_mut(){live.advance(dt,session.player.feet,&mut self.meshes,&self.queue);}
+            if let Some(i)=self.inventory.as_mut(){i.campaign_tick(dt);}
             if let Some(g)=self.grass.as_mut(){g.advance(dt,session,&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler);}
             return;
         }
@@ -284,7 +285,7 @@ pub struct PreparedSession{
     pub scene:Scene,pub session:Session,pub doors:Vec<DoorPreview>,pub live:live::LivePreview,
     pub inventory:inventory::InventoryView,pub environment:environment::EnvironmentView,pub config:ui::UiConfig,
 }
-pub type DeferredLoader=Box<dyn FnMut(&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>>;
+pub type DeferredLoader=Box<dyn FnMut(u8,&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>>;
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
     run_mode_inner(Scene{meshes:vec![]},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
@@ -317,7 +318,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                             if let Err(e)=state.draw(&window){eprintln!("loading screen: {e:?}");}
                         };
                         report(0.01,"starting");
-                        let prepared=match deferred.as_mut(){Some(loader)=>loader(&mut report),None=>Err("session loader unavailable".into())};
+                        let prepared=match deferred.as_mut(){Some(loader)=>loader(request.difficulty,&mut report),None=>Err("session loader unavailable".into())};
                         match prepared{
                             Ok(prepared)=>{
                                 report(0.96,"GPU resources");

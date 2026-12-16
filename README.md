@@ -228,3 +228,7 @@ Expanded texture descriptor formats, mounted DDS resolution, equipment atlas sel
 Menu-first startup loads UI assets and strings without level geometry, collision or A-Life. Selecting new/load game invokes deferred preparation with real stage progress and replaces the temporary menu renderer on the same window. CPU stages run on the event-loop thread for now. Windows workflow remains manual-only. No compilation or retail test performed.
 
 0.21.0 adds retained widget hierarchy and inherited visibility/opacity, authored difficulty page where recognised, bounded SEQ texture sequences, a shared media clock and multiple authored bitmap font metadata entries. See docs/cop-ui-0210.md. Source implementation, not verified fidelity.
+
+## 0.22.0 — Native Campaign Runtime & Original Game Logic
+
+Bounded actor LTX information/timer state machine, imported original task metadata, difficulty profiles and cross-level graph exit discovery. Unknown conditions/effects are not executed. This is a partial campaign runtime, not a playable retail campaign. Windows workflow remains manual-only.

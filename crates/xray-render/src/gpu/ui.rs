@@ -14,7 +14,7 @@ pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
     retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,
 }
-pub(super) struct StartRequest{pub slot:Option<usize>}
+pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
 impl GameUi{
     pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
@@ -74,7 +74,7 @@ impl GameUi{
         }
         for d in &mut s.doors{d.open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;}
         s.apply_door_visuals();
-        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.clear_last();i.refresh(&mut s.meshes,&s.queue);
+        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.reset_timers();i.clear_last();i.refresh(&mut s.meshes,&s.queue);
         s.live.as_mut().unwrap().sim.restore_nodes(&data.npc_nodes)?;
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
@@ -110,7 +110,7 @@ impl GameUi{
             let p=self.config.dialog.as_ref()?.phrases.get(id)?;
             p.gate.permits(&i.story).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
         }).collect()};
-        let tasks=i.story.tasks().take(256).map(|(key,state)|(text(key),match (self.panels.settings.language,state){(xray_ui::Language::Russian,xray_script::TaskState::Active)=>"Активно",(xray_ui::Language::Russian,xray_script::TaskState::Completed)=>"Выполнено",(xray_ui::Language::Russian,xray_script::TaskState::Failed)=>"Провалено",(_,xray_script::TaskState::Active)=>"Active",(_,xray_script::TaskState::Completed)=>"Completed",(_,xray_script::TaskState::Failed)=>"Failed"}.to_owned())).collect();
+        let tasks=i.story.tasks().take(256).map(|(key,state)|(text(i.campaign.tasks.get(key).map(|t|t.title.as_str()).unwrap_or(key)),match (self.panels.settings.language,state){(xray_ui::Language::Russian,xray_script::TaskState::Active)=>"Активно",(xray_ui::Language::Russian,xray_script::TaskState::Completed)=>"Выполнено",(xray_ui::Language::Russian,xray_script::TaskState::Failed)=>"Провалено",(_,xray_script::TaskState::Active)=>"Active",(_,xray_script::TaskState::Completed)=>"Completed",(_,xray_script::TaskState::Failed)=>"Failed"}.to_owned())).collect();
         Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
             money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.config.dialog.is_some()&&near_npc(s)}
     }
@@ -129,7 +129,7 @@ impl GameUi{
             if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}
         });
         if s.player.is_none()&&self.panels.screen==xray_ui::panels::Screen::Game{
-            self.startup=Some(StartRequest{slot:None});self.set_loading(0.,"starting");
+            self.startup=Some(StartRequest{slot:None,difficulty:self.panels.difficulty});self.set_loading(0.,"starting");
         }
         if let Some(menu)=&self.menu_audio{
             let active=self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Loading;
@@ -143,7 +143,7 @@ impl GameUi{
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
             let result=match action{
-                Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot)});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
+                Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
                 Action::StartDialogue=>{self.current=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),

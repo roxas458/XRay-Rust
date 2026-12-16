@@ -4,9 +4,11 @@ use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,last:Option<Id>}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>}
 impl InventoryView{
-    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),last:None}}
+    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None}}
+    pub fn set_campaign(&mut self,campaign:xray_script::campaign::Runtime){self.campaign=campaign;}
+    pub(super) fn campaign_tick(&mut self,dt:f32){if let Err(e)=self.campaign.update(&mut self.story,dt){eprintln!("XRAY_CAMPAIGN_PAUSED: {e}");self.campaign.machines.clear();}}
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|v|v.meshes.contains(&index))}
     pub(super) fn pick(&mut self,feet:[f32;3])->Result<(),String>{
         let id=self.visuals.iter().filter_map(|v|self.inventory.item(v.id)).filter(|i|i.owner==Owner::Ground&&nearby(i.position,feet))

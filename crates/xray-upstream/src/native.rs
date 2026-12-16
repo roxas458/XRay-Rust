@@ -300,3 +300,5 @@ impl Installation{
         config.ltx.get_from(font,"texture").map(|t|t.trim().trim_matches('"').to_owned()).ok_or("font texture alias not found".into())
     }
 }
+
+pub mod campaign;

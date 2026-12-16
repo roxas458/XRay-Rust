@@ -116,3 +116,5 @@ impl Story{
 }
 #[cfg(test)]
 mod save_tests{use super::*;#[test]fn completed_task_restore(){let mut s=Story::default();s.restore(&StorySave{info:vec!["intro".into()],tasks:vec![("a".into(),TaskState::Completed)]}).unwrap();assert!(s.has("intro"));assert_eq!(s.task("a"),Some(TaskState::Completed));assert!(s.drain().is_empty());}}
+
+pub mod campaign;

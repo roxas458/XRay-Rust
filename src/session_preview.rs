@@ -17,15 +17,19 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
     let config=ui(&install,&level,save.clone(),background.clone(),None,&[],true)?;
     drop(install);
     println!("XRAY_STARTUP: menu ready; world deferred");
-    xray_rust::render::gpu::play_deferred(config,Box::new(move |report|{
+    xray_rust::render::gpu::play_deferred(config,Box::new(move |difficulty,report|{
         report(0.03,"mounting game");
         let install=Installation::open(&root)?;
         let (mut scene,session)=crate::prepare_scene(&install,&level,quality,true,true,report)?;
         let mut session=session.ok_or("missing player physics")?;
         report(0.55,"inventory and A-Life");
-        let inv=crate::item_world::attach(&install,&level,&mut scene,session.player.feet)?;
+        let mut inv=crate::item_world::attach(&install,&level,&mut scene,session.player.feet)?;
         let data=install.load_alife(&level)?;
         println!("XRAY_ALIFE_IMPORT: squads={}; generated={}; unresolved_squads={}; agents={}",data.squads,data.generated,data.unresolved_squads,data.simulation.agents.len());
+        let mut campaign=install.campaign(&level,&data.game,data.level_id).unwrap_or_else(|e|{eprintln!("XRAY_CAMPAIGN_SKIP: {e}");Default::default()});
+        campaign.difficulty=install.difficulty_profile(difficulty).map_err(|e|eprintln!("XRAY_DIFFICULTY_SKIP: {e}")).ok();
+        if let Some(p)=&campaign.difficulty{println!("XRAY_DIFFICULTY: {}; factors={}; gameplay application pending",p.name,p.factors.len());}
+        inv.set_campaign(campaign);
         let live=crate::alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,None)?;
         report(0.68,"placed objects and grass");
         let doors=crate::objects::populate_mode(&install,&level,&mut scene,&mut session,true)?;
