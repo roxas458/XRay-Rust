@@ -3,12 +3,18 @@ use xray_rust::{render::{Texture,gpu::ui::RetailAssets},ui::retail::{Catalog,exp
 use std::collections::BTreeMap;
 pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     let paths=install.ui_paths();
+    let mounted=install.mounted_paths();
+    let index=xray_rust::ui::retail::ResourceIndex::new(&mounted);
     let mut catalog=Catalog::default();
     let mut failed=0usize;
     let norm=|s:&str|s.replace('/',"\\").to_ascii_lowercase();
-    for p in paths.iter().filter(|p|norm(p).starts_with("configs\\ui\\textures_descr\\")&&p.to_ascii_lowercase().ends_with(".xml")).take(256){
+    let atlas_files=paths.iter().filter(|p|{
+        let n=norm(p);n.starts_with("configs\\ui\\")&&n.ends_with(".xml")&&(n.contains("textures_descr")||n.contains("texture_descr")||n.contains("ui_textures"))
+    }).take(512).collect::<Vec<_>>();
+    println!("XRAY_UI_ATLAS: files={}",atlas_files.len());
+    for p in atlas_files{
         match expand(&norm(p),&mut |p|install.ui_source(p)).and_then(|s|parse_atlas(&s)){
-            Ok(rows)=>{for (k,v) in rows{if catalog.sprites.len()<65536{catalog.sprites.entry(k).or_insert(v);}}},
+            Ok(rows)=>{println!("XRAY_UI_ATLAS_FILE: {p}; sprites={}",rows.len());for (k,v) in rows{if catalog.sprites.len()<65536{catalog.sprites.entry(k).or_insert(v);}}},
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
@@ -22,7 +28,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
         }
     }
     println!("XRAY_UI_STAGE: item_icons");
-    let icon_path="textures\\ui\\ui_item_icons.dds";
+    let icon_path=["textures\\ui\\ui_icon_equipment.dds","textures\\ui\\ui_item_icons.dds"].into_iter().find(|p|index.ui_texture(p).is_some()||install.resolve_ui_texture(p).is_ok()).unwrap_or("textures\\ui\\ui_icon_equipment.dds");
+    println!("XRAY_UI_ITEM_ATLAS: {icon_path}");
     if let Ok(rows)=install.item_icon_cells(sections){
         for (section,[x,y,w,h]) in rows{
             use xray_rust::ui::retail::{Rect,Sprite};
@@ -30,14 +37,17 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
         }
     }
     println!("XRAY_UI_STAGE: mounted_paths");
-    let mounted=install.mounted_paths();
+    println!("XRAY_UI_MOUNT: textures={}; ui_dds={}",mounted.iter().filter(|p|norm(p).ends_with(".dds")).count(),mounted.iter().filter(|p|norm(p).starts_with("textures\\ui\\")&&norm(p).ends_with(".dds")).count());
     println!("XRAY_UI_STAGE: bitmap_font");
     // Resolve only the declared menu font, no fabricated glyphs.
     if let Some(font)=catalog.layouts.get("ui_mm_main").or_else(||catalog.layouts.get("ui_mm_main_16")).and_then(|l|l.font.as_ref()){
-        let leaf=font.trim().to_ascii_lowercase();
-        let wanted=if leaf.starts_with("ui_"){leaf}else{format!("ui_{leaf}")};
+        let alias=install.font_texture(font).unwrap_or_else(|_|font.clone());
+        let alias=norm(&alias);
+        let leaf=alias.rsplit('\\').next().unwrap_or(&alias).trim_end_matches(".dds");
+        let wanted=if leaf.starts_with("ui_"){leaf.to_owned()}else{format!("ui_{leaf}")};
+        println!("XRAY_UI_FONT: {font}; texture={alias}");
         for ini in mounted.iter().filter(|p|{
-            let n=norm(p);n.starts_with("textures\\")&&n.rsplit('\\').next().is_some_and(|s|s==format!("{wanted}.ini")||s==format!("{wanted}_rus.ini"))
+            let n=norm(p);n.starts_with("textures\\")&&n.rsplit('\\').next().is_some_and(|s|s==format!("{wanted}.ini")||s==format!("{wanted}_rus.ini")||s==format!("{wanted}_eng.ini")||s==format!("{wanted}_ru.ini"))
         }).take(8){
             let path=ini[..ini.len()-4].to_owned()+".dds";
             let Ok(source)=install.read(ini,2*1024*1024)else{continue;};
@@ -47,7 +57,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     }
     println!("XRAY_UI_STAGE: cursor");
     let cursor="textures\\ui\\ui_ani_cursor.dds";
-    if mounted.iter().any(|p|norm(p)==cursor){
+    if index.ui_texture(cursor).is_some()||install.resolve_ui_texture(cursor).is_ok(){
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
     println!("XRAY_UI_STAGE: map");
@@ -95,11 +105,17 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     }
     wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path{1}else{2});
     for path in wanted.into_iter().take(128){
-        match install.read(&path,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
+        let actual=index.ui_texture(&path).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
+        let Some(actual)=actual else{
+            // A video reference is not expected to have a separate DDS.
+            if index.exact(&format!("{}.ogm",path.trim_end_matches(".dds"))).is_none(){failed+=1;if failed<=20{println!("XRAY_UI_TEXTURE_SKIP: {path}: unresolved mounted DDS");}}
+            continue;
+        };
+        match install.read(&actual,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
             Ok(t)=>{
                 if t.width.max(t.height)>4096||bytes+t.pixels.len()>64*1024*1024{failed+=1;continue;}
                 let image=Texture{width:t.width,height:t.height,rgba:t.pixels};
-                if image.validate().is_ok(){bytes+=image.rgba.len();images.insert(path,image);}
+                if image.validate().is_ok(){bytes+=image.rgba.len();println!("XRAY_UI_TEXTURE: {path} -> {actual}; {}x{}",image.width,image.height);images.insert(path,image);}
             },
             Err(e)=>{failed+=1;if failed<=12{println!("XRAY_UI_TEXTURE_SKIP: {path}: {e}");}}
         }

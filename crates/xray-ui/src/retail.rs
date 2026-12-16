@@ -29,8 +29,10 @@ fn normalize(s:&str)->String{s.trim().replace('/',"\\").to_ascii_lowercase()}
 pub fn texture_path(s:&str)->Option<String>{
     let mut p=normalize(s);
     if p.is_empty()||p.len()>256||p.contains(':')||p.split('\\').any(|s|s==".."||s=="."||s.is_empty()){return None;}
+    if p.starts_with("ui_")&&!p.contains('\\'){p=format!("ui\\{p}");}
     if !p.starts_with("textures\\"){p=format!("textures\\{p}");}
     if !p.starts_with("textures\\ui\\"){return None;}
+    for ext in [".tga",".bmp",".ogm",".png"]{if p.ends_with(ext){p.truncate(p.len()-ext.len());break;}}
     if !p.ends_with(".dds"){p.push_str(".dds");}Some(p)
 }
 fn wrapped(text:&str)->Result<String,String>{
@@ -95,15 +97,22 @@ pub fn expand(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>)->Resul
 pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
     let mut out=BTreeMap::new();
-    for file in doc.descendants().filter(|n|n.is_element()&&n.has_tag_name("file_name")){
-        let Some(path)=file.text().and_then(texture_path) else{continue;};
-        let Some(parent)=file.parent() else{continue;};
-        for n in parent.children().filter(|n|n.has_tag_name("texture")){
-            if let (Some(id),Some(rect))=(n.attribute("id"),rectangle(n)){
-                if out.len()>=65536{return Err("atlas sprite limit".into());}
-                out.insert(normalize(id),Sprite{texture:path.clone(),rect:Some(rect)});
-            }
-        }
+    for n in doc.descendants().filter(|n|n.has_tag_name("texture")){
+        let Some(id)=n.attribute("id").or_else(||n.attribute("name")) else{continue;};
+        let Some(rect)=rectangle(n).or_else(||{
+            let x=attr(n,"left")?;let y=attr(n,"top")?;
+            let r=Rect{x,y,w:attr(n,"right")?-x,h:attr(n,"bottom")?-y};
+            r.valid().then_some(r)
+        }) else{continue;};
+        // Retail descriptors use both <file name="..."> and file_name
+        // children. Find the nearest enclosing texture sheet.
+        let reference=n.ancestors().skip(1).filter(Node::is_element).find_map(|p|{
+            p.children().find(|c|c.has_tag_name("file_name")).and_then(|c|c.text())
+                .or_else(||if p.has_tag_name("file"){p.attribute("name").or_else(||p.attribute("file_name")).or_else(||p.attribute("texture"))}else{None})
+        });
+        let Some(path)=reference.and_then(texture_path) else{continue;};
+        if out.len()>=65536{return Err("atlas sprite limit".into());}
+        out.insert(normalize(id),Sprite{texture:path,rect:Some(rect)});
     }
     Ok(out)
 }
@@ -125,13 +134,14 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
                 l.equipment.entry(slot).or_insert(r);
             }
             if tag=="shniaga_wnd"{l.menu=r;}
+            if tag=="buttons_region"{l.menu=r;}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
-                if let Some(reference)=t.text().map(normalize).filter(|v|!v.is_empty()){
+                if let Some(reference)=t.text().or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
                     if l.pictures.len()<2048{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t))});}
                 }
             }
         }
-        if tag=="button"||tag=="text"{if let Some(font)=n.attribute("font"){if l.font.is_none(){l.font=Some(font.to_owned());}}}
+        if tag=="button"||tag=="text"||tag.starts_with("menu_"){if let Some(font)=n.attribute("font"){if l.font.is_none(){l.font=Some(font.to_owned());}}}
         if tag=="button"{if let Some(h)=attr(n,"h").filter(|h|*h>=10.&&*h<=100.){l.row_height=h;}}
         if tag.starts_with("menu_"){
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
@@ -212,7 +222,7 @@ pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
 pub fn menu_audio(text:&str)->Result<(Vec<String>,Option<String>),String>{
     let s=wrapped(text)?;let doc=Document::parse(&s).map_err(|e|e.to_string())?;
     let Some(n)=doc.descendants().find(|n|n.has_tag_name("menu_sound"))else{return Ok((vec![],None));};
-    let read=|n:Node<'_, '_>|n.text().map(str::trim).filter(|s|!s.is_empty()&&s.len()<256&&!s.contains(':')&&!s.contains("..")).map(str::to_owned);
+    let read=|n:Node<'_, '_>|n.text().or_else(||n.attribute("name")).or_else(||n.attribute("file")).map(str::trim).filter(|s|!s.is_empty()&&s.len()<256&&!s.contains(':')&&!s.contains("..")).map(str::to_owned);
     Ok((n.children().filter(|n|n.has_tag_name("menu_music")).filter_map(read).take(16).collect(),n.children().find(|n|n.has_tag_name("whell_click")).and_then(read)))
 }
 #[cfg(test)]
@@ -269,4 +279,42 @@ mod legacy_comment_tests{
     }
     #[test]fn preserve_cdata(){let s="<![CDATA[<!-- a--b -->]]>";assert_eq!(strip_legacy_comments(s).unwrap(),(s.into(),0));}
     #[test]fn incomplete_comment(){assert!(strip_legacy_comments("<!-- unfinished").is_err());}
+}
+
+
+/// Case-folded, mount-relative index. Never choose an ambiguous basename.
+pub struct ResourceIndex{paths:BTreeMap<String,String>,leaves:BTreeMap<String,Option<String>>}
+impl ResourceIndex{
+    pub fn new(paths:&[String])->Self{
+        let mut out=Self{paths:BTreeMap::new(),leaves:BTreeMap::new()};
+        for path in paths{
+            let key=normalize(path);
+            if out.paths.contains_key(&key){continue;}
+            out.paths.insert(key.clone(),path.clone());
+            if key.starts_with("textures\\ui\\")||key.starts_with("textures\\fonts\\"){
+                let leaf=key.rsplit('\\').next().unwrap_or(&key).to_owned();
+                out.leaves.entry(leaf).and_modify(|v|*v=None).or_insert_with(||Some(path.clone()));
+            }
+        }
+        out
+    }
+    pub fn exact(&self,path:&str)->Option<&str>{self.paths.get(&normalize(path)).map(String::as_str)}
+    pub fn ui_texture(&self,path:&str)->Option<&str>{
+        let key=normalize(path);
+        if let Some(p)=self.exact(&key){return Some(p);}
+        if !key.starts_with("textures\\ui\\")&&!key.starts_with("textures\\fonts\\"){return None;}
+        self.leaves.get(key.rsplit('\\').next()?).and_then(Option::as_deref)
+    }
+}
+#[cfg(test)]
+mod resource_tests{
+    use super::*;
+    #[test]fn file_attribute_atlas(){
+        let a=parse_atlas("<atlas><file name='ui/ui_mainmenu'><texture id='menu_background' x='0' y='0' width='1024' height='768'/></file><file name='ui/ui_hud'><texture id='health' left='8' top='10' right='18' bottom='12'/></file></atlas>").unwrap();
+        assert_eq!(a["menu_background"].texture,"textures\\ui\\ui_mainmenu.dds");
+        assert_eq!(a["health"].rect.unwrap().w,10.);
+    }
+    #[test]fn source_extensions(){assert_eq!(texture_path("UI/menu.TGA").unwrap(),"textures\\ui\\menu.dds");assert_eq!(texture_path("ui_icon_equipment").unwrap(),"textures\\ui\\ui_icon_equipment.dds");}
+    #[test]fn exact_and_unique(){let i=ResourceIndex::new(&["Textures\\UI\\a\\sheet.dds".into(),"textures\\ui\\b\\sheet.dds".into(),"textures\\ui\\sub\\cursor.dds".into()]);assert!(i.ui_texture("textures/ui/sheet.dds").is_none());assert_eq!(i.ui_texture("textures/ui/cursor.dds"),Some("textures\\ui\\sub\\cursor.dds"));assert_eq!(i.exact("textures/ui/a/sheet.dds"),Some("Textures\\UI\\a\\sheet.dds"));}
+    #[test]fn authored_menu_region(){let l=parse_layout("menu","<shniaga_wnd x='20' y='30' width='400' height='500'><buttons_region x='10' y='40' width='280' height='200'/></shniaga_wnd>").unwrap();assert_eq!(l.menu.x,30.);assert_eq!(l.menu.y,70.);}
 }

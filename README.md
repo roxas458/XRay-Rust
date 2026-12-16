@@ -216,3 +216,7 @@ Explicit Windows CI validation request. Added all-eight-slot disk roundtrip and 
 ## 0.20.2 — Retail UI startup hotfix
 
 Theora runs on a dedicated 64 MiB stack worker; Windows MSVC executable reserves a 32 MiB main stack. Legacy XML comments are ignored without editing retail resources. Stage diagnostics pinpoint UI initialization failures. Set XRAY_DISABLE_MENU_VIDEO=1 for static fallback, or XRAY_DISABLE_RETAIL_UI=1 for native controls. The reported retail startup stack overflow is not yet reproduced or confirmed fixed. See docs/startup-0202.md.
+
+## 0.20.3 — Original CoP UI Resource Resolution & Menu Restoration
+
+Expanded texture descriptor formats, mounted DDS resolution, equipment atlas selection, font aliases and authored menu region coordinates. Windows workflow is manual-only. No original assets are bundled; runtime results require a later build and retail test.

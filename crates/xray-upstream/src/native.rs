@@ -283,3 +283,20 @@ impl Installation{
         Ok((r.get_asset().ok_or("map texture not found")?.get_logical_path().as_str().to_owned(),bounds))
     }
 }
+
+
+impl Installation{
+    /// Resolve engine texture names through the same mounted VFS used by world materials.
+    pub fn resolve_ui_texture(&self,reference:&str)->Result<String,String>{
+        let r=self.search.resolve(xrf_vfs::XrayAssetType::Dds,reference).map_err(err)?;
+        Ok(r.get_asset().ok_or("UI DDS not found")?.get_logical_path().as_str().to_owned())
+    }
+    pub fn font_texture(&self,font:&str)->Result<String,String>{
+        use xrf_ltx_project::{LtxProject,LtxProjectOptions};
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let config=project.system_ltx().map_err(err)?;
+        if let Some(t)=config.ltx.get_from(font,"texture"){return Ok(t.trim().trim_matches('"').to_owned());}
+        let config=project.config_path("fonts.ltx").and_then(|p|project.read_resolution(&p)).map_err(err)?;
+        config.ltx.get_from(font,"texture").map(|t|t.trim().trim_matches('"').to_owned()).ok_or("font texture alias not found".into())
+    }
+}
