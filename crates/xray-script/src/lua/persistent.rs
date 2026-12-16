@@ -3,13 +3,13 @@
 use super::{vm,text_only,err,runtime,Npc};
 use crate::{Story,TaskState,campaign::{Runtime,StoryObject}};
 use std::{cell::{Cell,RefCell},rc::Rc,collections::{BTreeMap,BTreeSet}};
-use mlua::{Lua,Value,Table,Function,HookTriggers,ChunkMode};
+use mlua::{Lua,Value,Table,Function,HookTriggers,ChunkMode,UserData,UserDataMethods};
 
 #[derive(Clone,Debug)]
 pub struct Source{pub name:String,pub bytes:Vec<u8>}
 #[derive(Clone,Debug)]
 pub struct Program{pub modules:Vec<Source>,pub entry:String}
-fn name(s:&str)->bool{
+pub fn name(s:&str)->bool{
     !s.is_empty()&&s.len()<=96&&s.bytes().next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')
 }
 fn callback(s:&str)->Option<(&str,&str)>{
@@ -20,7 +20,7 @@ impl Program{
         if self.modules.is_empty()||self.modules.len()>32{return Err("module count outside budget".into());}
         let mut ids=BTreeSet::new();let mut size=0usize;
         for m in &self.modules{
-            if !name(&m.name)||["xray","db","_G","math","table","string","io","os","package","debug","jit","ffi","require","has_alife_info","dont_has_alife_info","give_info_portion","disable_info_portion"].contains(&m.name.as_str())||!ids.insert(m.name.as_str()){return Err("invalid or duplicate module name".into());}
+            if !name(&m.name)||["xray","db","alife","_G","math","table","string","io","os","package","debug","jit","ffi","require","has_alife_info","dont_has_alife_info","give_info_portion","disable_info_portion"].contains(&m.name.as_str())||!ids.insert(m.name.as_str()){return Err("invalid or duplicate module name".into());}
             text_only(&m.bytes)?;size=size.checked_add(m.bytes.len()).ok_or("module size overflow")?;
         }
         if size>8*1024*1024{return Err("module source budget exceeded".into());}
@@ -44,6 +44,49 @@ impl Context{
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
+    }
+}
+#[derive(Clone,Copy)]
+enum ObjectKey{Actor,Npc(u32),Story(u32)}
+struct GameObject{key:ObjectKey,context:Rc<RefCell<Context>>}
+impl UserData for GameObject{
+    fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
+        methods.add_method("id",|_,this,()|match this.key{
+            ObjectKey::Npc(id)=>Ok(id),
+            _=>Err(runtime("native object id unavailable")),
+        });
+        methods.add_method("section",|_,this,()|match this.key{
+            ObjectKey::Actor=>Ok("actor".to_owned()),
+            ObjectKey::Npc(id)=>this.context.borrow().npcs.iter().find(|n|n.id==id&&n.online).map(|n|n.section.clone()).ok_or_else(||runtime("NPC unavailable")),
+            ObjectKey::Story(id)=>this.context.borrow().objects.get(&id).map(|o|o.section.clone()).ok_or_else(||runtime("story object unavailable")),
+        });
+        methods.add_method("position",|lua,this,()|{
+            let c=this.context.borrow();
+            let p=match this.key{ObjectKey::Actor=>c.feet,ObjectKey::Npc(id)=>c.npcs.iter().find(|n|n.id==id&&n.online).ok_or_else(||runtime("NPC offline or unavailable"))?.position,ObjectKey::Story(_)=>return Err(runtime("story object position unavailable"))};
+            let t=lua.create_table()?;t.set("x",p[0])?;t.set("y",p[1])?;t.set("z",p[2])?;Ok(t)
+        });
+        for method in ["has_info","has_info_portion"]{
+            methods.add_method(method,|_,this,key:String|{
+                if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}Ok(this.context.borrow().story.has(&key))
+            });
+        }
+        methods.add_method("give_info_portion",|_,this,key:String|{
+            if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}
+            let mut c=this.context.borrow_mut();c.write()?;c.story.set_info(&key,true).map_err(runtime)
+        });
+        methods.add_method("disable_info_portion",|_,this,key:String|{
+            if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}
+            let mut c=this.context.borrow_mut();c.write()?;c.story.set_info(&key,false).map_err(runtime)
+        });
+    }
+}
+struct AlifeView(Rc<RefCell<Context>>);
+impl UserData for AlifeView{
+    fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
+        methods.add_method("story_object",|lua,this,id:u32|{
+            if !this.0.borrow().objects.contains_key(&id){return Ok(None);}
+            Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Story(id),context:this.0.clone()})?))
+        });
     }
 }
 pub struct SessionVm{
@@ -82,8 +125,21 @@ impl SessionVm{
             t.set("x",n.position[0])?;t.set("y",n.position[1])?;t.set("z",n.position[2])?;Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("actor_position",lua.create_function(move |_,()|{let p=c.borrow().feet;Ok((p[0],p[1],p[2]))}).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("game_object",lua.create_function(move |lua,id:u32|{
+            if !c.borrow().npcs.iter().any(|n|n.id==id&&n.online){return Ok(None);}
+            Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?))
+        }).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("set_task_state",lua.create_function(move |_,(id,status):(String,String)|{
+            let mut c=c.borrow_mut();c.write()?;if !c.tasks.contains(&id){return Err(runtime("unresolved task"));}
+            let state=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("invalid task state"))};
+            c.story.set_task(&id,state).map_err(runtime)
+        }).map_err(err)?).map_err(err)?;
         lua.globals().set("xray",api).map_err(err)?;
-        lua.load("db = {actor = {has_info = function(self,k) return xray.has_info(k) end, give_info_portion = function(self,k) xray.give_info(k) end, disable_info_portion = function(self,k) xray.disable_info(k) end}}; db.actor.has_info_portion = db.actor.has_info; function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
+        let db=lua.create_table().map_err(err)?;
+        db.set("actor",lua.create_userdata(GameObject{key:ObjectKey::Actor,context:context.clone()}).map_err(err)?).map_err(err)?;
+        lua.globals().set("db",db).map_err(err)?;
+        let c=context.clone();lua.globals().set("alife",lua.create_function(move |lua,()|lua.create_userdata(AlifeView(c.clone()))).map_err(err)?).map_err(err)?;
+        lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
         Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false})
     }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
@@ -116,6 +172,12 @@ impl SessionVm{
     /// Module initialization is read-only with respect to game story state.
     pub fn load_program(&mut self,program:&Program,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3])->Result<(),String>{
         program.validate()?;self.prepare(story,campaign,npcs,feet,false)?;
+        let allowed=program.modules.iter().map(|m|m.name.clone()).collect::<BTreeSet<_>>();
+        self.lua.globals().set("require",self.lua.create_function(move |lua,id:String|{
+            if !allowed.contains(&id){return Err(runtime("unselected module"));}
+            let value:Value=lua.globals().raw_get(id.as_str())?;
+            match value{Value::Table(t)=>Ok(t),_=>Err(runtime("module dependency not loaded"))}
+        }).map_err(err)?).map_err(err)?;
         for source in &program.modules{self.load_one(source)?;}
         Ok(())
     }
@@ -131,6 +193,13 @@ impl SessionVm{
         })();
         self.context.borrow_mut().writable=false;
         if result.is_err(){self.failed=true;}result
+    }
+    pub fn update(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],dt:f32)->Result<(),String>{
+        if !dt.is_finite()||dt<=0.||dt>0.5{return Err("invalid Lua update delta".into());}
+        self.prepare(story,campaign,npcs,feet,true)?;
+        let result=self.function(path).and_then(|f|f.call::<_,()>(dt).map_err(err));
+        self.context.borrow_mut().writable=false;
+        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
     }
     /// Predicate bridge for supported no-argument functions. Native story
     /// mutation is forbidden; Lua-side local mutations are not rolled back.
@@ -170,4 +239,49 @@ mod tests{
         let mut vm=SessionVm::new().unwrap();vm.load_program(&p,&s,&r,&[],[0.;3]).unwrap();vm.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert_eq!(s.task("first"),Some(TaskState::Active));
     }
     #[test]fn invalid_program(){let mut p=program(b"");p.modules.push(p.modules[0].clone());assert!(p.validate().is_err());}
+}
+
+// Narrow literal require discovery. No arbitrary host module access.
+pub fn literal_dependencies(bytes:&[u8])->Vec<String>{
+    let Ok(s)=std::str::from_utf8(bytes)else{return Vec::new();};
+    let b=s.as_bytes();let mut i=0;let mut out=Vec::new();
+    while i<b.len(){
+        if b[i..].starts_with(b"--["){return out;}
+        if b[i..].starts_with(b"--"){while i<b.len()&&b[i]!=b'\n'{i+=1;}continue;}
+        if b[i]==b'['&&b.get(i+1).is_some_and(|c|*c==b'['||*c==b'='){return out;}
+        if b[i]==b'\''||b[i]==b'"'{let q=b[i];i+=1;while i<b.len(){let c=b[i];i+=1;if c==q{break;}if c==b'\\'{i=(i+1).min(b.len());}}continue;}
+        if b[i].is_ascii_alphabetic()||b[i]==b'_'{
+            let start=i;i+=1;while i<b.len()&&(b[i].is_ascii_alphanumeric()||b[i]==b'_'){i+=1;}
+            if &b[start..i]!=b"require"||start>0&&matches!(b[start-1],b'.'|b':'){continue;}
+            let mut j=i;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}
+            let paren=b.get(j)==Some(&b'(');if paren{j+=1;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}}
+            let Some(&q)=b.get(j)else{continue;};if q!=b'\''&&q!=b'"'{continue;}j+=1;let begin=j;
+            while j<b.len()&&b[j]!=q&&b[j]!=b'\\'{j+=1;}
+            if b.get(j)!=Some(&q){continue;}
+            let id=&s[begin..j];j+=1;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}
+            if paren&&b.get(j)!=Some(&b')'){continue;}
+            if name(id)&&!out.iter().any(|v|v==id){out.push(id.to_owned());}
+            continue;
+        }i+=1;
+    }out
+}
+#[cfg(test)]
+mod integration_tests{
+    use super::*;
+    #[test]fn literal_requires(){assert_eq!(literal_dependencies(b"-- require('fake')\nlocal x=require('one'); require \"two\"; local s=\"require('bad')\""),vec!["one","two"]);}
+    #[test]fn object_methods_and_update(){
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() end; function tick(dt) assert(dt>0); local p=db.actor:position(); assert(p.x==7); local o=alife():story_object(5); assert(o:section()=='test'); db.actor:give_info_portion('tick') end".to_vec()}],entry:"intro.start".into()};
+        let mut r=Runtime::default();r.story_objects.insert(5,StoryObject{spawn_id:2,name:"test".into(),section:"test".into()});
+        let mut s=Story::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();
+        v.update("intro.tick",&mut s,&r,&[],[7.,0.,0.],0.25).unwrap();assert!(s.has("tick"));
+    }
+    #[test]fn update_rolls_back(){
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() end; function tick(dt) db.actor:give_info_portion('bad'); error('failed') end".to_vec()}],entry:"intro.start".into()};
+        let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();
+        assert!(v.update("intro.tick",&mut s,&r,&[],[0.;3],0.25).is_err());assert!(!s.has("bad"));
+    }
+    #[test]fn require_selected_dependency(){
+        let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=true}".to_vec()},Source{name:"intro".into(),bytes:b"local h=require('helper'); function start() assert(h.ok); db.actor:give_info_portion('ready') end".to_vec()}],entry:"intro.start".into()};
+        let mut s=Story::default();let r=Runtime::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert!(s.has("ready"));
+    }
 }

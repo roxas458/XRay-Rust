@@ -50,7 +50,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         inv.set_campaign(campaign);
         match (std::env::var("XRAY_CAMPAIGN_MODULES"),std::env::var("XRAY_CAMPAIGN_ENTRY")){
             (Ok(modules),Ok(entry))=>match install.campaign_program(&modules,&entry){
-                Ok(program)=>{println!("XRAY_LUA_PROGRAM: modules={}; entry={}",program.modules.len(),program.entry);inv.set_lua_program(program);},
+                Ok(program)=>{println!("XRAY_LUA_PROGRAM: modules={}; entry={}",program.modules.len(),program.entry);inv.set_lua_program(program);if let Ok(path)=std::env::var("XRAY_CAMPAIGN_UPDATE"){inv.set_lua_update(path);}},
                 Err(e)=>eprintln!("XRAY_LUA_PROGRAM_SKIP: {e}"),
             },
             (Err(_),Err(_))=>{},

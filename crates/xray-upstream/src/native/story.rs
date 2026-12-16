@@ -212,17 +212,22 @@ mod binding_import_tests{
 impl Installation{
     pub fn campaign_program(&self,modules:&str,entry:&str)->Result<xray_script::lua::persistent::Program,String>{
         use xray_script::lua::persistent::{Program,Source};
-        let mut sources=Vec::new();let mut total=0usize;
         let catalog=self.story_catalog();
-        for module in modules.split(',').map(str::trim){
-            if sources.len()>=32||module.is_empty()||module.len()>96||!module.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid campaign module list".into());}
+        let mut sources=Vec::new();let mut visiting=std::collections::BTreeSet::new();let mut done=std::collections::BTreeSet::new();let mut total=0usize;
+        fn visit(install:&Installation,catalog:&Catalog,module:&str,sources:&mut Vec<Source>,visiting:&mut std::collections::BTreeSet<String>,done:&mut std::collections::BTreeSet<String>,total:&mut usize)->Result<(),String>{
+            use xray_script::lua::persistent::{name,literal_dependencies};
+            if !name(module){return Err("invalid campaign module name".into());}
+            if done.contains(module){return Ok(());}
+            if visiting.len()+done.len()>=32||!visiting.insert(module.to_owned()){return Err("module dependency cycle or budget".into());}
             let logical=format!("scripts\\{module}.script");
             let mut matches=catalog.scripts.iter().filter(|p|norm(p)==norm(&logical));
             let path=matches.next().ok_or_else(||format!("mounted module not found: {module}"))?;
             if matches.next().is_some(){return Err("ambiguous mounted module".into());}
-            let bytes=self.read(path,2*1024*1024)?;total+=bytes.len();if total>8*1024*1024{return Err("campaign module budget exceeded".into());}
-            sources.push(Source{name:module.to_owned(),bytes});
+            let bytes=install.read(path,2*1024*1024)?;*total+=bytes.len();if *total>8*1024*1024{return Err("campaign module budget exceeded".into());}
+            for dependency in literal_dependencies(&bytes){visit(install,catalog,&dependency,sources,visiting,done,total)?;}
+            visiting.remove(module);done.insert(module.to_owned());sources.push(Source{name:module.to_owned(),bytes});Ok(())
         }
+        for module in modules.split(',').map(str::trim){visit(self,&catalog,module,&mut sources,&mut visiting,&mut done,&mut total)?;}
         let program=Program{modules:sources,entry:entry.trim().to_owned()};program.validate()?;Ok(program)
     }
 }

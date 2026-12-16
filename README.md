@@ -246,3 +246,7 @@ Experimental exact authored character dialogue bindings, speaker-locked interact
 ## 0.25.0 — Persistent Lua Runtime & Full Campaign Initialization
 
 Experimental session-scoped Lua VM, ordered mounted module loading, explicitly selected initializer and native task/zone/story-object/NPC snapshot bindings. The original startup entry is not yet verified; execution is opt-in. See [campaign notes](docs/campaign-0250.md). Windows workflow remains manual-only; no build or retail test run.
+
+## 0.26.0 — Original Script Compatibility & Native Game Object Runtime
+
+Experimental Lua actor/NPC/story-record userdata, bounded literal require discovery, validated task transitions and optional periodic Lua updates. See [campaign notes](docs/campaign-0260.md). No build or original game test performed; manual Windows workflow only.
