@@ -31,17 +31,19 @@ pub fn populate_mode(install:&Installation,level:&str,scene:&mut Scene,session:&
     let budget=scene.remaining_bytes().min(32*1024*1024);
     let mut report=install.load_entities(level)?;
     let center=session.player.feet;
-    report.registry.activate(center,240.);
+    report.registry.activate(center,1_000_000.);
     let mut models:BTreeMap<String,Option<Arc<Vec<PreviewMesh>>>>=BTreeMap::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;
     let mut model_bytes=0usize;let mut added_bytes=0usize;
     let mut doors=Vec::new();let mut added=0;let mut npcs=0;let mut failed=0;let mut proxies=0;
-    let mut entities=report.registry.iter().filter(|e|e.drawable()&&(!unified||!matches!(e.kind,Kind::Npc|Kind::Item|Kind::Squad))).collect::<Vec<_>>();
+    let mut entities=report.registry.iter().filter(|e|e.drawable()&&(!unified||matches!(e.kind,Kind::Prop|Kind::Door))).collect::<Vec<_>>();
+    println!("XRAY_OBJECT_CANDIDATES: candidates={}; attached_props={}; budget={budget}",entities.len(),report.registry.iter().filter(|e|e.attached&&matches!(e.kind,Kind::Prop|Kind::Door)).count());
     let dist=|e:&Entity|e.position.iter().zip(center).map(|(a,b)|(a-b).powi(2)).sum::<f32>();
     entities.sort_by(|a,b|dist(a).total_cmp(&dist(b)));
+    if let Some(e)=entities.first(){println!("XRAY_OBJECT_NEAREST: distance={:.1}",dist(e).sqrt());}
     for e in entities.into_iter().take(256){
         let reference=e.visual.as_deref().unwrap_or_default();
-        let path=match install.resolve_model(reference){Ok(p)=>p,Err(_)=>{failed+=1;continue;}};
+        let path=match install.resolve_model(reference){Ok(p)=>p,Err(err)=>{failed+=1;if failed<=8{println!("XRAY_OBJECT_SKIP: {}: {err}",e.section);}continue;}};
         if !models.contains_key(&path){
             let value=install.object_meshes(&path).ok().and_then(|parts|{
                 let cost:usize=parts.iter().map(|p|p.positions.len()*20+p.indices.len()*4).sum();

@@ -5,14 +5,27 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     let budget=scene.remaining_bytes().min(24*1024*1024);
     let mut order=(0..sim.agents.len()).collect::<Vec<_>>();
     order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)));
+    let mut paths=BTreeMap::<String,Option<String>>::new();
+    let agent_models=sim.agents.iter().map(|a|{
+        let reference=a.seed.visual.as_deref().or(fallback)?.trim().trim_matches('"');
+        let key=reference.replace('/',"\\").to_ascii_lowercase();
+        paths.entry(key).or_insert_with(||install.resolve_model(reference).ok()).clone()
+    }).collect::<Vec<_>>();
+    // Reserve slots for distinct authored models first, then allocate nearby duplicates.
+    let mut unique=std::collections::BTreeSet::new();
+    let mut duplicates=Vec::new();let mut preferred=Vec::new();
+    for index in order{
+        if agent_models[index].as_ref().is_some_and(|p|unique.insert(p.clone())){preferred.push(index);}else{duplicates.push(index);}
+    }
+    preferred.extend(duplicates);
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
     let mut missing_visual=0;let mut missing_model=0;let mut baked_clips=0;
-    for index in order{if visuals.len()>=16{break;}
+    for index in preferred{if visuals.len()>=24{break;}
         let a=&sim.agents[index];
         let reference=a.seed.visual.as_deref().or(fallback);
         let Some(reference)=reference else{missing_visual+=1;continue;};
-        let Ok(path)=install.resolve_model(reference.trim().trim_matches('"')) else{missing_model+=1;continue;};
+        let Some(path)=agent_models[index].clone() else{missing_model+=1;continue;};
         if !models.contains_key(&path){
             let value=(||{
                 let parts=install.object_meshes(&path).ok()?;
@@ -39,11 +52,11 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
         if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}
         for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=a.position[i];}}}
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
-        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),elapsed:0.,motion:Motion::Idle});
+        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle});
     }
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
-    Ok(LivePreview{sim,visuals,upload_clock:0.})
+    Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.})
 }

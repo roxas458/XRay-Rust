@@ -5,8 +5,8 @@ use xray_alife::Simulation;
 use xray_game::Motion;
 pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32}
 pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3]}
-pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub elapsed:f32,pub motion:Motion}
-pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub upload_clock:f32}
+pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion}
+pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32}
 impl LivePreview{
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
     pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue){
@@ -14,7 +14,19 @@ impl LivePreview{
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
         let elapsed=self.upload_clock;self.upload_clock=0.;
+        // Reassign compatible visual slots to nearest online agents, without
+        // allocating or uploading a new model when the player moves.
+        let mut candidates=(0..self.sim.agents.len()).filter(|&i|self.sim.agents[i].online).collect::<Vec<_>>();
+        candidates.sort_by(|&a,&b|xray_alife::distance(self.sim.agents[a].position,observer).total_cmp(&xray_alife::distance(self.sim.agents[b].position,observer)));
+        let mut used=std::collections::BTreeSet::new();
         for visual in &mut self.visuals{
+            let target=candidates.iter().copied().find(|i|!used.contains(i)&&self.agent_models.get(*i).and_then(Option::as_deref)==Some(visual.key.as_str()));
+            let Some(target)=target else{
+                for j in 0..visual.model.rest.len(){if let Some(m)=meshes.get_mut(visual.first+j){m.hidden=true;}}
+                continue;
+            };
+            used.insert(target);
+            if visual.agent!=target{visual.agent=target;visual.elapsed=0.;}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
             visual.elapsed+=elapsed;

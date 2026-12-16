@@ -80,3 +80,34 @@ mod tests{
     #[test]fn xml_retry(){let (d,n)=parse_xml("<root><text>A & B</text></root>").unwrap();assert_eq!(n,1);assert_eq!(d.elements_named("text").next().unwrap().get_text(),"A & B");}
     #[test]fn no_structural_repair(){assert!(parse_xml("<root><broken></root>").is_err());}
 }
+
+
+/// Translation-only recovery: retry complete authored string entries independently
+/// if the enclosing XML is malformed. Do not repair structural profile/dialog XML.
+pub(super) fn translation_entries(text:&str)->Result<(Vec<(String,String)>,usize,usize),String>{
+    let extract=|doc:&XmlDocument|doc.elements_named("string").filter_map(|s|{
+        Some((s.find_attribute("id")?.to_owned(),s.children_named("text").next()?.get_text().to_owned()))
+    }).collect::<Vec<_>>();
+    if let Ok((doc,repaired))=parse_xml(text){return Ok((extract(&doc),repaired,0));}
+    let mut result=Vec::new();let mut repaired=0;let mut skipped=0;let mut rest=text;
+    while let Some(at)=rest.find("<string"){
+        rest=&rest[at..];
+        if !rest.as_bytes().get(7).is_some_and(|b|b.is_ascii_whitespace()){rest=&rest[7..];continue;}
+        let Some(end)=rest.find("</string>") else{break;};
+        let piece=&rest[..end+9];rest=&rest[end+9..];
+        if piece.len()>256*1024{skipped+=1;continue;}
+        let wrapped=format!("<string_table>{piece}</string_table>");
+        match parse_xml(&wrapped){
+            Ok((doc,n))=>{let rows=extract(&doc);if rows.len()==1{result.extend(rows);repaired+=n;}else{skipped+=1;}},
+            Err(_)=>skipped+=1,
+        }
+        if result.len()+skipped>=100_000{break;}
+    }
+    if result.is_empty(){return Err("no recoverable translation entries".into());}
+    Ok((result,repaired,skipped))
+}
+#[cfg(test)]
+mod translation_tests{
+    use super::*;
+    #[test]fn retains_valid_entries(){let (v,_,skipped)=translation_entries("<string_table><string id=\"a\"><text>OK</text></string><string id=\"b\"><text>< 5</text></string><string id=\"c\"><text>Fine</text></string></string_table>").unwrap();assert_eq!(v.len(),2);assert_eq!(skipped,1);}
+}

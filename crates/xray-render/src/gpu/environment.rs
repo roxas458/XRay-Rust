@@ -25,6 +25,7 @@ impl EnvironmentView{
                 let sounds=&self.cycle.keys()[sample.key].sounds;
                 if !sounds.is_empty(){
                     let key=&sounds[self.index%sounds.len()];self.index=self.index.wrapping_add(1);
+                    if self.bank.get(key).is_none(){self.timer=0.25;return;}
                     let angle=self.index as f32*2.399963;
                     let p=[eye[0]+angle.cos()*12.,eye[1]+1.,eye[2]+angle.sin()*12.];
                     let _=audio.play(&self.bank,key,Some(p),0.25*f64::from(self.volume));

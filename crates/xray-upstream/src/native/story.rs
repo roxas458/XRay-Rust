@@ -75,12 +75,15 @@ impl Installation{
             total=total.checked_add(data.len()).ok_or("text budget overflow")?;
             if total>64*1024*1024{return Err("translation input budget exceeded".into());}
             let text=XmlEngineSource::decode(&data).map_err(err)?;
-            let doc=match super::retail_compat::parse_xml(&text){Ok((d,n))=>{if n>0{println!("XRAY_XML_REPAIR: {p}; literal_entities={n}");}d},Err(e)=>{eprintln!("translation XML skipped {p}: {e}");continue;}};
-            for s in doc.elements_named("string"){
-                if let (Some(id),Some(t))=(s.find_attribute("id"),s.children_named("text").next()){
-                    if table.len()>=100_000&&!table.contains_key(id){return Err("translation key budget exceeded".into());}
-                    table.insert(id.to_owned(),t.get_text().to_owned());
-                }
+            match super::retail_compat::translation_entries(&text){
+                Ok((rows,n,skipped))=>{
+                    if n>0||skipped>0{println!("XRAY_XML_RECOVERY: {p}; repaired={n}; skipped_entries={skipped}; recovered={}",rows.len());}
+                    for (id,value) in rows{
+                        if table.len()>=100_000&&!table.contains_key(&id){return Err("translation key budget exceeded".into());}
+                        table.insert(id,value);
+                    }
+                },
+                Err(e)=>eprintln!("translation XML skipped {p}: {e}"),
             }
         }
         Ok(table)

@@ -178,3 +178,5 @@ Restores the material loader after a malformed source edit, retains foliage and 
 ## 0.16.0 — Advanced Retail Rendering & Living World
 
 Terrain textures have priority within the existing budget. Moving grass cache retains decoded detail models, samples nearby grid cells and rebuilds only after horizontal movement; vertex shader bends vegetation. Windows workflow is manual-only. No build or retail FPS verification for this revision.
+
+NPC model slots are reassigned to nearby online agents of the same original model, with up to 24 allocations under existing memory limits. Placed objects are selected from the full level by distance rather than an initial 240 m radius. String-table recovery preserves individually valid entries, and long ambient clips use a compact half-rate cache. Retail results require testing.

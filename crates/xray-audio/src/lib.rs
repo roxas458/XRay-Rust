@@ -63,3 +63,14 @@ mod tests{
     #[test]fn footsteps_ground_only(){let mut f=Footsteps::default();assert!(!f.update([0.;3],true));assert!(!f.update([0.5,0.,0.],true));assert!(f.update([1.,0.,0.],true));assert!(!f.update([2.,0.,0.],false));}
     #[test]fn no_teleport_step(){let mut f=Footsteps::default();f.update([0.;3],true);assert!(!f.update([20.,0.,0.],true));}
 }
+
+
+/// Half-rate ambient cache for long clips. Keep explicit effects and voices at
+/// their original sample rate; pair averaging is a low-cost anti-alias filter.
+pub fn compact_ambient(mut data:StaticSoundData)->StaticSoundData{
+    if data.sample_rate>=44_100&&data.sample_rate%2==0&&data.duration().as_secs_f32()>2.&&data.frames.len()>1{
+        data.frames=data.frames.chunks(2).map(|p|if p.len()==2{(p[0]+p[1])*0.5}else{p[0]}).collect::<Vec<_>>().into();
+        data.sample_rate/=2;
+    }
+    data
+}

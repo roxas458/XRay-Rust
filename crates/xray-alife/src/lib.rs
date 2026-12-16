@@ -121,6 +121,7 @@ impl Simulation{
         let a=&mut self.agents[i];
         if a.cursor<a.route.len()||a.pause>0.{return;}
         let mut goal=None;
+        let home=a.seed.position;
         if let Some((p,j))=a.patrol{
             if let Some(patrol)=self.patrols.get(p){
                 let current=patrol.nodes.get(j).copied();
@@ -133,14 +134,14 @@ impl Simulation{
         }
         if goal.is_none(){
             goal=self.terrains.iter().filter(|t|t.node!=a.node).filter_map(|t|self.nav.position(t.node).map(|p|(t.node,distance(p,a.position))))
-                .filter(|(_,d)|*d<=100.).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(n,_)|n);
+                .filter(|(n,d)|*d<=100.&&self.nav.position(*n).is_some_and(|p|distance(p,home)<=120.)).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(n,_)|n);
             if goal.is_some(){a.behavior=Behavior::VisitTerrain;}
         }
         if let Some(path)=goal.and_then(|g|self.nav.route(a.node,g,12_000)){
             if path.len()>1{a.route=path;a.cursor=1;return;}
         }
         // A linked neighbour is a bounded local fallback, never a straight-line shortcut.
-        if let Some(n)=self.nav.links(a.node).next(){a.route=vec![a.node,n];a.cursor=1;a.behavior=Behavior::Patrol;}
+        if let Some(n)=self.nav.links(a.node).filter(|&n|self.nav.position(n).is_some_and(|p|distance(p,home)<=120.)).min_by_key(|&n|n.wrapping_add(a.seed.id).rotate_left(7)){a.route=vec![a.node,n];a.cursor=1;a.behavior=Behavior::Patrol;}
         else{a.pause=2.;a.behavior=Behavior::Waiting;}
     }
     pub fn advance(&mut self,elapsed:f32,observer:Point){

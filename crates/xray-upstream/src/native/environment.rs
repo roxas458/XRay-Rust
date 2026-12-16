@@ -20,6 +20,10 @@ impl Installation{
         if bank.get(name).is_some(){return Ok(());}
         bank.insert(name.to_owned(),decode(self.sound_bytes(name)?)?)
     }
+    pub fn cache_ambient(&self,bank:&mut Bank,name:&str)->Result<(),String>{
+        if bank.get(name).is_some(){return Ok(());}
+        bank.insert(name.to_owned(),xray_audio::compact_ambient(decode(self.sound_bytes(name)?)?))
+    }
     pub fn weather_cycles(&self)->Result<Vec<String>,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let catalog=EnvironmentReader::read(&project,XrayEngine::Vanilla).map_err(err)?;

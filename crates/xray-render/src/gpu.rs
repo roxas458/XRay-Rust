@@ -337,6 +337,7 @@ fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playba
                             if now.duration_since(perf_time).as_secs_f64()>=5.{
                                 if let Some(r)=frame_stats.report(){
                                     let visible=state.meshes.iter().filter(|m|!m.hidden).count();
+                                    if let Some(l)=state.live.as_ref(){println!("XRAY_NPC_VISIBILITY: online={}; allocated_slots={}; visible_slots={}",l.sim.agents.iter().filter(|a|a.online).count(),l.visuals.len(),l.visuals.iter().filter(|a|state.meshes.get(a.first).is_some_and(|m|!m.hidden)).count());}
                                     let triangles:u64=state.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum();
                                     println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
                                     performance_label=format!(" | {:.0} FPS",r.fps);
