@@ -107,7 +107,8 @@ pub struct Agent{
 pub struct Job{pub name:String,pub terrain:u32,pub section:String,pub patrol:usize,pub priority:i32}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Group{pub key:u32,pub members:Vec<u32>,pub online:usize}
-pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>}
+pub mod logic;
+pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -120,21 +121,22 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new()}
+        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.}
     }
     /// Keep a starting agent associated with its authored smart terrain.
     pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
         if !self.terrains.iter().any(|t|t.node==node){return false;}
         let Some(agent)=self.agents.iter_mut().find(|a|a.seed.id==id)else{return false;};
         // Explicit startup assignments override incidental nearest-patrol guesses.
-        self.job_by_agent.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
+        self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
     }
     pub fn assigned_terrain(&self,id:u32)->Option<u32>{self.assigned.get(&id).copied()}
     pub fn job(&self,id:u32)->Option<&Job>{self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))}
     pub fn job_arrived(&self,id:u32)->bool{
         let Some(job)=self.job(id)else{return false;};
         let Some(agent)=self.agents.iter().find(|a|a.seed.id==id)else{return false;};
-        self.patrols.get(job.patrol).is_some_and(|p|p.nodes.contains(&agent.node))
+        let path=match self.active_logic.get(&id).and_then(|a|self.logic.get(&(job.terrain,job.name.clone())).and_then(|s|s.states.get(&a.state))){Some(state)=>state.patrol,None=>Some(job.patrol)};
+        path.and_then(|i|self.patrols.get(i)).is_some_and(|p|p.nodes.contains(&agent.node))
     }
     /// Assign at most one NPC to each explicit job, preserving stable priority
     /// order and requiring the NPC's authored home and exact section.
@@ -144,7 +146,7 @@ impl Simulation{
         jobs.sort_by(|a,b|b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)).then(a.terrain.cmp(&b.terrain)));
         jobs.truncate(1024);
         let mut keys=std::collections::BTreeSet::new();jobs.retain(|j|keys.insert((j.terrain,j.name.clone())));
-        self.jobs=jobs;self.job_by_agent.clear();
+        self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();
         let mut ids=(0..self.agents.len()).collect::<Vec<_>>();ids.sort_by_key(|i|self.agents[*i].seed.id);
         for (index,job) in self.jobs.iter().enumerate(){
             let Some(i)=ids.iter().copied().find(|i|{
@@ -171,14 +173,17 @@ impl Simulation{
         // Explicit jobs have precedence over incidental patrols and terrain
         // roaming; failed routes wait instead of leaving the assigned job.
         if let Some(job)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i)){
-            let p=&self.patrols[job.patrol];let j=a.patrol.filter(|(i,j)|*i==job.patrol&&*j<p.nodes.len()).map(|(_,j)|j).unwrap_or(0);
+            let state=self.active_logic.get(&a.seed.id).and_then(|a|self.logic.get(&(job.terrain,job.name.clone())).and_then(|s|s.states.get(&a.state)));
+            let path=match state{Some(s)=>s.patrol,None=>Some(job.patrol)};
+            let Some(path)=path else{a.pause=1.;a.behavior=Behavior::AssignedJob;return;};
+            let p=&self.patrols[path];let j=a.patrol.filter(|(i,j)|*i==path&&*j<p.nodes.len()).map(|(_,j)|j).unwrap_or(0);
             let mut next=j;
             if p.nodes[j]==a.node{
                 if let Some((_,to))=p.links.iter().find(|(from,to)|*from==j&&*to<p.nodes.len()){next=*to;}
                 else{a.pause=2.;a.behavior=Behavior::AssignedJob;return;}
             }
             if let Some(route)=self.nav.route(a.node,p.nodes[next],12_000){
-                if route.len()>1{a.route=route;a.cursor=1;a.patrol=Some((job.patrol,next));a.behavior=Behavior::AssignedJob;return;}
+                if route.len()>1{a.route=route;a.cursor=1;a.patrol=Some((path,next));a.behavior=Behavior::AssignedJob;return;}
             }
             a.pause=2.;a.behavior=Behavior::AssignedJob;return;
         }

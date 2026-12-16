@@ -24,7 +24,9 @@ pub struct Save{
     pub inventory:InventorySave,pub story:StorySave,
     #[serde(default)]
     pub campaign_timers:xray_script::campaign::TimerSave,
-    pub npc_nodes:Vec<(u32,u32,f32)>,pub settings:Settings,
+    pub npc_nodes:Vec<(u32,u32,f32)>,
+    #[serde(default)]
+    pub npc_logic:Vec<(u32,String,String,f32)>,pub settings:Settings,
     pub crouched:bool,pub doors:Vec<(u32,bool)>,
 }
 impl Save{
@@ -34,6 +36,7 @@ impl Save{
         !self.health.is_finite()||!(0.0..=1.).contains(&self.health)||!self.stamina.is_finite()||!(0.0..=1.).contains(&self.stamina)||
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
         if !self.campaign_timers.elapsed.is_finite()||!(0.0..0.25).contains(&self.campaign_timers.elapsed)||self.campaign_timers.states.len()>128||self.campaign_timers.states.iter().any(|(id,state,age)|id.is_empty()||state.is_empty()||id.len()>256||state.len()>256||!age.is_finite()||*age<0.||*age>1.0e9){return Err("invalid campaign timer data".into());}
+        if self.npc_logic.len()>128||self.npc_logic.iter().any(|(_,job,state,age)|job.is_empty()||job.len()>240||state.is_empty()||state.len()>128||!age.is_finite()||!(0.0..=1.0e9).contains(age)){return Err("invalid NPC logic save".into());}
         validate_doors(&self.doors)?;
         self.settings.validate()
     }
@@ -60,7 +63,7 @@ impl Save{
 mod tests{
     use super::*;
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
-        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
     #[test]fn disk_roundtrip(){
         let path=std::env::temp_dir().join(format!("xray-save-test-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

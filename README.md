@@ -256,3 +256,7 @@ Experimental Lua actor/NPC/story-record userdata, bounded literal require discov
 ## 0.27.0 — Native Smart Terrain Jobs & Full A-Life Runtime
 
 Experimental exact-name exclusive initial walker job import, deterministic assignment, group roster and online/job-arrival events. See [A-Life notes](docs/alife-0270.md). Manual Windows build only; no compilation or retail test performed.
+
+## 0.28.0 — Advanced NPC Logic Schemes & Dynamic A-Life Simulation
+
+Experimental reachable NPC logic states, simple info/timer transitions, stationary remark projection and optional saved job state. See [A-Life notes](docs/alife-0280.md). Manual Windows build only; no compilation or retail test performed.

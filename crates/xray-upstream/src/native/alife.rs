@@ -186,10 +186,10 @@ impl Installation{
             }else{eprintln!("XRAY_ALIFE_START: missing section {start_section}");}
         }else{eprintln!("XRAY_ALIFE_START: simulation.ltx unavailable");}
         println!("XRAY_ALIFE_START: smart_terrains={}; authored_squads={squads}; startup_agents={startup}; unresolved={startup_missing}; total_seeds={}",terrains.len(),seeds.len());
-        let jobs=self.smart_jobs(level,&terrains,&patrols);
+        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols);
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
-        let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);
+        let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
         Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
     }
@@ -224,9 +224,9 @@ fn exact_suitable(value:&str)->Option<&str>{
 impl Installation{
     /// Initial walker-only jobs with an exact NPC-name condition and an
     /// unambiguous original path. No dynamic scheme or suitability guessing.
-    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol])->Vec<xray_alife::Job>{
-        let Ok(project)=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default())else{return Vec::new();};
-        let mut jobs=Vec::new();let mut inspected=0usize;
+    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol])->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
+        let Ok(project)=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default())else{return Default::default();};
+        let mut jobs=Vec::new();let mut schemes=std::collections::HashMap::new();let mut inspected=0usize;
         for terrain in terrains.iter().take(512){
             if !safe_component(&terrain.name){continue;}
             let path=format!("scripts\\{level}\\smart\\{}.ltx",terrain.name);
@@ -234,7 +234,7 @@ impl Installation{
             if config.ltx.section("smart_terrain").is_none(){continue;}
             let Some(exclusive)=config.ltx.section("exclusive")else{continue;};
             for (key,value) in exclusive.iter().take(64){
-                if inspected>=1024{return jobs;}inspected+=1;
+                if inspected>=1024{return (jobs,schemes);}inspected+=1;
                 if !safe_component(key){continue;}
                 let Some(path)=exclusive_path(value)else{continue;};
                 let Ok(c)=project.config_path(&path).and_then(|p|project.read_resolution(&p))else{continue;};
@@ -249,8 +249,36 @@ impl Installation{
                 let Some((patrol,_))=matches.next()else{continue;};if matches.next().is_some(){continue;}
                 let Some(priority)=c.ltx.get_from(&logic,"prior").and_then(|v|v.trim().parse::<i32>().ok())else{continue;};
                 jobs.push(xray_alife::Job{name:key.to_owned(),terrain:terrain.node,section:section.to_owned(),patrol,priority});
+                // Walk the reachable subset only. Unsupported transitions
+                // retain the previous static job rather than guessing effects.
+                let mut pending=vec![active.to_owned()];let mut states=std::collections::BTreeMap::new();let mut valid=true;
+                while let Some(state)=pending.pop(){
+                    if states.contains_key(&state){continue;}
+                    if states.len()>=64{valid=false;break;}
+                    let Some(rows)=c.ltx.section(&state)else{valid=false;break;};
+                    let kind=state.split('@').next().unwrap_or("");
+                    let path=match kind{
+                        "walker"|"camper"=>{
+                            let Some(walk)=c.ltx.get_from(&state,"path_walk").map(str::trim).filter(|v|safe_component(v))else{valid=false;break;};
+                            let qualified=format!("{}_{walk}",terrain.name);
+                            let mut found=patrols.iter().enumerate().filter(|(_,p)|p.name==qualified||p.name==walk);
+                            let Some((i,_))=found.next()else{valid=false;break;};if found.next().is_some(){valid=false;break;}Some(i)
+                        },
+                        "remark"=>None,
+                        _=>{valid=false;break;}
+                    };
+                    let mut rules=Vec::new();
+                    for (k,v) in rows.iter(){
+                        if !k.starts_with("on_"){continue;}
+                        let Some(rule)=parse_npc_rule(k,v)else{valid=false;break;};
+                        if rules.len()>=32{valid=false;break;}pending.push(rule.target.clone());rules.push(rule);
+                    }
+                    if !valid{break;}
+                    states.insert(state,xray_alife::logic::State{patrol:path,rules});
+                }
+                if valid{let scheme=xray_alife::logic::Scheme{initial:active.to_owned(),states};if scheme.valid(patrols.len()){schemes.insert((terrain.node,key.to_owned()),scheme);}}
             }
-        }jobs
+        }(jobs,schemes)
     }
 }
 #[cfg(test)]
@@ -258,4 +286,27 @@ mod smart_job_import_tests{
     use super::*;
     #[test]fn exact_condition_only(){assert_eq!(exact_suitable("{=check_npc_name(named_npc)}"),Some("named_npc"));assert!(exact_suitable("{=check_npc_name(named_npc) +flag}").is_none());}
     #[test]fn config_reference(){assert_eq!(exclusive_path("zaton/test.ltx").as_deref(),Some("scripts\\zaton\\test.ltx"));assert!(exclusive_path("../test.ltx").is_none());}
+}
+
+fn parse_npc_rule(key:&str,value:&str)->Option<xray_alife::logic::Rule>{
+    let numbered=|prefix:&str|key.strip_prefix(prefix).is_some_and(|s|s.bytes().all(|b|b.is_ascii_digit()));
+    let (after,text)=if numbered("on_timer"){
+        let (ms,rest)=value.split_once('|')?;let n=ms.trim().parse::<f32>().ok()?/1000.;
+        if !n.is_finite()||n<0.{return None;}(n,rest.trim())
+    }else if numbered("on_info"){(0.,value.trim())}else{return None;};
+    let (conditions,target)=if let Some(rest)=text.strip_prefix('{'){let (c,t)=rest.split_once('}')?;(c,t.trim())}else{("",text)};
+    if !safe_component(target)||!target.contains('@'){return None;}
+    let mut required=Vec::new();let mut absent=Vec::new();
+    for token in conditions.split_whitespace(){
+        let (dst,id)=if let Some(id)=token.strip_prefix('+'){(&mut required,id)}else if let Some(id)=token.strip_prefix('-'){(&mut absent,id)}else{return None;};
+        if !safe_component(id)||dst.len()>=16{return None;}dst.push(id.to_owned());
+    }
+    if required.len()+absent.len()>16{return None;}
+    Some(xray_alife::logic::Rule{target:target.to_owned(),after,required,absent})
+}
+#[cfg(test)]
+mod npc_rule_tests{
+    use super::*;
+    #[test]fn info_and_timer(){let r=parse_npc_rule("on_info2","{+ready -done} remark@wait").unwrap();assert_eq!(r.required,vec!["ready"]);assert_eq!(r.absent,vec!["done"]);assert_eq!(parse_npc_rule("on_timer","500 | walker@start").unwrap().after,0.5);}
+    #[test]fn reject_unknown(){assert!(parse_npc_rule("on_signal","start | walker@start").is_none());assert!(parse_npc_rule("on_info","{=unknown} walker@start").is_none());assert!(parse_npc_rule("on_info","walker@start %+flag%").is_none());}
 }
