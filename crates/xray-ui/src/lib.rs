@@ -91,6 +91,10 @@ mod tests{
         let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("campaign_timers");
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.campaign_timers.states.is_empty());
     }
+    #[test]fn legacy_save_without_npc_logic(){
+        let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("npc_logic");
+        let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.npc_logic.is_empty());
+    }
     #[test]fn format_mismatch(){let mut s=sample();s.format=1;assert!(s.validate().is_err());}
     #[test]fn invalid_position(){let mut s=sample();s.feet[0]=f32::NAN;assert!(s.validate().is_err());}
     #[test]fn bad_settings(){let mut s=Settings::default();s.volume=2.;assert!(s.validate().is_err());}

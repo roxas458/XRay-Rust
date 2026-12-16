@@ -4,7 +4,7 @@ use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:std::collections::BTreeMap<u32,(bool,bool)>,npc_events:std::collections::VecDeque<(u32,&'static str)>}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:std::collections::BTreeMap<u32,(bool,bool,Option<String>)>,npc_events:std::collections::VecDeque<(u32,&'static str)>}
 impl InventoryView{
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default()}}
     pub fn set_campaign(&mut self,campaign:xray_script::campaign::Runtime){self.campaign=campaign;}
@@ -66,9 +66,9 @@ impl InventoryView{
         }
         if let Some(sim)=sim{
             for a in &sim.agents{
-                let id=a.seed.id;let now=(a.online,sim.job_arrived(id));
-                let old=self.npc_state.insert(id,now).unwrap_or((false,false));
-                for (changed,event) in [(old.0!=now.0,if now.0{"online"}else{"offline"}),(!old.1&&now.1,"job_arrived")]{
+                let id=a.seed.id;let now=(a.online,sim.job_arrived(id),sim.active_scheme(id).map(str::to_owned));
+                let old=self.npc_state.insert(id,now.clone()).unwrap_or((false,false,None));
+                for (changed,event) in [(old.0!=now.0,if now.0{"online"}else{"offline"}),(!old.1&&now.1,"job_arrived"),(old.2!=now.2,"scheme_changed")]{
                     if changed{
                         if let Err(e)=self.story.signal(&format!("npc_{event}:{id}")){eprintln!("XRAY_NPC_EVENT_SKIP: {e}");}
                         if self.npc_callback.is_some()&&self.lua_vm.is_some()&&self.npc_events.len()<256{self.npc_events.push_back((id,event));}
