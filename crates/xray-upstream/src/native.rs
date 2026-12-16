@@ -258,3 +258,13 @@ mod retail_compat;
 pub mod details;
 
 pub mod sky;
+
+
+impl Installation {
+    /// Decode mounted UI XML without changing the original files.
+    pub fn ui_source(&self,path:&str)->Result<String,String>{
+        let p=path.replace('/',"\\").to_ascii_lowercase();
+        if !p.starts_with("configs\\ui\\")||!p.ends_with(".xml")||p.split('\\').any(|s|s==".."||s=="."||s.is_empty()){return Err("invalid UI XML path".into());}
+        xrf_xml::XmlEngineSource::decode(&self.read(path,4*1024*1024)?).map_err(err)
+    }
+}

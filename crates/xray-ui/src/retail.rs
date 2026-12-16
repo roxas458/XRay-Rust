@@ -1,0 +1,142 @@
+//! Read-only layout and atlas interpretation for original UI assets.
+use std::collections::{BTreeMap,BTreeSet};
+use roxmltree::{Document,Node};
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct Rect{pub x:f32,pub y:f32,pub w:f32,pub h:f32}
+impl Rect{
+    pub fn valid(self)->bool{[self.x,self.y,self.w,self.h].into_iter().all(|v|v.is_finite()&&v.abs()<=16384.)&&self.w>0.&&self.h>0.}
+}
+#[derive(Clone,Debug)]
+pub struct Sprite{pub texture:String,pub rect:Option<Rect>}
+#[derive(Clone,Debug)]
+pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:Option<Rect>}
+#[derive(Clone,Debug)]
+pub struct MenuEntry{pub name:String,pub caption:String}
+#[derive(Clone,Debug)]
+pub struct Layout{
+    pub source:String,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
+    pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
+}
+#[derive(Default)]
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>}
+fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
+fn rectangle(n:Node<'_, '_>)->Option<Rect>{
+    let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
+    r.valid().then_some(r)
+}
+fn normalize(s:&str)->String{s.trim().replace('/',"\\").to_ascii_lowercase()}
+pub fn texture_path(s:&str)->Option<String>{
+    let mut p=normalize(s);
+    if p.is_empty()||p.len()>256||p.contains(':')||p.split('\\').any(|s|s==".."||s=="."||s.is_empty()){return None;}
+    if !p.starts_with("textures\\"){p=format!("textures\\{p}");}
+    if !p.starts_with("textures\\ui\\"){return None;}
+    if !p.ends_with(".dds"){p.push_str(".dds");}Some(p)
+}
+fn wrapped(text:&str)->Result<String,String>{
+    if text.len()>8*1024*1024||text.to_ascii_lowercase().contains("<!doctype"){return Err("UI XML exceeds limits or contains DTD".into());}
+    let mut text=text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with("<?xml"){text=text.split_once("?>").ok_or("invalid XML declaration")?.1;}
+    Ok(format!("<xray_ui_root>{text}</xray_ui_root>"))
+}
+fn include_path(parent:&str,reference:&str)->Result<String,String>{
+    let r=normalize(reference);
+    if r.is_empty()||r.contains(':')||r.split('\\').any(|p|p==".."||p=="."||p.is_empty())||!r.ends_with(".xml"){return Err("invalid UI include".into());}
+    if r.starts_with("configs\\ui\\"){return Ok(r);}
+    if r.starts_with("ui\\"){return Ok(format!("configs\\{r}"));}
+    let dir=parent.rsplit_once('\\').ok_or("invalid parent UI path")?.0;
+    Ok(format!("{dir}\\{r}"))
+}
+/// Expand only local UI includes, with cycle/depth/aggregate-byte limits.
+pub fn expand(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>)->Result<String,String>{
+    fn visit(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>,stack:&mut BTreeSet<String>,budget:&mut usize,depth:usize)->Result<String,String>{
+        if depth>16||!stack.insert(path.to_owned()){return Err("recursive UI include".into());}
+        let source=read(path)?;
+        *budget=budget.checked_add(source.len()).ok_or("UI include overflow")?;
+        if *budget>8*1024*1024{return Err("UI include byte budget exceeded".into());}
+        let mut out=String::new();
+        for line in source.lines(){
+            let l=line.trim_start();
+            if let Some(rest)=l.strip_prefix("#include"){
+                let reference=rest.trim().strip_prefix('"').and_then(|s|s.split_once('"')).map(|(p,_)|p).ok_or("invalid UI include syntax")?;
+                let child=include_path(path,reference)?;
+                out.push_str(&visit(&child,read,stack,budget,depth+1)?);out.push('\n');
+            }else if !l.starts_with("<?xml"){out.push_str(line);out.push('\n');}
+        }
+        stack.remove(path);Ok(out)
+    }
+    visit(&normalize(path),read,&mut BTreeSet::new(),&mut 0,0)
+}
+pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
+    let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
+    let mut out=BTreeMap::new();
+    for file in doc.descendants().filter(|n|n.is_element()&&n.has_tag_name("file_name")){
+        let Some(path)=file.text().and_then(texture_path) else{continue;};
+        let Some(parent)=file.parent() else{continue;};
+        for n in parent.children().filter(|n|n.has_tag_name("texture")){
+            if let (Some(id),Some(rect))=(n.attribute("id"),rectangle(n)){
+                if out.len()>=65536{return Err("atlas sprite limit".into());}
+                out.insert(normalize(id),Sprite{texture:path.clone(),rect:Some(rect)});
+            }
+        }
+    }
+    Ok(out)
+}
+pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
+    let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
+    let mut l=Layout{source:source.into(),pictures:vec![],anchors:BTreeMap::new(),menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
+    for n in doc.descendants().filter(Node::is_element).take(20000){
+        let tag=n.tag_name().name();
+        if let Some(rect)=rectangle(n){
+            // Authored child geometry is relative to its layout parents.
+            let mut r=rect;
+            for a in n.ancestors().skip(1).filter(Node::is_element){
+                r.x+=attr(a,"x").unwrap_or(0.);r.y+=attr(a,"y").unwrap_or(0.);
+            }
+            if !r.valid(){continue;}
+            let name=n.attribute("name").unwrap_or(tag).to_owned();
+            l.anchors.entry(name.clone()).or_insert(r);
+            if tag=="shniaga_wnd"{l.menu=r;}
+            if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
+                if let Some(reference)=t.text().map(normalize).filter(|v|!v.is_empty()){
+                    if l.pictures.len()<2048{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t)});}
+                }
+            }
+        }
+        if tag=="button"{if let Some(h)=attr(n,"h").filter(|h|*h>=10.&&*h<=100.){l.row_height=h;}}
+        if tag.starts_with("menu_"){
+            let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
+                Some(MenuEntry{name:b.attribute("name")?.to_owned(),caption:b.attribute("caption")?.to_owned()})
+            }).take(40).collect::<Vec<_>>();
+            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);}
+        }
+    }
+    Ok(l)
+}
+impl Catalog{
+    pub fn sprite(&self,reference:&str,crop:Option<Rect>)->Option<Sprite>{
+        self.sprites.get(&normalize(reference)).cloned().or_else(||Some(Sprite{texture:texture_path(reference)?,rect:crop}))
+    }
+    pub fn textures(&self)->BTreeSet<String>{
+        self.layouts.values().flat_map(|l|l.pictures.iter()).filter_map(|p|self.sprite(&p.reference,p.crop).map(|s|s.texture)).collect()
+    }
+    pub fn layout(&self,name:&str,wide:bool)->Option<&Layout>{
+        if wide{if let Some(l)=self.layouts.get(&format!("{name}_16")){return Some(l);}}
+        self.layouts.get(name).or_else(||self.layouts.get(&format!("{name}_16")))
+    }
+}
+pub fn uv(rect:Option<Rect>,w:u32,h:u32)->Option<[f32;4]>{
+    if w==0||h==0{return None;}
+    let Some(r)=rect else{return Some([0.,0.,1.,1.]);};
+    if !r.valid()||r.x<0.||r.y<0.||r.x+r.w>w as f32||r.y+r.h>h as f32{return None;}
+    Some([r.x/w as f32,r.y/h as f32,(r.x+r.w)/w as f32,(r.y+r.h)/h as f32])
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn atlas_crop(){let a=parse_atlas("<atlas><file_name>ui/test</file_name><texture id='sprite' x='10' y='20' width='30' height='40'/></atlas>").unwrap();assert_eq!(uv(a["sprite"].rect,100,100),Some([0.1,0.2,0.4,0.6]));}
+    #[test]fn layout_and_page(){let l=parse_layout("test","<background width='1024' height='768'><auto_static x='10' y='20' width='50' height='60'><texture>ui/test</texture></auto_static></background><menu_main_logout><btn name='btn_new_game' caption='new'/></menu_main_logout>").unwrap();assert_eq!(l.pictures[0].rect.x,10.);assert_eq!(l.pages["menu_main_logout"][0].name,"btn_new_game");}
+    #[test]fn include_cycle(){assert!(expand("configs/ui/test.xml",&mut |_|Ok("#include \"test.xml\"".into())).is_err());}
+    #[test]fn traversal(){assert!(texture_path("ui/../test").is_none());assert!(expand("configs/ui/test.xml",&mut |_|Ok("#include \"../test.xml\"".into())).is_err());}
+    #[test]fn invalid_crop(){assert!(uv(Some(Rect{x:90.,y:0.,w:20.,h:1.}),100,100).is_none());}
+}

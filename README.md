@@ -188,3 +188,7 @@ NPC model slots are reassigned to nearby online agents of the same original mode
 Weather cubemaps interpolate adjacent keyframes (including midnight); an authored cloud texture layer uses bounded resources and interpolated weather color. Missing sky faces use existing fallback. Manual Windows workflow only; no build has been run.
 
 0.17.0 adds a local 1024-square alpha-tested sun shadow map, GPU rain streaks, foliage wind, approximate water coloration, conservative static-mesh frustum culling and distance-based detail/animation LOD. WGSL parser/validator test added. See [graphics pipeline notes](docs/graphics-0170.md). No build or retail GPU test performed.
+
+## 0.18.0 — Native CoP UI Runtime
+
+Read-only local XML layout, include and texture-atlas interpretation. No original game assets are bundled. Manual Windows workflow only; this source revision requires compilation and visual validation.

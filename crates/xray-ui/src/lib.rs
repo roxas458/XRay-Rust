@@ -82,3 +82,5 @@ mod door_tests{
     use super::*;
     #[test]fn duplicate_door_rejected(){assert!(validate_doors(&[(7,true),(7,false)]).is_err());}
 }
+
+pub mod retail;
