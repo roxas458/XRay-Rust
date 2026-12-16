@@ -12,7 +12,7 @@ pub struct Program{pub modules:Vec<Source>,pub entry:String}
 pub fn name(s:&str)->bool{
     !s.is_empty()&&s.len()<=96&&s.bytes().next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')
 }
-fn callback(s:&str)->Option<(&str,&str)>{
+pub fn callback(s:&str)->Option<(&str,&str)>{
     let (a,b)=s.split_once('.')?;(name(a)&&name(b)).then_some((a,b))
 }
 impl Program{
@@ -201,6 +201,28 @@ impl SessionVm{
         self.context.borrow_mut().writable=false;
         if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
     }
+    pub fn has_callback(&self,path:&str)->bool{!self.failed&&self.function(path).is_ok()}
+    pub fn dialogue_predicate(&mut self,path:&str,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],speaker:u32)->Result<bool,String>{
+        self.prepare(story,campaign,npcs,feet,false)?;
+        let result=(||->Result<bool,String>{
+            if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
+            let a=self.lua.create_userdata(GameObject{key:ObjectKey::Actor,context:self.context.clone()}).map_err(err)?;
+            let n=self.lua.create_userdata(GameObject{key:ObjectKey::Npc(speaker),context:self.context.clone()}).map_err(err)?;
+            match self.function(path)?.call::<_,Value>((a,n)).map_err(err)?{Value::Boolean(v)=>Ok(v),_=>Err("dialogue predicate must return boolean".into())}
+        })();
+        if result.is_err(){self.failed=true;}result
+    }
+    pub fn dialogue_action(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],speaker:u32)->Result<(),String>{
+        self.prepare(story,campaign,npcs,feet,true)?;
+        let result=(||->Result<(),String>{
+            if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
+            let a=self.lua.create_userdata(GameObject{key:ObjectKey::Actor,context:self.context.clone()}).map_err(err)?;
+            let n=self.lua.create_userdata(GameObject{key:ObjectKey::Npc(speaker),context:self.context.clone()}).map_err(err)?;
+            self.function(path)?.call::<_,()>((a,n)).map_err(err)
+        })();
+        self.context.borrow_mut().writable=false;
+        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
+    }
     /// Predicate bridge for supported no-argument functions. Native story
     /// mutation is forbidden; Lua-side local mutations are not rolled back.
     pub fn predicate(&mut self,path:&str,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3])->Result<bool,String>{
@@ -283,5 +305,16 @@ mod integration_tests{
     #[test]fn require_selected_dependency(){
         let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=true}".to_vec()},Source{name:"intro".into(),bytes:b"local h=require('helper'); function start() assert(h.ok); db.actor:give_info_portion('ready') end".to_vec()}],entry:"intro.start".into()};
         let mut s=Story::default();let r=Runtime::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert!(s.has("ready"));
+    }
+}
+
+#[cfg(test)]
+mod dialog_callback_tests{
+    use super::*;
+    #[test]fn speaker_predicate_and_action(){
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() end; function allowed(a,n) return n:id()==7 end; function act(a,n) a:give_info_portion('talked') end".to_vec()}],entry:"intro.start".into()};
+        let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true}];
+        v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();assert!(v.dialogue_predicate("intro.allowed",&s,&r,&n,[0.;3],7).unwrap());
+        v.dialogue_action("intro.act",&mut s,&r,&n,[0.;3],7).unwrap();assert!(s.has("talked"));
     }
 }

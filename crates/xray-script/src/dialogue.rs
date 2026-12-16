@@ -2,7 +2,15 @@ use std::collections::BTreeMap;
 use crate::{Story,Effect};
 #[derive(Clone,Debug,Default)]
 pub struct Gate{pub required:Vec<String>,pub absent:Vec<String>,pub unsupported:Vec<String>}
-impl Gate{pub fn permits(&self,s:&Story)->bool{self.unsupported.is_empty()&&self.required.iter().all(|k|s.has(k))&&self.absent.iter().all(|k|!s.has(k))}}
+impl Gate{
+    pub fn permits(&self,s:&Story)->bool{self.unsupported.is_empty()&&self.required.iter().all(|k|s.has(k))&&self.absent.iter().all(|k|!s.has(k))}
+    /// Candidate only: actual predicates run upon selection. Legacy callers
+    /// still fail closed through permits().
+    pub fn permits_callbacks(&self,s:&Story,mut known:impl FnMut(&str)->bool)->bool{
+        self.required.iter().all(|k|s.has(k))&&self.absent.iter().all(|k|!s.has(k))&&
+        self.unsupported.iter().all(|v|v.strip_prefix("precondition: ").or_else(||v.strip_prefix("action: ")).is_some_and(|path|crate::lua::persistent::callback(path).is_some()&&known(path)))
+    }
+}
 #[derive(Clone,Debug)]
 pub struct Phrase{pub id:String,pub text:Option<String>,pub next:Vec<String>,pub gate:Gate,pub effects:Vec<Effect>,pub final_line:bool}
 #[derive(Clone,Debug)]
@@ -70,5 +78,15 @@ mod binding_tests{
         let d=Dialog{id:"intro".into(),gate:Gate{required:vec!["ready".into()],..Default::default()},phrases:[("0".into(),p)].into_iter().collect()};
         let mut b=Bindings::default();b.by_npc.insert(7,vec!["intro".into()]);b.dialogs.insert("intro".into(),d);
         let mut s=Story::default();assert!(b.available(7,&s).is_none());s.set_info("ready",true).unwrap();assert!(b.available(8,&s).is_none());assert_eq!(b.available(7,&s).unwrap().id,"intro");
+    }
+}
+
+#[cfg(test)]
+mod callback_gate_tests{
+    use super::*;
+    #[test]fn known_callback_candidate_only(){
+        let s=Story::default();let mut g=Gate{unsupported:vec!["precondition: intro.allowed".into()],..Default::default()};
+        assert!(!g.permits(&s));assert!(g.permits_callbacks(&s,|p|p=="intro.allowed"));assert!(!g.permits_callbacks(&s,|_|false));
+        g.unsupported.push("script_text: intro.text".into());assert!(!g.permits_callbacks(&s,|_|true));
     }
 }

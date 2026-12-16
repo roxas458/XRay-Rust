@@ -4,5 +4,6 @@
 - Literal require dependencies resolved from mounted scripts in dependency order with cycle, count and byte limits. Dynamic require and implicit globals not inferred. Discovery stops at long-bracket syntax. No host module loader.
 - Optional XRAY_CAMPAIGN_UPDATE=module.function runs at approximately 4 Hz with simulated seconds. Only with explicitly configured program; errors roll back native story writes and disable the VM.
 - xray.set_task_state enforces authored task membership and existing transitions. Arbitrary Lua locals remain session-only.
-- Four new source tests: literal dependencies, object methods/update, rollback, selected dependency. None executed.
-- Retail startup entry, dialogue callbacks, Smart Terrain jobs, complete Task Manager, Lua save persistence and cross-level transfer remain pending. Manual Windows workflow only.
+- Known XML precondition/action callbacks can run on dialogue selection with actor and speaker userdata. Candidate visibility checks info and function availability only; the actual boolean predicate is evaluated on selection. Unknown callbacks, script_text, init_func and unverified retail calling conventions remain unsupported. Native story updates commit together; Lua locals cannot roll back.
+- Six new source tests: literal dependencies, object methods/update, rollback, selected dependency, dialogue callback and gate validation. None executed.
+- Retail startup entry, full dialogue callback compatibility, Smart Terrain jobs, complete Task Manager, Lua save persistence and cross-level transfer remain pending. Manual Windows workflow only.

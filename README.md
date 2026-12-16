@@ -250,3 +250,5 @@ Experimental session-scoped Lua VM, ordered mounted module loading, explicitly s
 ## 0.26.0 — Original Script Compatibility & Native Game Object Runtime
 
 Experimental Lua actor/NPC/story-record userdata, bounded literal require discovery, validated task transitions and optional periodic Lua updates. See [campaign notes](docs/campaign-0260.md). No build or original game test performed; manual Windows workflow only.
+
+0.26.0 additionally bridges known XML dialogue preconditions/actions at selection time; unrecognized callbacks remain blocked.

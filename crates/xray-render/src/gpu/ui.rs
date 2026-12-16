@@ -83,9 +83,12 @@ impl GameUi{
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
         let (speaker,d)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
         let d=d.clone();
-        let story=&mut s.inventory.as_mut().ok_or("no story")?.story;
-        let c=xray_script::dialogue::Conversation::start(&d,story)?;
-        self.current=Some(c.phrase().id.clone());self.finished=c.finished;
+        d.validate()?;
+        let p=d.phrases.get("0").ok_or("missing entry phrase")?;
+        let feet=s.player.as_ref().ok_or("no player")?.player.feet;
+        let npcs=s.live.as_ref().map(|l|xray_script::lua::snapshot(&l.sim)).unwrap_or_default();
+        s.inventory.as_mut().ok_or("no story")?.dialogue_apply(&[&d.gate,&p.gate],&p.effects,speaker,&npcs,feet)?;
+        self.current=Some(p.id.clone());self.finished=p.final_line||p.next.is_empty();
         self.active_dialog=Some(d);self.speaker=Some(speaker);Ok(())
     }
     fn choose(&mut self,s:&mut State,id:&str)->Result<(),String>{
@@ -94,9 +97,10 @@ impl GameUi{
         if !nearby_npcs(s).contains(&speaker){return Err("dialogue speaker is no longer nearby".into());}
         let d=self.active_dialog.as_ref().ok_or("no dialogue")?;
         let p=d.phrases.get(self.current.as_deref().ok_or("dialogue not started")?).ok_or("unknown phrase")?;
-        let story=&mut s.inventory.as_mut().ok_or("no story")?.story;
-        let next=d.phrases.get(id).filter(|n|p.next.iter().any(|x|x==id)&&n.gate.permits(story)).ok_or("choice unavailable")?;
-        let mut copy=story.clone();for e in &next.effects{e.apply(&mut copy)?;}*story=copy;
+        let next=d.phrases.get(id).filter(|_|p.next.iter().any(|x|x==id)).ok_or("choice unavailable")?;
+        let feet=s.player.as_ref().ok_or("no player")?.player.feet;
+        let npcs=s.live.as_ref().map(|l|xray_script::lua::snapshot(&l.sim)).unwrap_or_default();
+        s.inventory.as_mut().ok_or("no story")?.dialogue_apply(&[&next.gate],&next.effects,speaker,&npcs,feet)?;
         self.current=Some(id.into());self.finished=next.final_line||next.next.is_empty();Ok(())
     }
     fn dialogue_candidate<'a>(&'a self,s:&'a State)->Option<(u32,&'a Dialog)>{
@@ -105,8 +109,12 @@ impl GameUi{
         for id in near{
             if let Some(d)=self.config.dialog.as_ref(){
                 // Existing explicit diagnostic override, not an authored binding.
-                if d.gate.permits(&i.story)&&d.phrases.get("0").is_some_and(|p|p.gate.permits(&i.story)){return Some((id,d));}
-            }else if let Some(d)=i.campaign.npc_dialogues.available(id,&i.story){return Some((id,d));}
+                if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
+            }else if let Some(ids)=i.campaign.npc_dialogues.by_npc.get(&id){
+                for key in ids{if let Some(d)=i.campaign.npc_dialogues.dialogs.get(key){
+                    if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
+                }}
+            }
         }
         None
     }
@@ -122,7 +130,7 @@ impl GameUi{
         let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();
         let choices=if self.finished{Vec::new()}else{phrase.into_iter().flat_map(|p|&p.next).filter_map(|id|{
             let p=self.active_dialog.as_ref()?.phrases.get(id)?;
-            p.gate.permits(&i.story).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
+            i.gate_candidate(&p.gate).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
         }).collect()};
         let tasks=i.story.tasks().take(256).map(|(key,state)|(text(i.campaign.tasks.get(key).map(|t|t.title.as_str()).unwrap_or(key)),match (self.panels.settings.language,state){(xray_ui::Language::Russian,xray_script::TaskState::Active)=>"Активно",(xray_ui::Language::Russian,xray_script::TaskState::Completed)=>"Выполнено",(xray_ui::Language::Russian,xray_script::TaskState::Failed)=>"Провалено",(_,xray_script::TaskState::Active)=>"Active",(_,xray_script::TaskState::Completed)=>"Completed",(_,xray_script::TaskState::Failed)=>"Failed"}.to_owned())).collect();
         Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,

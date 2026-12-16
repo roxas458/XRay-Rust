@@ -11,6 +11,28 @@ impl InventoryView{
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
     pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;}
+    pub(super) fn gate_candidate(&self,gate:&xray_script::dialogue::Gate)->bool{
+        gate.permits_callbacks(&self.story,|path|self.lua_vm.as_ref().is_some_and(|v|v.has_callback(path)))
+    }
+    pub(super) fn dialogue_apply(&mut self,gates:&[&xray_script::dialogue::Gate],effects:&[xray_script::Effect],speaker:u32,npcs:&[xray_script::lua::Npc],feet:[f32;3])->Result<(),String>{
+        let mut next=self.story.clone();
+        for gate in gates{
+            if !gate.permits_callbacks(&next,|path|self.lua_vm.as_ref().is_some_and(|v|v.has_callback(path))){return Err("dialogue conditions unavailable".into());}
+            for callback in &gate.unsupported{
+                if let Some(path)=callback.strip_prefix("precondition: "){
+                    let vm=self.lua_vm.as_mut().ok_or("Lua session unavailable")?;
+                    if !vm.dialogue_predicate(path,&next,&self.campaign,npcs,feet,speaker)?{return Err("dialogue predicate denied".into());}
+                }
+            }
+        }
+        for effect in effects{effect.apply(&mut next)?;}
+        for gate in gates{for callback in &gate.unsupported{
+            if let Some(path)=callback.strip_prefix("action: "){
+                self.lua_vm.as_mut().ok_or("Lua session unavailable")?.dialogue_action(path,&mut next,&self.campaign,npcs,feet,speaker)?;
+            }
+        }}
+        self.story=next;Ok(())
+    }
     pub(super) fn campaign_tick(&mut self,dt:f32,feet:[f32;3],sim:Option<&xray_alife::Simulation>){
         if let Err(e)=self.campaign.sample_actor(&mut self.story,feet).and_then(|_|self.campaign.update(&mut self.story,dt)){
             eprintln!("XRAY_CAMPAIGN_PAUSED: {e}");self.campaign.machines.clear();
