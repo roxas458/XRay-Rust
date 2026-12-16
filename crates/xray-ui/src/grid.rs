@@ -18,3 +18,10 @@ mod tests{
     #[test]fn no_overlap(){let c=pack(&[(1,2,2),(2,1,1),(3,2,1)],3);assert_eq!(c[0],Cell{id:1,x:0,y:0,w:2,h:2});assert_eq!(c[1].x,2);assert_eq!(c[2].y,2);}
     #[test]fn bounded(){let c=pack(&[(1,usize::MAX,0)],8);assert_eq!((c[0].w,c[0].h),(8,1));}
 }
+
+pub fn move_before(order:&mut Vec<u32>,id:u32,target:u32){
+    if id==target||!order.contains(&target){return;}
+    if let Some(i)=order.iter().position(|v|*v==id){order.remove(i);if let Some(j)=order.iter().position(|v|*v==target){order.insert(j,id);}}
+}
+#[cfg(test)]
+mod reorder_tests{use super::*;#[test]fn stable_reorder(){let mut v=vec![1,2,3];move_before(&mut v,3,1);assert_eq!(v,vec![3,1,2]);move_before(&mut v,3,99);assert_eq!(v,vec![3,1,2]);}}

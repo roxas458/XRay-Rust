@@ -12,7 +12,7 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_label:Option<String>,menu_audio:Option<MenuAudio>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,
 }
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
 impl GameUi{
@@ -36,19 +36,19 @@ impl GameUi{
             xray_ui::retail_gui::Skin{catalog:assets.catalog,images,video}
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
-        let save_label=save_summary(&config.path);
-        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_label,menu_audio}
+        let save_labels=slot_summaries(&config.path);
+        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_labels,menu_audio}
     }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
-    fn save(&self,s:&State)->Result<(),String>{
+    fn save(&self,s:&State,slot:usize)->Result<(),String>{
         let p=s.player.as_ref().ok_or("no player")?;let i=s.inventory.as_ref().ok_or("no inventory")?;
         let live=s.live.as_ref().ok_or("no A-Life")?;let e=s.environment.as_ref().ok_or("no weather")?;
         Save{format:FORMAT,level:self.config.level.clone(),cycle:e.cycle_name().into(),feet:p.player.feet,yaw:s.yaw,pitch:s.pitch,
             health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),
-            npc_nodes:live.sim.saved_nodes(),settings:self.panels.settings.clone(),crouched:p.player.crouched,doors:s.doors.iter().map(|d|(d.id,d.open)).collect()}.write(&self.config.path)
+            npc_nodes:live.sim.saved_nodes(),settings:self.panels.settings.clone(),crouched:p.player.crouched,doors:s.doors.iter().map(|d|(d.id,d.open)).collect()}.write(&xray_ui::slots::path(&self.config.path,slot)?)
     }
-    fn load(&mut self,s:&mut State)->Result<(),String>{
-        let data=Save::read(&self.config.path)?;
+    fn load(&mut self,s:&mut State,slot:usize)->Result<(),String>{
+        let data=Save::read(&xray_ui::slots::path(&self.config.path,slot)?)?;
         if data.level!=self.config.level||s.environment.as_ref().is_none_or(|e|e.cycle_name()!=data.cycle){return Err("save level or weather does not match this session".into());}
         let p=s.player.as_ref().ok_or("no player")?;
         let _=p;
@@ -110,7 +110,7 @@ impl GameUi{
             p.gate.permits(&i.story).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
         }).collect()};
         let tasks=i.story.tasks().take(256).map(|(key,state)|(text(key),match (self.panels.settings.language,state){(xray_ui::Language::Russian,xray_script::TaskState::Active)=>"Активно",(xray_ui::Language::Russian,xray_script::TaskState::Completed)=>"Выполнено",(xray_ui::Language::Russian,xray_script::TaskState::Failed)=>"Провалено",(_,xray_script::TaskState::Active)=>"Active",(_,xray_script::TaskState::Completed)=>"Completed",(_,xray_script::TaskState::Failed)=>"Failed"}.to_owned())).collect();
-        Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_label:self.save_label.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
+        Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
             money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.config.dialog.is_some()&&near_npc(s)}
     }
     pub fn frame(&mut self,s:&mut State,window:&Window,view:&wgpu::TextureView,encoder:&mut wgpu::CommandEncoder)->Vec<wgpu::CommandBuffer>{
@@ -130,7 +130,7 @@ impl GameUi{
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
             let result=match action{
-                Action::Save=>{let result=self.save(s);if result.is_ok(){self.save_label=save_summary(&self.config.path);}result},Action::Load=>self.load(s),
+                Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>self.load(s,slot),
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
                 Action::StartDialogue=>{self.current=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
@@ -162,3 +162,5 @@ fn save_summary(path:&std::path::Path)->Option<String>{
     let s=Save::read(path).ok()?;
     Some(format!("{} · {:02}:{:02} · {}%",s.level,(s.time/3600.) as u32,(s.time/60.) as u32%60,(s.health*100.).round() as u32))
 }
+
+fn slot_summaries(base:&std::path::Path)->Vec<Option<String>>{(0..xray_ui::slots::SLOTS).map(|i|xray_ui::slots::path(base,i).ok().and_then(|p|save_summary(&p))).collect()}

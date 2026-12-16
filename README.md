@@ -202,3 +202,7 @@ Grid inventory uses local original atlas cell sizes, with native equipment and d
 0.19.0 also adds authored bitmap font coordinate parsing, local menu music/click playback, original cursor texture and map image/player position when the original resources resolve. The map is a whole-level preview, not full retail radar. No build or original asset test run.
 
 Original OGM menu backgrounds are detected from authored picture references; an optional explicitly configured local FFmpeg decodes a bounded eight-second loop (384x216, 8 fps). No decoder binary or original media is shipped. Without a decoder or supported media the static/native fallback remains. See docs/cop-ui-0190.md.
+
+## 0.20.0 — Full Retail UI Compatibility & Native Video Runtime
+
+Eight independent preview save slots, difficulty selection UI (no retail difficulty rules yet), inventory reordering and drag to compatible equipment slots, PDA task/map tabs. Manual build only. Source changes are not yet compiled or validated.

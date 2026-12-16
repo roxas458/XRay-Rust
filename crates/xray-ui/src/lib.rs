@@ -91,3 +91,5 @@ pub mod retail_gui;
 pub mod grid;
 
 pub mod video;
+
+pub mod slots;

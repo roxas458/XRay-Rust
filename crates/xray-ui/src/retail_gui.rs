@@ -116,7 +116,7 @@ impl Skin{
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
                 if !self.bitmap_caption(ui.painter(),rect.left_center(),caption,font.size,color){ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);}
                 if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
-                    "new"|"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
+                    "new"=>p.open_difficulty(),"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
                     "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,
                     "dialogue"=>{p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);},_=>{}
                 }}
@@ -131,7 +131,7 @@ impl Skin{
                     });
                 });
             }
-            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.19.0 · preview",FontId::proportional(11.),Color32::GRAY);
+            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.20.0 · preview",FontId::proportional(11.),Color32::GRAY);
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
         });
         Some(actions)
