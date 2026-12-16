@@ -37,7 +37,7 @@ impl Skin{
     fn picture(&self,p:&Picture)->Option<(&TextureHandle,egui::Rect)>{self.picture_at(p,0.)}
     fn picture_at(&self,p:&Picture,time:f64)->Option<(&TextureHandle,egui::Rect)>{
         if self.catalog.video_picture.as_deref()==Some(p.reference.as_str()){
-            if let Some(v)=&self.video{return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
+            if let Some(v)=self.video.as_ref().filter(|v|!v.failed){return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
         }
         let sprite=self.catalog.sprite(&p.reference,p.crop)?;
         let (tex,w,h)=self.images.get(&sprite.texture)?;
@@ -177,7 +177,7 @@ impl Skin{
                     });
                 });
             }
-            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.20.0 · preview",FontId::proportional(11.),Color32::GRAY);
+            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.20.1 · preview",FontId::proportional(11.),Color32::GRAY);
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
         });
         Some(actions)

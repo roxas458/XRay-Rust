@@ -1,2 +1,2 @@
-0.15.5
-Explicit Windows validation requested for accumulated retail compatibility changes. Ordinary source edits do not trigger builds.
+0.20.1
+Explicit full Windows validation; ordinary source pushes do not trigger CI.

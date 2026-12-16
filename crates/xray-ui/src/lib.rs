@@ -65,6 +65,21 @@ mod tests{
         s.time=123.;s.write(&path).unwrap();assert_eq!(Save::read(&path).unwrap().time,123.);
         std::fs::remove_file(path).unwrap();
     }
+    #[test]fn all_eight_slots_roundtrip(){
+        let dir=std::env::temp_dir().join(format!("xray-eight-slots-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let base=dir.join("session.xrsave");
+        for i in 0..slots::SLOTS{
+            let mut s=sample();s.time=100.+i as f32;
+            s.write(&slots::path(&base,i).unwrap()).unwrap();
+        }
+        let mut s=sample();s.time=900.;s.write(&slots::path(&base,3).unwrap()).unwrap();
+        for i in 0..slots::SLOTS{
+            let s=Save::read(&slots::path(&base,i).unwrap()).unwrap();
+            assert_eq!(s.time,if i==3{900.}else{100.+i as f32});
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]fn format_mismatch(){let mut s=sample();s.format=1;assert!(s.validate().is_err());}
     #[test]fn invalid_position(){let mut s=sample();s.feet[0]=f32::NAN;assert!(s.validate().is_err());}
     #[test]fn bad_settings(){let mut s=Settings::default();s.volume=2.;assert!(s.validate().is_err());}

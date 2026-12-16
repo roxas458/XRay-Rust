@@ -97,7 +97,7 @@ impl NativeVideo{
         let source=std::sync::Arc::new(bytes);
         let stream=siglus_omv_decoder::TheoraVideoStream::open(std::io::Cursor::new(SharedVideo(source.clone()))).map_err(|e|e.to_string())?;
         let info=stream.info();
-        if info.frame_width!=w as i32||info.frame_height!=h as i32||info.fmt!=siglus_omv_decoder::TH_PF_420||info.width<=0||info.height<=0||info.pic_x<0||info.pic_y<0||!info.fps.is_finite()||!(1.0..=60.).contains(&info.fps){return Err("unsupported Theora picture format".into());}
+        if info.frame_width!=w as i32||info.frame_height!=h as i32||info.pic_x.checked_add(info.width).is_none_or(|v|v>info.frame_width)||info.pic_y.checked_add(info.height).is_none_or(|v|v>info.frame_height)||info.fmt!=siglus_omv_decoder::TH_PF_420||info.width<=0||info.height<=0||info.pic_x<0||info.pic_y<0||!info.fps.is_finite()||!(1.0..=60.).contains(&info.fps){return Err("unsupported Theora picture format".into());}
         let scale=(960./f64::from(info.width)).min(540./f64::from(info.height)).min(1.);
         let width=(f64::from(info.width)*scale).round().max(1.) as u32;
         let height=(f64::from(info.height)*scale).round().max(1.) as u32;
@@ -121,4 +121,17 @@ mod native_tests{
     #[test]fn black_and_white(){assert_eq!(rgba420(&[16,235,16,235,128,128],2,2,[0,0,2,2],[2,1]).unwrap(),vec![0,0,0,255,255,255,255,255]);}
     #[test]fn crop_bounds(){assert!(rgba420(&[0;6],2,2,[1,0,2,2],[2,2]).is_err());}
     #[test]fn invalid_ident(){assert!(theora_dimensions(b"OggS").is_err());}
+}
+
+#[cfg(all(test,feature="gui"))]
+mod stream_smoke{
+    #[test]fn native_theora_loop(){
+        let Some(path)=std::env::var_os("XRAY_TEST_THEORA") else{eprintln!("SKIP: no synthetic Theora fixture");return;};
+        let mut video=super::NativeVideo::open(std::fs::read(path).unwrap()).expect("open fixture");
+        assert_eq!((video.width,video.height),(64,48));
+        let first=video.next_frame().expect("first frame");
+        assert_eq!(first.len(),64*48*4);
+        assert!(first.chunks_exact(4).any(|p|p[0]!=p[1]||p[1]!=p[2]));
+        for _ in 0..20{assert_eq!(video.next_frame().expect("decode through EOF").len(),first.len());}
+    }
 }

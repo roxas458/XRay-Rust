@@ -38,7 +38,7 @@ impl Panels{
             if let Some(skin)=retail{skin.panel_art(ui,self.screen,ui.max_rect());}
             ui.add_space(12.);
             ui.label(RichText::new("X R A Y  /  R U S T").size(36.).strong().color(Color32::from_rgb(204,208,174)));
-            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.20.0","ПРОТОТИП ДВИЖКА  •  0.20.0")).color(Color32::GRAY));
+            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.20.1","ПРОТОТИП ДВИЖКА  •  0.20.1")).color(Color32::GRAY));
             ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{
@@ -92,7 +92,7 @@ impl Panels{
                                 if self.selected==Some(c.id)||response.hovered(){ui.painter().rect_stroke(r,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
                                 if response.clicked()||response.drag_started(){self.selected=Some(c.id);}
                                 if response.drag_started(){self.drag=Some(c.id);}
-                                if ui.input(|i|i.pointer.any_released())&&response.hovered(){
+                                if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|r.contains(p))){
                                     if let Some(id)=self.drag.take(){crate::grid::move_before(&mut self.order,id,c.id);}
                                 }
                                 response.on_hover_text(&row.name);
@@ -113,7 +113,7 @@ impl Panels{
                                 if let Some(row)=m.equipped.iter().find(|r|r.0==slot).and_then(|r|m.rows.iter().find(|v|v.id==r.1)){
                                     if !retail.is_some_and(|s|s.paint_item(ui,&row.section,rect.shrink(2.))){ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,&row.name,egui::FontId::proportional(11.),Color32::WHITE);}
                                 }else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,format!("Slot {slot}"),egui::FontId::proportional(12.),Color32::GRAY);}
-                                if response.hovered()&&ui.input(|i|i.pointer.any_released()){
+                                if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|rect.contains(p))){
                                     if let Some(id)=self.drag.take(){if m.rows.iter().any(|r|r.id==id&&r.slots.contains(&slot)){a.push(Action::Equip(id,slot));}}
                                 }
                             }
@@ -126,7 +126,7 @@ impl Panels{
                             let hit=ui.interact(rect,ui.id().with(("authored_slot",slot)),egui::Sense::hover());
                             ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(115)));
                             if let Some(row)=m.equipped.iter().find(|v|v.0==slot).and_then(|v|m.rows.iter().find(|r|r.id==v.1)){skin.paint_item(ui,&row.section,rect.shrink(2.));}
-                            if hit.hovered()&&ui.input(|i|i.pointer.any_released()){if let Some(id)=self.drag.take(){if m.rows.iter().any(|r|r.id==id&&r.slots.contains(&slot)){a.push(Action::Equip(id,slot));}}}
+                            if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|rect.contains(p))){if let Some(id)=self.drag.take(){if m.rows.iter().any(|r|r.id==id&&r.slots.contains(&slot)){a.push(Action::Equip(id,slot));}}}
                         }
                     }
                     if ui.input(|i|i.pointer.any_released()){self.drag=None;}
