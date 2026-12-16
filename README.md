@@ -242,3 +242,7 @@ Experimental authored space-restrictor volumes, actor zone predicates and named 
 ## 0.24.0 — Native NPC Dialogue, Smart Terrain & Campaign Startup
 
 Experimental exact authored character dialogue bindings, speaker-locked interaction, persistent campaign timers and local story object identity import. Explicit startup Smart Terrain assignments override guessed patrols. See [campaign notes](docs/campaign-0240.md). Manual Windows build only; no compilation or retail test performed.
+
+## 0.25.0 — Persistent Lua Runtime & Full Campaign Initialization
+
+Experimental session-scoped Lua VM, ordered mounted module loading, explicitly selected initializer and native task/zone/story-object/NPC snapshot bindings. The original startup entry is not yet verified; execution is opt-in. See [campaign notes](docs/campaign-0250.md). Windows workflow remains manual-only; no build or retail test run.

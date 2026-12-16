@@ -165,7 +165,7 @@ impl State {
             self.eye=Vec3::from_array(session.player.eye());
             if let Some(e)=self.environment.as_mut(){e.advance(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded);}
             if let Some(live)=self.live.as_mut(){live.advance(dt,session.player.feet,&mut self.meshes,&self.queue);}
-            if let Some(i)=self.inventory.as_mut(){i.campaign_tick(dt,session.player.feet);}
+            if let Some(i)=self.inventory.as_mut(){i.campaign_tick(dt,session.player.feet,self.live.as_ref().map(|l|&l.sim));}
             if let Some(g)=self.grass.as_mut(){g.advance(dt,session,&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler);}
             return;
         }

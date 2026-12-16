@@ -48,6 +48,14 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         println!("XRAY_CAMPAIGN_ZONES: {}; executable_machines={}",campaign.zones.len(),campaign.machines.len());
         println!("XRAY_LEVEL_CHANGERS: authored={}; enabled={}; transfer pending",campaign.changers.len(),campaign.changers.iter().filter(|c|c.enabled).count());
         inv.set_campaign(campaign);
+        match (std::env::var("XRAY_CAMPAIGN_MODULES"),std::env::var("XRAY_CAMPAIGN_ENTRY")){
+            (Ok(modules),Ok(entry))=>match install.campaign_program(&modules,&entry){
+                Ok(program)=>{println!("XRAY_LUA_PROGRAM: modules={}; entry={}",program.modules.len(),program.entry);inv.set_lua_program(program);},
+                Err(e)=>eprintln!("XRAY_LUA_PROGRAM_SKIP: {e}"),
+            },
+            (Err(_),Err(_))=>{},
+            _=>eprintln!("XRAY_LUA_PROGRAM_SKIP: both XRAY_CAMPAIGN_MODULES and XRAY_CAMPAIGN_ENTRY are required"),
+        }
         let live=crate::alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,None)?;
         report(0.68,"placed objects and grass");
         let doors=crate::objects::populate_mode(&install,&level,&mut scene,&mut session,true)?;

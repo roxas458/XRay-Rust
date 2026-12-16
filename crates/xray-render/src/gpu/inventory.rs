@@ -4,13 +4,31 @@ use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool}
 impl InventoryView{
-    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None}}
+    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false}}
     pub fn set_campaign(&mut self,campaign:xray_script::campaign::Runtime){self.campaign=campaign;}
-    pub(super) fn campaign_tick(&mut self,dt:f32,feet:[f32;3]){
+    pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
+    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;}
+    pub(super) fn campaign_tick(&mut self,dt:f32,feet:[f32;3],sim:Option<&xray_alife::Simulation>){
         if let Err(e)=self.campaign.sample_actor(&mut self.story,feet).and_then(|_|self.campaign.update(&mut self.story,dt)){
             eprintln!("XRAY_CAMPAIGN_PAUSED: {e}");self.campaign.machines.clear();
+        }
+        if !self.lua_attempted{
+            self.lua_attempted=true;
+            if let Some(program)=self.lua_program.as_ref(){
+                let npcs=sim.map(xray_script::lua::snapshot).unwrap_or_default();
+                let result=(||->Result<xray_script::lua::persistent::SessionVm,String>{
+                    let mut vm=xray_script::lua::persistent::SessionVm::new()?;
+                    vm.load_program(program,&self.story,&self.campaign,&npcs,feet)?;
+                    vm.initialize(program,&mut self.story,&self.campaign,&npcs,feet)?;
+                    Ok(vm)
+                })();
+                match result{
+                    Ok(vm)=>{self.lua_vm=Some(vm);println!("XRAY_LUA_SESSION: initialized {}",program.entry);},
+                    Err(e)=>eprintln!("XRAY_LUA_SESSION_SKIP: {e}"),
+                }
+            }
         }
         // Do not let state-machine events fill the bounded queue during normal play.
         for e in self.story.drain(){println!("XRAY_STORY: {e:?}");}

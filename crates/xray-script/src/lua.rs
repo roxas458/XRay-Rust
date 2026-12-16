@@ -127,3 +127,6 @@ mod campaign_api_tests{
         assert!(execute_campaign("test",b"xray.give_info('temporary'); xray.give_task('unknown')",&mut s,&[],None,&r).is_err());assert!(!s.has("temporary"));
     }
 }
+
+/// Persistent trusted campaign VM; separate from the one-shot diagnostic API.
+pub mod persistent;
