@@ -45,7 +45,7 @@ impl Machine{
 #[derive(Clone,Debug)]
 pub struct TaskMeta{pub title:String,pub description:String,pub target:String}
 #[derive(Default)]
-pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
+pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
 #[derive(Clone,Debug)]
 pub struct Difficulty{pub name:String,pub factors:BTreeMap<String,f32>}
 #[derive(Clone,Debug)]
@@ -110,3 +110,6 @@ mod branch_tests{
     #[test]fn actions_without_target_remain_active(){let b=parse_branch("{+ready} %+done -ready%").unwrap();assert!(!b.terminal);assert!(b.next.is_none());}
     #[test]fn explicit_nil(){assert!(parse_branch("nil").unwrap().terminal);}
 }
+
+#[derive(Clone,Debug)]
+pub struct LevelChanger{pub name:String,pub position:[f32;3],pub target:String,pub destination:[f32;3],pub enabled:bool,pub game_vertex:u16,pub level_vertex:u32}

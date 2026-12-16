@@ -8,6 +8,7 @@ use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 pub struct AlifeData{
     pub game:GameGraph,pub simulation:Simulation,pub level_id:u8,
     pub squads:usize,pub generated:usize,pub unresolved_squads:usize,pub skipped_objects:usize,
+    pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
 }
 fn list(value:&str)->Vec<String>{value.split(',').map(|s|s.trim().trim_matches('"')).filter(|s|!s.is_empty()).map(str::to_owned).take(16).collect()}
 impl Installation{
@@ -65,11 +66,19 @@ impl Installation{
         let visual_for=|section:&str|field(section,"visual").filter(|s|!s.trim().is_empty())
             .or_else(||field(section,"character_profile").and_then(|id|profiles.get(id.trim()).cloned()))
             .or_else(||profiles.get(section).cloned());
-        let skipped_objects=placed.skipped.len();
+        let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let pos=[h.position.x,h.position.y,h.position.z];
             let node=o.inherited.get_abstract().map(|a|a.level_vertex_id).unwrap_or(NONE);
             let class=o.inherited.get_class();
+            if class==AlifeClass::SeActor&&!h.has_parent()&&actor_custom_data.is_none(){actor_custom_data=o.inherited.get_abstract().map(|a|a.custom_data.clone());}
+            if let AlifeObjectInherited::SeLevelChanger(c)=&o.inherited{
+                let destination=[c.dest_position.x,c.dest_position.y,c.dest_position.z];
+                let target=c.dest_level_name.trim();
+                if changers.len()<256&&!target.is_empty()&&target.len()<=80&&target.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')&&destination.iter().chain(pos.iter()).all(|v|v.is_finite()&&v.abs()<1.0e6){
+                    changers.push(xray_script::campaign::LevelChanger{name:h.name.clone(),position:pos,target:target.to_owned(),destination,enabled:c.enabled!=0,game_vertex:c.dest_game_vertex_id,level_vertex:c.dest_level_vertex_id});
+                }
+            }
             if class==AlifeClass::SeSmartTerrain{
                 if let Some(node)=nav.anchor(node,pos){terrains.push(Terrain{name:h.name.clone(),position:pos,node});}
             }
@@ -149,7 +158,7 @@ impl Installation{
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}");
-        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects})
+        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers})
     }
 }
 #[cfg(test)]

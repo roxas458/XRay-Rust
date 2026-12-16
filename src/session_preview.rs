@@ -30,9 +30,11 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         let mut inv=crate::item_world::attach(&install,&level,&mut scene,session.player.feet)?;
         let data=install.load_alife(&level)?;
         println!("XRAY_ALIFE_IMPORT: squads={}; generated={}; unresolved_squads={}; agents={}",data.squads,data.generated,data.unresolved_squads,data.simulation.agents.len());
-        let mut campaign=install.campaign(&level,&data.game,data.level_id).unwrap_or_else(|e|{eprintln!("XRAY_CAMPAIGN_SKIP: {e}");Default::default()});
+        let mut campaign=install.campaign(&level,&data.game,data.level_id,data.actor_custom_data.as_deref()).unwrap_or_else(|e|{eprintln!("XRAY_CAMPAIGN_SKIP: {e}");Default::default()});
         campaign.difficulty=install.difficulty_profile(difficulty).map_err(|e|eprintln!("XRAY_DIFFICULTY_SKIP: {e}")).ok();
         if let Some(p)=&campaign.difficulty{println!("XRAY_DIFFICULTY: {}; factors={}; gameplay application pending",p.name,p.factors.len());}
+        campaign.changers=data.changers;
+        println!("XRAY_LEVEL_CHANGERS: authored={}; enabled={}; transfer pending",campaign.changers.len(),campaign.changers.iter().filter(|c|c.enabled).count());
         inv.set_campaign(campaign);
         let live=crate::alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,None)?;
         report(0.68,"placed objects and grass");
