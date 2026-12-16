@@ -107,7 +107,10 @@ impl Installation{
                 if c.base.is_combat_cover==0&&!h.has_parent()&&covers.len()<1024&&xray_alife::logic::valid_signal(&h.name)&&!duplicate_covers.contains(&h.name){
                     if covers.contains_key(&h.name){covers.remove(&h.name);duplicate_covers.insert(h.name.clone());}
                     else if let Some(anchor)=nav.anchor(node,pos).filter(|n|nav.position(*n).is_some_and(|p|xray_alife::distance(p,pos)<=1.0)){
-                        if h.direction.y.is_finite(){covers.insert(h.name.clone(),xray_alife::SmartCover{name:h.name.clone(),description:c.base.description.clone(),position:pos,node:anchor,yaw:h.direction.y});}
+                        let m=xrf_visual::VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix();
+                        if m.iter().all(|v|v.is_finite())&&m[8].hypot(m[10])>0.001{
+                            covers.insert(h.name.clone(),xray_alife::SmartCover{name:h.name.clone(),description:c.base.description.clone(),position:pos,node:anchor,yaw:m[8].atan2(m[10])});
+                        }
                     }
                 }
             }

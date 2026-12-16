@@ -119,7 +119,7 @@ impl Simulation{
             if !ids.insert(seed.id){continue;}
             let Some(node)=nav.anchor(seed.node,seed.position) else{continue;};
             let Some(position)=nav.position(node) else{continue;};
-            let patrol=patrols.iter().enumerate().flat_map(|(i,p)|p.nodes.iter().enumerate().map(move |(j,&n)|(i,j,n)))
+            let patrol=patrols.iter().enumerate().filter(|(_,p)|!p.name.starts_with("xrr.cover.")).flat_map(|(i,p)|p.nodes.iter().enumerate().map(move |(j,&n)|(i,j,n)))
                 .filter_map(|(i,j,n)|nav.position(n).map(|p|(i,j,distance(position,p))))
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});

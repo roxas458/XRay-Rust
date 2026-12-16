@@ -67,13 +67,20 @@ impl InventoryView{
         if let Some(sim)=sim{
             for a in &sim.agents{
                 let id=a.seed.id;let now=(a.online,sim.job_arrived(id),sim.active_scheme(id).map(str::to_owned));
-                let old=self.npc_state.insert(id,now.clone()).unwrap_or((false,false,None));
-                for (changed,event) in [(old.0!=now.0,if now.0{"online"}else{"offline"}),(!old.1&&now.1,"job_arrived"),(old.2!=now.2,"scheme_changed")]{
+                let previous=self.npc_state.insert(id,now.clone());let registered=previous.is_none();
+                let old=previous.unwrap_or((false,false,None));
+                for (changed,event) in [(registered,"registered"),(old.0!=now.0,if now.0{"online"}else{"offline"}),(!old.1&&now.1,"job_arrived"),(old.2!=now.2,"scheme_changed")]{
                     if changed{
                         if let Err(e)=self.story.signal(&format!("npc_{event}:{id}")){eprintln!("XRAY_NPC_EVENT_SKIP: {e}");}
                         if self.npc_callback.is_some()&&self.lua_vm.is_some()&&self.npc_events.len()<256{self.npc_events.push_back((id,event));}
                     }
                 }
+            }
+            let removed=self.npc_state.keys().copied().filter(|id|!sim.agents.iter().any(|a|a.seed.id==*id)).collect::<Vec<_>>();
+            for id in removed{
+                self.npc_state.remove(&id);
+                if let Err(e)=self.story.signal(&format!("npc_unregistered:{id}")){eprintln!("XRAY_NPC_EVENT_SKIP: {e}");}
+                if self.npc_callback.is_some()&&self.lua_vm.is_some()&&self.npc_events.len()<256{self.npc_events.push_back((id,"unregistered"));}
             }
             if let (Some(path),Some(vm))=(self.npc_callback.as_ref(),self.lua_vm.as_mut()){
                 if !self.npc_events.is_empty(){

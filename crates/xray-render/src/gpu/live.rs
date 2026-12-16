@@ -5,10 +5,10 @@ use xray_alife::Simulation;
 use xray_game::Motion;
 pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32}
 pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>}
-pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub playback:xray_alife::animation::Playback}
-pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32}
+pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion}
+pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 impl LivePreview{
-    pub(super) fn reset_animations(&mut self){for v in &mut self.visuals{v.playback.clear();v.elapsed=0.;}}
+    pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;}}
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
     pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue){
         self.sim.advance(dt,observer);
@@ -19,15 +19,16 @@ impl LivePreview{
         // allocating or uploading a new model when the player moves.
         let mut candidates=(0..self.sim.agents.len()).filter(|&i|self.sim.agents[i].online).collect::<Vec<_>>();
         candidates.sort_by(|&a,&b|xray_alife::distance(self.sim.agents[a].position,observer).total_cmp(&xray_alife::distance(self.sim.agents[b].position,observer)));
+        self.playbacks.retain(|id,_|self.sim.agents.iter().any(|a|a.seed.id==*id));
         let mut used=std::collections::BTreeSet::new();let mut completed=Vec::new();
         for visual in &mut self.visuals{
             let target=candidates.iter().copied().find(|i|!used.contains(i)&&self.agent_models.get(*i).and_then(Option::as_deref)==Some(visual.key.as_str()));
-            let Some(target)=target else{visual.playback.clear();
+            let Some(target)=target else{
                 for j in 0..visual.model.rest.len(){if let Some(m)=meshes.get_mut(visual.first+j){m.hidden=true;}}
                 continue;
             };
             used.insert(target);
-            if visual.agent!=target{visual.agent=target;visual.elapsed=0.;visual.playback.clear();}
+            if visual.agent!=target{visual.agent=target;visual.elapsed=0.;}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
             visual.elapsed+=elapsed;
@@ -35,10 +36,9 @@ impl LivePreview{
             let mut phase=None;
             let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch)|{
                 let clip=visual.model.named.get(name).filter(|c|!c.frames.is_empty())?;
-                let (fraction,done)=visual.playback.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?;
+                let (fraction,done)=self.playbacks.entry(a.seed.id).or_default().advance(a.seed.id,name,epoch,elapsed,clip.seconds)?;
                 phase=Some(fraction);if done{completed.push(a.seed.id);}Some(clip)
             });
-            if named.is_none(){visual.playback.clear();}
             // Far actors retain playback time even when skipping mesh uploads.
             let far=xray_alife::distance(a.position,observer)>55.;
             if far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}

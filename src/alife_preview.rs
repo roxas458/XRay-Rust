@@ -61,11 +61,11 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
         if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}
         for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=a.position[i];}}}
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
-        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle,playback:Default::default()});
+        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle});
     }
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
-    Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.})
+    Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default()})
 }

@@ -218,7 +218,7 @@ impl SessionVm{
     /// Explicit event adapter, not an original NPC binder. Uses the latest
     /// native context and commits only successful callbacks.
     pub fn npc_event(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],id:u32,event:&str)->Result<(),String>{
-        if !matches!(event,"online"|"offline"|"job_arrived"|"scheme_changed"){return Err("unknown NPC event".into());}
+        if !matches!(event,"registered"|"unregistered"|"online"|"offline"|"job_arrived"|"scheme_changed"){return Err("unknown NPC event".into());}
         self.prepare(story,campaign,npcs,feet,true)?;
         let result=self.function(path).and_then(|f|f.call::<_,()>((id,event)).map_err(err));
         self.context.borrow_mut().writable=false;
