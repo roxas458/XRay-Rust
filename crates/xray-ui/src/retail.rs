@@ -65,7 +65,7 @@ pub fn expand(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>)->Resul
         }
         stack.remove(path);Ok(out)
     }
-    visit(&normalize(path),read,&mut BTreeSet::new(),&mut 0,0)
+    let mut budget=0;visit(&normalize(path),read,&mut BTreeSet::new(),&mut budget,0)
 }
 pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;

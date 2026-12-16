@@ -22,6 +22,17 @@ impl Skin{
             }
         }count
     }
+    pub fn item_icon(&self,ui:&mut egui::Ui,section:&str){
+        let key=format!("item:{}",section.to_ascii_lowercase());
+        let Some(sprite)=self.catalog.sprites.get(&key) else{return;};
+        let Some((tex,w,h))=self.images.get(&sprite.texture) else{return;};
+        let Some(u)=uv(sprite.rect,*w,*h) else{return;};
+        let Some(r)=sprite.rect else{return;};
+        let scale=(72./r.w.max(r.h)).min(1.);
+        let size=Vec2::new(r.w*scale,r.h*scale);
+        let (rect,_)=ui.allocate_exact_size(size,Sense::hover());
+        ui.painter().image(tex.id(),rect,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);
+    }
     pub fn panel_art(&self,ui:&egui::Ui,screen:Screen,canvas:egui::Rect){
         let candidates:&[&str]=match screen{
             Screen::Inventory=>&["actor_menu","ui_inventory"],
@@ -51,8 +62,9 @@ impl Skin{
             layout.pages.get("menu_main_login").or_else(||layout.pages.get("menu_main"))
         }.or_else(||layout.pages.values().find(|v|v.iter().any(|e|kind(&e.name)==Some("load"))))?;
         let controls=entries.iter().filter_map(|e|kind(&e.name).map(|k|(e,k))).collect::<Vec<_>>();
-        if controls.is_empty()||!layout.pictures.iter().any(|p|self.picture(p).is_some()){return None;}
-        let tr=|en,ru|p.settings.language.text(en,ru);
+        if controls.is_empty()||!controls.iter().any(|(_,k)|*k==if main{"new"}else{"resume"})||!layout.pictures.iter().any(|p|self.picture(p).is_some()){return None;}
+        let language=p.settings.language;
+        let tr=|en,ru|language.text(en,ru);
         let mut actions=Vec::new();
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(12,14,12))).show(ctx,|ui|{
             let _=self.backgrounds(ui,"ui_mm_main",canvas);
@@ -66,7 +78,7 @@ impl Skin{
                 let color=if !enabled{Color32::GRAY}else if response.hovered()||response.has_focus(){Color32::from_rgb(222,198,144)}else{Color32::from_rgb(190,190,166)};
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
                 ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);
-                if enabled&&response.clicked(){match *k{
+                if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
                     "new"|"resume"=>p.screen=Screen::Game,"load"=>actions.push(Action::Load),"save"=>actions.push(Action::Save),
                     "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,
                     "dialogue"=>{p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);},_=>{}

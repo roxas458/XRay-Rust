@@ -4,7 +4,7 @@ use egui::{Color32,RichText};
 pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings}
 #[derive(Clone,Debug)]
 pub enum Action{Save,Load,Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
-pub struct Row{pub id:u32,pub name:String,pub grams:u32,pub slots:Vec<u16>}
+pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>}
 pub struct Model{pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool}
 pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen}
 impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main}}}
@@ -65,6 +65,7 @@ impl Panels{
                     ui.heading(tr("Inventory","Инвентарь"));ui.label(format!("{:.2}/{:.2} kg · {} RU",m.weight,m.capacity,m.money));
                     egui::ScrollArea::vertical().max_height(380.).show(ui,|ui|{
                         for row in &m.rows{ui.push_id(row.id,|ui|{ui.horizontal_wrapped(|ui|{
+                            if let Some(skin)=retail{skin.item_icon(ui,&row.section);}
                             ui.label(format!("{}  ·  {:.2} kg",row.name,row.grams as f32/1000.));
                             if ui.button(tr("Drop","Выбросить")).clicked(){a.push(Action::Drop(row.id));}
                             if let Some(&slot)=row.slots.first(){if ui.button(tr("Equip","Экипировать")).clicked(){a.push(Action::Equip(row.id,slot));}}

@@ -96,7 +96,7 @@ impl GameUi{
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
         let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(|v|{
-            let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,name:text(&d.name),grams:d.grams,slots:d.slots.clone()})
+            let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone()})
         }).collect();
         let phrase=self.current.as_ref().and_then(|id|self.config.dialog.as_ref()?.phrases.get(id));
         let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();

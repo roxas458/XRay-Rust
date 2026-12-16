@@ -66,3 +66,19 @@ mod tests{
     use super::*;
     #[test]fn mass_units(){assert_eq!(grams("0.125"),Some(125));assert_eq!(grams("-1"),None);assert_eq!(grams("NaN"),None);}
 }
+
+impl Installation{
+    /// Original UI atlas coordinates only; independent of gameplay definitions.
+    pub fn item_icon_cells(&self,sections:&[String])->Result<BTreeMap<String,[u32;4]>,String>{
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let config=project.system_ltx().map_err(err)?;
+        let mut rows=BTreeMap::new();
+        for section in sections.iter().take(32768){
+            let read=|key:&str|config.ltx.get_from(section,key).and_then(|v|v.trim().parse::<u32>().ok());
+            if let (Some(x),Some(y),Some(w),Some(h))=(read("inv_grid_x"),read("inv_grid_y"),read("inv_grid_width"),read("inv_grid_height")){
+                if x<128&&y<128&&(1..=16).contains(&w)&&(1..=16).contains(&h){rows.insert(section.clone(),[x,y,w,h]);}
+            }
+        }
+        Ok(rows)
+    }
+}

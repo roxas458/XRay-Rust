@@ -61,3 +61,9 @@ impl InventoryView{
     }
     pub(super) fn clear_last(&mut self){self.last=None;}
 }
+
+impl InventoryView{
+    pub fn item_sections(&self)->Vec<String>{
+        self.inventory.items().map(|i|i.section.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    }
+}
