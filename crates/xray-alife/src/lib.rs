@@ -108,7 +108,10 @@ pub struct Job{pub name:String,pub terrain:u32,pub section:String,pub patrol:usi
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Group{pub key:u32,pub members:Vec<u32>,pub online:usize}
 pub mod logic;
-pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
+pub mod animation;
+#[derive(Clone,Debug)]
+pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
+pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -121,7 +124,7 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{nav,terrains,patrols,agents,accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,pending_signals:HashMap::new()}
+        Self{nav,terrains,patrols,agents,covers:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,pending_signals:HashMap::new()}
     }
     /// Keep a starting agent associated with its authored smart terrain.
     pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
@@ -180,7 +183,10 @@ impl Simulation{
             let mut next=j;
             if p.nodes[j]==a.node{
                 if let Some((_,to))=p.links.iter().find(|(from,to)|*from==j&&*to<p.nodes.len()){next=*to;}
-                else{a.pause=2.;a.behavior=Behavior::AssignedJob;return;}
+                else{
+                    if let Some(cover)=state.and_then(|s|s.cover.as_ref()).and_then(|n|self.covers.get(n)){a.yaw=cover.yaw;}
+                    a.pause=2.;a.behavior=Behavior::AssignedJob;return;
+                }
             }
             if let Some(route)=self.nav.route(a.node,p.nodes[next],12_000){
                 if route.len()>1{a.route=route;a.cursor=1;a.patrol=Some((path,next));a.behavior=Behavior::AssignedJob;return;}

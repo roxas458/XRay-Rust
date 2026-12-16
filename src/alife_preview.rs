@@ -32,7 +32,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 let count:usize=parts.iter().map(|p|p.positions.len()).sum();
                 if count==0||count>100_000{return None;}
                 let rest=parts.iter().map(|p|p.positions.clone()).collect();
-                let mut clips=[None,None,None];
+                let mut clips=[None,None,None];let mut named=BTreeMap::new();
                 for (i,name) in ["auto-idle","auto-walk","auto-run"].iter().enumerate(){
                     if frame_bytes>=32*1024*1024{break;}
                     let Ok(animation)=install.animate(&path,name) else{continue;};
@@ -42,7 +42,16 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     frame_bytes+=bytes;baked_clips+=1;
                     clips[i]=Some(Clip{frames:animation.frames,seconds:animation.seconds});
                 }
-                Some((Arc::new(parts),Arc::new(Model{rest,clips})))
+                let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
+                for name in names.into_iter().take(16){
+                    if frame_bytes>=32*1024*1024{break;}
+                    let Ok(animation)=install.animate(&path,&name)else{continue;};
+                    if animation.name!=name||animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
+                    let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
+                    if frame_bytes+bytes>32*1024*1024{continue;}
+                    frame_bytes+=bytes;baked_clips+=1;named.insert(name,Clip{frames:animation.frames,seconds:animation.seconds});
+                }
+                Some((Arc::new(parts),Arc::new(Model{rest,clips,named})))
             })();
             models.insert(path.clone(),value);
         }
@@ -52,7 +61,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
         if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}
         for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=a.position[i];}}}
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
-        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle});
+        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle,playback:Default::default()});
     }
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.

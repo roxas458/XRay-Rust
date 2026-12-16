@@ -264,3 +264,7 @@ Experimental reachable NPC logic states, simple info/timer transitions, stationa
 ## 0.29.0 — Native Object Registry & Advanced NPC Scheme Integration
 
 Indexed Lua NPC registry, offline object lookup and scoped native on_signal transitions from explicit trusted Lua events. See [runtime notes](docs/alife-0290.md). Manual Windows build only; no compilation or retail test performed.
+
+## 0.30.0 — Native Smart Cover, Animation State Manager & NPC Binder
+
+Experimental non-combat smart-cover anchors, exact animpoint navigation projection, named remark OMF clips and real playback-clock anim_end events. See [runtime notes](docs/alife-0300.md). Manual Windows build only; no compilation or retail test performed.

@@ -75,7 +75,7 @@ impl GameUi{
         for d in &mut s.doors{d.open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;}
         s.apply_door_visuals();
         let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.restore_timers(&i.story,&data.campaign_timers)?;i.campaign.rebase_actor(data.feet)?;i.reset_lua();i.clear_last();i.refresh(&mut s.meshes,&s.queue);
-        let sim=&mut s.live.as_mut().unwrap().sim;sim.restore_nodes(&data.npc_nodes)?;sim.restore_logic(&data.npc_logic)?;
+        let live=s.live.as_mut().unwrap();live.sim.restore_nodes(&data.npc_nodes)?;live.sim.restore_logic(&data.npc_logic)?;live.reset_animations();
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
         self.panels.settings=data.settings;self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())

@@ -5,17 +5,17 @@ use std::collections::{BTreeMap,BTreeSet,HashMap};
 #[derive(Clone,Debug)]
 pub struct Rule{pub target:String,pub after:f32,pub required:Vec<String>,pub absent:Vec<String>,pub signal:Option<String>}
 #[derive(Clone,Debug)]
-pub struct State{pub patrol:Option<usize>,pub rules:Vec<Rule>}
+pub struct State{pub patrol:Option<usize>,pub rules:Vec<Rule>,pub cover:Option<String>,pub animation:Option<String>}
 #[derive(Clone,Debug)]
 pub struct Scheme{pub initial:String,pub states:BTreeMap<String,State>}
 #[derive(Clone,Debug)]
-pub(super) struct Active{pub state:String,pub age:f32}
+pub(super) struct Active{pub state:String,pub age:f32,pub epoch:u64}
 pub type SavedLogic=Vec<(u32,String,String,f32)>;
 pub fn valid_signal(s:&str)->bool{!s.is_empty()&&s.len()<=96&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')}
 impl Scheme{
     pub fn valid(&self,paths:usize)->bool{
         !self.states.is_empty()&&self.states.len()<=64&&self.states.contains_key(&self.initial)&&
-        self.states.iter().all(|(id,s)|!id.is_empty()&&id.len()<=128&&s.patrol.is_none_or(|i|i<paths)&&s.rules.len()<=32&&s.rules.iter().all(|r|
+        self.states.iter().all(|(id,s)|!id.is_empty()&&id.len()<=128&&s.patrol.is_none_or(|i|i<paths)&&s.cover.as_deref().is_none_or(valid_signal)&&s.animation.as_deref().is_none_or(super::animation::valid_name)&&s.rules.len()<=32&&s.rules.iter().all(|r|
             self.states.contains_key(&r.target)&&r.after.is_finite()&&(0.0..=1.0e9).contains(&r.after)&&r.required.len()+r.absent.len()<=16&&r.signal.as_deref().is_none_or(valid_signal)))
     }
 }
@@ -24,10 +24,20 @@ impl Simulation{
         self.logic=schemes.into_iter().filter(|(k,s)|s.valid(self.patrols.len())&&self.jobs.iter().any(|j|j.terrain==k.0&&j.name==k.1)).collect();
         self.active_logic.clear();self.pending_signals.clear();self.logic_elapsed=0.;
         let ids=self.agents.iter().map(|a|a.seed.id).collect::<Vec<_>>();
-        for id in ids{if let Some(job)=self.job(id){if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){let state=s.initial.clone();self.active_logic.insert(id,Active{state,age:0.});}}}
+        for id in ids{if let Some(job)=self.job(id){if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){let state=s.initial.clone();self.active_logic.insert(id,Active{state,age:0.,epoch:0});}}}
         self.active_logic.len()
     }
     pub fn active_scheme(&self,id:u32)->Option<&str>{self.active_logic.get(&id).map(|a|a.state.as_str())}
+    pub fn animation_names(&self,id:u32)->Vec<String>{
+        let Some(j)=self.job(id)else{return Vec::new();};
+        self.logic.get(&(j.terrain,j.name.clone())).map(|s|s.states.values().filter_map(|s|s.animation.clone()).collect::<BTreeSet<_>>().into_iter().collect()).unwrap_or_default()
+    }
+    pub fn active_animation(&self,id:u32)->Option<(&str,u64)>{
+        let j=self.job(id)?;let a=self.active_logic.get(&id)?;
+        let state=self.logic.get(&(j.terrain,j.name.clone()))?.states.get(&a.state)?;
+        let name=state.animation.as_deref()?;
+        Some((name,a.epoch))
+    }
     /// Queue a signal only for an active state's authored signal rule.
     /// No animation or patrol completion signals are fabricated.
     pub fn queue_signal(&mut self,id:u32,signal:&str)->bool{
@@ -55,7 +65,7 @@ impl Simulation{
             if !self.nav.position(agent.node).is_some_and(|p|distance(p,agent.position)<0.001){continue;}
             let Some(state)=scheme.states.get(&active.state)else{continue;};
             let Some(rule)=state.rules.iter().find(|r|active.age>=r.after&&r.required.iter().all(|k|has(k))&&r.absent.iter().all(|k|!has(k))&&r.signal.as_ref().is_none_or(|s|self.pending_signals.get(&id).is_some_and(|p|p.contains(s))))else{continue;};
-            active.state=rule.target.clone();active.age=0.;self.pending_signals.remove(&id);
+            active.state=rule.target.clone();active.age=0.;active.epoch=active.epoch.wrapping_add(1);self.pending_signals.remove(&id);
             agent.patrol=scheme.states[&active.state].patrol.map(|p|(p,0));agent.route.clear();agent.cursor=0;agent.pause=0.;
         }
     }
@@ -81,7 +91,7 @@ impl Simulation{
             let Some(s)=self.logic.get(&(j.terrain,j.name.clone()))else{continue;};
             let (state,age)=rows.iter().find(|r|r.0==id).map(|r|(r.2.clone(),r.3)).unwrap_or_else(||(s.initial.clone(),0.));
             a.patrol=s.states[&state].patrol.map(|p|(p,self.patrols[p].nodes.iter().position(|n|*n==a.node).unwrap_or(0)));
-            a.route.clear();a.cursor=0;a.pause=0.;self.active_logic.insert(id,Active{state,age});
+            a.route.clear();a.cursor=0;a.pause=0.;self.active_logic.insert(id,Active{state,age,epoch:0});
         }Ok(())
     }
 }
@@ -93,7 +103,7 @@ mod tests{
         let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[0,NONE,NONE,NONE]}]).unwrap();
         let mut s=Simulation::new(n,vec![Terrain{name:"home".into(),position:[0.;3],node:0}],vec![Patrol{name:"walk".into(),nodes:vec![0,1],links:vec![(0,1)]}],vec![Seed{id:1,squad:None,section:"npc".into(),visual:None,position:[0.;3],node:0}]);
         s.assign_terrain(1,0);s.install_jobs(vec![Job{name:"j".into(),terrain:0,section:"npc".into(),patrol:0,priority:1}]);
-        let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),rules:vec![Rule{target:"remark@wait".into(),after:0.5,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,rules:vec![]})].into_iter().collect()};
+        let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),cover:None,animation:None,rules:vec![Rule{target:"remark@wait".into(),after:0.5,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,cover:None,animation:None,rules:vec![]})].into_iter().collect()};
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
     }
     #[test]fn conditional_transition_and_save(){let mut s=sim();s.update_logic(0.25,|_|true);let save=s.logic_snapshot();let mut t=sim();t.restore_logic(&save).unwrap();t.update_logic(0.25,|_|false);assert_eq!(t.active_scheme(1),Some("walker@start"));t.update_logic(0.25,|_|true);assert_eq!(t.active_scheme(1),Some("remark@wait"));for _ in 0..30{t.advance(0.1,[0.;3]);}assert_eq!(t.agents[0].position,[0.;3]);}

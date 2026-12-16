@@ -51,7 +51,7 @@ impl Installation{
             let links=p.links.iter().flat_map(|l|l.links.iter().map(move |(to,_)|(l.index as usize,*to as usize))).filter(|(a,b)|*a<ids.len()&&*b<ids.len()).collect();
             patrols.push(Patrol{name:p.name,nodes:ids,links});
         }
-        let mut terrains=Vec::new();
+        let mut terrains=Vec::new();let mut covers=std::collections::BTreeMap::new();let mut duplicate_covers=std::collections::BTreeSet::new();
         let mut seeds=Vec::new();
         let mut squads=0;let mut generated=0;let mut unresolved_squads=0;
         // Real section names and visual fields, read through the mounted config tree.
@@ -101,6 +101,14 @@ impl Installation{
                 let target=c.dest_level_name.trim();
                 if changers.len()<256&&!target.is_empty()&&target.len()<=80&&target.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')&&destination.iter().chain(pos.iter()).all(|v|v.is_finite()&&v.abs()<1.0e6){
                     changers.push(xray_script::campaign::LevelChanger{name:h.name.clone(),position:pos,target:target.to_owned(),destination,enabled:c.enabled!=0,game_vertex:c.dest_game_vertex_id,level_vertex:c.dest_level_vertex_id});
+                }
+            }
+            if let AlifeObjectInherited::SeSmartCover(c)=&o.inherited{
+                if c.base.is_combat_cover==0&&!h.has_parent()&&covers.len()<1024&&xray_alife::logic::valid_signal(&h.name)&&!duplicate_covers.contains(&h.name){
+                    if covers.contains_key(&h.name){covers.remove(&h.name);duplicate_covers.insert(h.name.clone());}
+                    else if let Some(anchor)=nav.anchor(node,pos).filter(|n|nav.position(*n).is_some_and(|p|xray_alife::distance(p,pos)<=1.0)){
+                        if h.direction.y.is_finite(){covers.insert(h.name.clone(),xray_alife::SmartCover{name:h.name.clone(),description:c.base.description.clone(),position:pos,node:anchor,yaw:h.direction.y});}
+                    }
                 }
             }
             if class==AlifeClass::SeSmartTerrain{
@@ -186,8 +194,14 @@ impl Installation{
             }else{eprintln!("XRAY_ALIFE_START: missing section {start_section}");}
         }else{eprintln!("XRAY_ALIFE_START: simulation.ltx unavailable");}
         println!("XRAY_ALIFE_START: smart_terrains={}; authored_squads={squads}; startup_agents={startup}; unresolved={startup_missing}; total_seeds={}",terrains.len(),seeds.len());
-        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols);
-        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
+                // Cover navigation anchors are derived from real spawn records, not
+        // synthetic world positions. One-node paths never invent graph edges.
+        let mut cover_paths=std::collections::BTreeMap::new();
+        for (name,cover) in &covers{
+            let i=patrols.len();patrols.push(Patrol{name:format!("xrr.cover.{name}"),nodes:vec![cover.node],links:vec![]});cover_paths.insert(name.clone(),i);
+        }
+        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths);
+        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
@@ -224,7 +238,7 @@ fn exact_suitable(value:&str)->Option<&str>{
 impl Installation{
     /// Initial walker-only jobs with an exact NPC-name condition and an
     /// unambiguous original path. No dynamic scheme or suitability guessing.
-    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol])->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
+    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol],cover_paths:&std::collections::BTreeMap<String,usize>)->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
         let Ok(project)=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default())else{return Default::default();};
         let mut jobs=Vec::new();let mut schemes=std::collections::HashMap::new();let mut inspected=0usize;
         for terrain in terrains.iter().take(512){
@@ -240,13 +254,16 @@ impl Installation{
                 let Ok(c)=project.config_path(&path).and_then(|p|project.read_resolution(&p))else{continue;};
                 let logic=format!("logic@{key}");
                 let Some(section)=c.ltx.get_from(&logic,"suitable").and_then(exact_suitable)else{continue;};
-                let Some(active)=c.ltx.get_from(&logic,"active").map(str::trim).filter(|v|v.starts_with("walker@"))else{continue;};
-                // This is an initial locomotion projection only; later
-                // scripted transitions and non-walker schemes are not executed.
-                let Some(walk)=c.ltx.get_from(active,"path_walk").map(str::trim).filter(|v|safe_component(v))else{continue;};
-                let qualified=format!("{}_{walk}",terrain.name);
-                let mut matches=patrols.iter().enumerate().filter(|(_,p)|p.name==qualified||p.name==walk);
-                let Some((patrol,_))=matches.next()else{continue;};if matches.next().is_some(){continue;}
+                let Some(active)=c.ltx.get_from(&logic,"active").map(str::trim).filter(|v|v.starts_with("walker@")||v.starts_with("camper@")||v.starts_with("animpoint@"))else{continue;};
+                let patrol=if active.starts_with("animpoint@"){
+                    let Some(name)=c.ltx.get_from(active,"cover_name").map(str::trim)else{continue;};
+                    let Some(&i)=cover_paths.get(name)else{continue;};i
+                }else{
+                    let Some(walk)=c.ltx.get_from(active,"path_walk").map(str::trim).filter(|v|safe_component(v))else{continue;};
+                    let qualified=format!("{}_{walk}",terrain.name);
+                    let mut matches=patrols.iter().enumerate().filter(|(_,p)|p.name==qualified||p.name==walk);
+                    let Some((i,_))=matches.next()else{continue;};if matches.next().is_some(){continue;}i
+                };
                 let Some(priority)=c.ltx.get_from(&logic,"prior").and_then(|v|v.trim().parse::<i32>().ok())else{continue;};
                 jobs.push(xray_alife::Job{name:key.to_owned(),terrain:terrain.node,section:section.to_owned(),patrol,priority});
                 // Walk the reachable subset only. Unsupported transitions
@@ -257,6 +274,7 @@ impl Installation{
                     if states.len()>=64{valid=false;break;}
                     let Some(rows)=c.ltx.section(&state)else{valid=false;break;};
                     let kind=state.split('@').next().unwrap_or("");
+                    let mut cover=None;let mut animation=None;
                     let path=match kind{
                         "walker"|"camper"=>{
                             let Some(walk)=c.ltx.get_from(&state,"path_walk").map(str::trim).filter(|v|safe_component(v))else{valid=false;break;};
@@ -264,7 +282,15 @@ impl Installation{
                             let mut found=patrols.iter().enumerate().filter(|(_,p)|p.name==qualified||p.name==walk);
                             let Some((i,_))=found.next()else{valid=false;break;};if found.next().is_some(){valid=false;break;}Some(i)
                         },
-                        "remark"=>None,
+                        "remark"=>{
+                            // Only exact motion names are used by the renderer;
+                            // retail logical state aliases are not guessed.
+                            animation=c.ltx.get_from(&state,"anim").map(str::trim).filter(|n|xray_alife::animation::valid_name(n)).map(str::to_owned);None
+                        },
+                        "animpoint"=>{
+                            let Some(name)=c.ltx.get_from(&state,"cover_name").map(str::trim)else{valid=false;break;};
+                            let Some(&i)=cover_paths.get(name)else{valid=false;break;};cover=Some(name.to_owned());Some(i)
+                        },
                         _=>{valid=false;break;}
                     };
                     let mut rules=Vec::new();
@@ -274,7 +300,7 @@ impl Installation{
                         if rules.len()>=32{valid=false;break;}pending.push(rule.target.clone());rules.push(rule);
                     }
                     if !valid{break;}
-                    states.insert(state,xray_alife::logic::State{patrol:path,rules});
+                    states.insert(state,xray_alife::logic::State{patrol:path,rules,cover,animation});
                 }
                 if valid{let scheme=xray_alife::logic::Scheme{initial:active.to_owned(),states};if scheme.valid(patrols.len()){schemes.insert((terrain.node,key.to_owned()),scheme);}}
             }
