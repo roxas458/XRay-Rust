@@ -24,6 +24,7 @@ impl Panels{
                     ui.label(format!("{:.1}/{:.1} kg · {} RU",m.weight,m.capacity,m.money));
                 });
             });}
+            if let Some(skin)=retail{egui::Area::new(egui::Id::new("map_preview")).anchor(egui::Align2::LEFT_TOP,[14.,14.]).interactable(false).show(ctx,|ui|{skin.map(ui,m,egui::vec2(150.,150.));});}
             let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("crosshair")));
             let p=ctx.screen_rect().center();
             for (x,y) in [(egui::vec2(-7.,0.),egui::vec2(-2.,0.)),(egui::vec2(2.,0.),egui::vec2(7.,0.)),(egui::vec2(0.,-7.),egui::vec2(0.,-2.)),(egui::vec2(0.,2.),egui::vec2(0.,7.))]{painter.line_segment([p+x,p+y],egui::Stroke::new(1.5,Color32::LIGHT_GRAY));}
@@ -110,7 +111,7 @@ impl Panels{
                     if ui.button(tr("Close","Закрыть")).clicked(){self.screen=Screen::Game;}
                 },
                 Screen::Pda=>{
-                    ui.heading("PDA");ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
+                    ui.heading("PDA");if let Some(skin)=retail{skin.map(ui,m,egui::vec2(320.,200.));}ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
                     ui.separator();ui.heading(tr("Task journal","Журнал заданий"));
                     egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{
                         if m.tasks.is_empty(){ui.label(tr("No active or recorded tasks","Нет зарегистрированных заданий"));}

@@ -268,3 +268,18 @@ impl Installation {
         xrf_xml::XmlEngineSource::decode(&self.read(path,4*1024*1024)?).map_err(err)
     }
 }
+
+impl Installation{
+    pub fn mounted_paths(&self)->Vec<String>{self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).collect()}
+    pub fn level_map_resource(&self,level:&str)->Result<(String,[f32;4]),String>{
+        use xrf_ltx_project::{LtxProject,LtxProjectOptions};
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let config=project.config_path("game_maps_single.ltx").and_then(|p|project.read_resolution(&p)).map_err(err)?;
+        let bounds=config.ltx.get_from(level,"bound_rect").ok_or("map bounds missing")?.split(',').map(|s|s.trim().parse::<f32>().map_err(|_|"invalid map bounds")).collect::<Result<Vec<_>,_>>()?;
+        let bounds:[f32;4]=bounds.try_into().map_err(|_|"map rectangle needs four coordinates")?;
+        if bounds.iter().any(|v|!v.is_finite())||bounds[2]<=bounds[0]||bounds[3]<=bounds[1]{return Err("invalid map bounds".into());}
+        let reference=config.ltx.get_from(level,"texture").ok_or("map texture missing")?;
+        let r=self.search.resolve(xrf_vfs::XrayAssetType::Dds,reference).map_err(err)?;
+        Ok((r.get_asset().ok_or("map texture not found")?.get_logical_path().as_str().to_owned(),bounds))
+    }
+}

@@ -1,14 +1,14 @@
 use kira::{manager::{AudioManager,AudioManagerSettings,backend::DefaultBackend},spatial::{scene::{SpatialSceneHandle,SpatialSceneSettings},emitter::{EmitterHandle,EmitterSettings},listener::{ListenerHandle,ListenerSettings}},sound::{PlaybackState,static_sound::StaticSoundHandle},tween::Tween};
 use crate::Bank;
 
-pub struct Audio{manager:AudioManager<DefaultBackend>,scene:SpatialSceneHandle,listener:ListenerHandle,voices:Vec<(StaticSoundHandle,Option<EmitterHandle>)>}
+pub struct Audio{manager:AudioManager<DefaultBackend>,scene:SpatialSceneHandle,listener:ListenerHandle,voices:Vec<(StaticSoundHandle,Option<EmitterHandle>)>,menu:Option<StaticSoundHandle>}
 fn vector(p:[f32;3])->mint::Vector3<f32>{mint::Vector3{x:p[0],y:p[1],z:-p[2]}}
 impl Audio{
     pub fn new()->Result<Self,String>{
         let mut manager=AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).map_err(|e|format!("{e:?}"))?;
         let mut scene=manager.add_spatial_scene(SpatialSceneSettings::default()).map_err(|e|format!("{e:?}"))?;
         let listener=scene.add_listener(vector([0.;3]),mint::Quaternion{v:mint::Vector3{x:0.,y:0.,z:0.},s:1.},ListenerSettings::default()).map_err(|e|format!("{e:?}"))?;
-        Ok(Self{manager,scene,listener,voices:Vec::new()})
+        Ok(Self{manager,scene,listener,voices:Vec::new(),menu:None})
     }
     pub fn listener(&mut self,p:[f32;3],yaw:f32){
         self.listener.set_position(vector(p),Tween::default());
@@ -25,5 +25,16 @@ impl Audio{
         if let Some(e)=&emitter{data=data.output_destination(e);}
         let handle=self.manager.play(data).map_err(|e|format!("{e:?}"))?;
         self.voices.push((handle,emitter));Ok(())
+    }
+}
+
+impl Audio{
+    pub fn menu(&mut self,bank:&Bank,music:Option<&str>,click:Option<&str>,active:bool,changed:bool,volume:f64){
+        if !active{if let Some(mut h)=self.menu.take(){h.stop(Tween::default());}return;}
+        if self.menu.as_ref().is_none_or(|h|h.state()==PlaybackState::Stopped){
+            self.menu=music.and_then(|k|bank.get(k)).and_then(|d|self.manager.play(d.volume(volume.clamp(0.,0.5))).ok());
+        }
+        if let Some(h)=self.menu.as_mut(){h.set_volume(volume.clamp(0.,0.5),Tween::default());}
+        if changed{if let Some(k)=click{let _=self.play(bank,k,None,volume);}}
     }
 }

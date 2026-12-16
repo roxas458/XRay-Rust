@@ -16,10 +16,10 @@ pub struct MenuEntry{pub name:String,pub caption:String}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
+    pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
 }
 #[derive(Default)]
-pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>}
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
@@ -84,7 +84,7 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),pictures:vec![],anchors:BTreeMap::new(),menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),pictures:vec![],anchors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
         if let Some(rect)=rectangle(n){
@@ -103,6 +103,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
                 }
             }
         }
+        if tag=="button"||tag=="text"{if let Some(font)=n.attribute("font"){if l.font.is_none(){l.font=Some(font.to_owned());}}}
         if tag=="button"{if let Some(h)=attr(n,"h").filter(|h|*h>=10.&&*h<=100.){l.row_height=h;}}
         if tag.starts_with("menu_"){
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
@@ -139,4 +140,57 @@ mod tests{
     #[test]fn include_cycle(){assert!(expand("configs/ui/test.xml",&mut |_|Ok("#include \"test.xml\"".into())).is_err());}
     #[test]fn traversal(){assert!(texture_path("ui/../test").is_none());assert!(expand("configs/ui/test.xml",&mut |_|Ok("#include \"../test.xml\"".into())).is_err());}
     #[test]fn invalid_crop(){assert!(uv(Some(Rect{x:90.,y:0.,w:20.,h:1.}),100,100).is_none());}
+}
+
+
+#[derive(Clone,Debug)]
+pub struct BitmapFont{pub texture:String,pub height:f32,pub glyphs:BTreeMap<char,Rect>}
+#[derive(Clone,Debug)]
+pub struct MapImage{pub texture:String,pub bounds:[f32;4]}
+impl MapImage{
+    pub fn position(&self,p:[f32;3])->Option<[f32;2]>{
+        let [x0,z0,x1,z1]=self.bounds;
+        if !self.bounds.iter().chain(p.iter()).all(|v|v.is_finite())||x1<=x0||z1<=z0{return None;}
+        let u=(p[0]-x0)/(x1-x0);let v=1.-(p[2]-z0)/(z1-z0);
+        ((0.0..=1.).contains(&u)&&(0.0..=1.).contains(&v)).then_some([u,v])
+    }
+}
+/// Interpret authored multibyte and legacy symbol coordinates. Legacy fonts
+/// use Windows-1251 for Cyrillic; ASCII is shared across both variants.
+pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
+    if source.len()>2*1024*1024{return Err("font metadata exceeds limit".into());}
+    let mut group="";let mut rows=BTreeMap::<u32,[f32;3]>::new();let mut height=0.;let mut unicode=false;
+    for line in source.lines(){
+        let line=line.split(';').next().unwrap_or("").trim();
+        if line.starts_with('[')&&line.ends_with(']'){group=&line[1..line.len()-1];continue;}
+        if group!="symbol_coords"&&group!="mb_symbol_coords"{continue;}
+        let Some((k,v))=line.split_once('=')else{continue;};
+        if group=="mb_symbol_coords"{unicode=true;}
+        if k.trim()=="height"{height=v.trim().parse::<f32>().unwrap_or(0.);continue;}
+        let Ok(id)=k.trim().parse::<u32>()else{continue;};
+        let values=v.split(',').filter_map(|s|s.trim().parse::<f32>().ok()).collect::<Vec<_>>();
+        if values.len()==3&&rows.len()<65536{rows.insert(id,[values[0],values[1],values[2]]);}
+    }
+    if !height.is_finite()||!(1.0..=256.).contains(&height){return Err("invalid bitmap font height".into());}
+    let mut glyphs=BTreeMap::new();
+    for (id,[x,y,right]) in rows{
+        let code=if unicode||id<128{id}else if (192..=255).contains(&id){0x410+id-192}else if id==168{0x401}else if id==184{0x451}else{continue;};
+        let r=Rect{x,y,w:right-x+if unicode{1.}else{0.},h:height};
+        if r.valid()&&x>=0.&&y>=0.{if let Some(ch)=char::from_u32(code){glyphs.insert(ch,r);}}
+    }
+    if glyphs.is_empty(){return Err("no valid glyphs".into());}
+    Ok(BitmapFont{texture,height,glyphs})
+}
+pub fn menu_audio(text:&str)->Result<(Vec<String>,Option<String>),String>{
+    let s=wrapped(text)?;let doc=Document::parse(&s).map_err(|e|e.to_string())?;
+    let Some(n)=doc.descendants().find(|n|n.has_tag_name("menu_sound"))else{return Ok((vec![],None));};
+    let read=|n:Node<'_, '_>|n.text().map(str::trim).filter(|s|!s.is_empty()&&s.len()<256&&!s.contains(':')&&!s.contains("..")).map(str::to_owned);
+    Ok((n.children().filter(|n|n.has_tag_name("menu_music")).filter_map(read).take(16).collect(),n.children().find(|n|n.has_tag_name("whell_click")).and_then(read)))
+}
+#[cfg(test)]
+mod fidelity_tests{
+    use super::*;
+    #[test]fn font_coordinates(){let f=bitmap_font("f".into(),"[mb_symbol_coords]\nheight=16\n01041=2,4,9").unwrap();assert_eq!(f.glyphs[&'Б'].w,8.);}
+    #[test]fn map_axis(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,200.]};assert_eq!(m.position([25.,9.,150.]),Some([0.25,0.25]));assert!(m.position([-1.,0.,0.]).is_none());}
+    #[test]fn sound_tags(){let (m,c)=menu_audio("<menu_sound><menu_music>music/test</menu_music><whell_click>ui/click</whell_click></menu_sound>").unwrap();assert_eq!(m,vec!["music/test"]);assert_eq!(c.as_deref(),Some("ui/click"));}
 }

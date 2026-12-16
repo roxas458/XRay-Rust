@@ -1,7 +1,7 @@
 //! Mount the retail UI from the user's existing game, never from bundled assets.
 use xray_rust::{render::{Texture,gpu::ui::RetailAssets},ui::retail::{Catalog,expand,parse_atlas,parse_layout},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
 use std::collections::BTreeMap;
-pub fn load(install:&Installation,sections:&[String])->RetailAssets{
+pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     let paths=install.ui_paths();
     let mut catalog=Catalog::default();
     let mut failed=0usize;
@@ -12,12 +12,12 @@ pub fn load(install:&Installation,sections:&[String])->RetailAssets{
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
-    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_load_dlg"];
+    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_load_dlg","pda","pda_16","pda_wnd","pda_wnd_16","map_wnd","map_wnd_16"];
     for name in names{
         let p=format!("configs\\ui\\{name}.xml");
         if !paths.iter().any(|v|norm(v)==p){continue;}
         match expand(&p,&mut |p|install.ui_source(p)).and_then(|s|parse_layout(&p,&s)){
-            Ok(layout)=>{println!("XRAY_UI_LAYOUT: {name}; pictures={}; anchors={}; pages={}",layout.pictures.len(),layout.anchors.len(),layout.pages.len());catalog.layouts.insert(name.to_owned(),layout);},
+            Ok(layout)=>{if name.starts_with("ui_mm_main")&&catalog.menu_sounds.is_empty(){if let Ok(source)=expand(&p,&mut |p|install.ui_source(p)){if let Ok((music,click))=xray_rust::ui::retail::menu_audio(&source){catalog.menu_sounds=music;catalog.click_sound=click;}}}println!("XRAY_UI_LAYOUT: {name}; pictures={}; anchors={}; pages={}",layout.pictures.len(),layout.anchors.len(),layout.pages.len());catalog.layouts.insert(name.to_owned(),layout);},
             Err(e)=>{failed+=1;println!("XRAY_UI_SKIP: {p}: {e}");}
         }
     }
@@ -28,11 +28,33 @@ pub fn load(install:&Installation,sections:&[String])->RetailAssets{
             catalog.sprites.insert(format!("item:{}",section.to_ascii_lowercase()),Sprite{texture:icon_path.into(),rect:Some(Rect{x:(x*50) as f32,y:(y*50) as f32,w:(w*50) as f32,h:(h*50) as f32})});
         }
     }
+    let mounted=install.mounted_paths();
+    // Resolve only the declared menu font, no fabricated glyphs.
+    if let Some(font)=catalog.layouts.get("ui_mm_main").or_else(||catalog.layouts.get("ui_mm_main_16")).and_then(|l|l.font.as_ref()){
+        let leaf=font.trim().to_ascii_lowercase();
+        let wanted=if leaf.starts_with("ui_"){leaf}else{format!("ui_{leaf}")};
+        for ini in mounted.iter().filter(|p|{
+            let n=norm(p);n.starts_with("textures\\")&&n.rsplit('\\').next().is_some_and(|s|s==format!("{wanted}.ini")||s==format!("{wanted}_rus.ini"))
+        }).take(8){
+            let path=ini[..ini.len()-4].to_owned()+".dds";
+            let Ok(source)=install.read(ini,2*1024*1024)else{continue;};
+            let Ok(source)=String::from_utf8(source)else{continue;};
+            if let Ok(font)=xray_rust::ui::retail::bitmap_font(norm(&path),&source){catalog.menu_font=Some(font);break;}
+        }
+    }
+    let cursor="textures\\ui\\ui_ani_cursor.dds";
+    if mounted.iter().any(|p|norm(p)==cursor){
+        catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
+    }
+    if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}
     let mut images=BTreeMap::new();let mut bytes=0usize;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
     // Menu first, then the remaining HUD and panel resources.
     let menu=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
     if catalog.sprites.values().any(|s|s.texture==icon_path)&&!wanted.iter().any(|s|s==icon_path){wanted.push(icon_path.to_owned());}
+    for extra in [catalog.menu_font.as_ref().map(|f|f.texture.clone()),catalog.map.as_ref().map(|m|m.texture.clone()),catalog.sprites.get("retail_cursor").map(|s|s.texture.clone())].into_iter().flatten(){
+        if !wanted.contains(&extra){wanted.push(extra);}
+    }
     wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path{1}else{2});
     for path in wanted.into_iter().take(128){
         match install.read(&path,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
@@ -45,5 +67,12 @@ pub fn load(install:&Installation,sections:&[String])->RetailAssets{
         }
     }
     println!("XRAY_RETAIL_UI: layouts={}; sprites={}; textures={}; rgba_bytes={bytes}; unresolved={failed}",catalog.layouts.len(),catalog.sprites.len(),images.len());
-    RetailAssets{catalog,images}
+    let mut audio=xray_rust::audio::Bank::new(32*1024*1024);
+    let mut music=None;
+    for key in &catalog.menu_sounds{
+        if install.cache_sound(&mut audio,key).is_ok(){music=Some(key.clone());break;}
+    }
+    let click=catalog.click_sound.clone().filter(|k|install.cache_sound(&mut audio,k).is_ok());
+    println!("XRAY_MENU_MEDIA: bitmap_font={}; map={}; music={}; click={}; audio_bytes={}",catalog.menu_font.is_some(),catalog.map.is_some(),music.is_some(),click.is_some(),audio.bytes());
+    RetailAssets{catalog,images,audio,music,click}
 }

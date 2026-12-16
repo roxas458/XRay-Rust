@@ -22,6 +22,23 @@ impl Skin{
             }
         }count
     }
+    pub fn bitmap_caption(&self,painter:&egui::Painter,pos:Pos2,text:&str,size:f32,color:Color32)->bool{
+        let Some(font)=&self.catalog.menu_font else{return false;};let Some((tex,w,h))=self.images.get(&font.texture)else{return false;};
+        if text.chars().any(|c|!c.is_whitespace()&&font.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_none()){return false;}
+        let scale=size/font.height;let mut x=pos.x;
+        for c in text.chars(){if c.is_whitespace(){x+=size*0.4;continue;}let r=font.glyphs[&c];let u=uv(Some(r),*w,*h).unwrap();let target=egui::Rect::from_min_size(Pos2::new(x,pos.y-size*0.5),Vec2::new(r.w*scale,size));painter.image(tex.id(),target,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),color);x+=r.w*scale;}
+        true
+    }
+    pub fn cursor(&self,ctx:&egui::Context)->bool{
+        let Some(s)=self.catalog.sprites.get("retail_cursor")else{return false;};let Some((tex,w,h))=self.images.get(&s.texture)else{return false;};let Some(u)=uv(s.rect,*w,*h)else{return false;};
+        let Some(pos)=ctx.pointer_hover_pos()else{return false;};ctx.set_cursor_icon(egui::CursorIcon::None);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("retail_cursor"))).image(tex.id(),egui::Rect::from_min_size(pos,Vec2::splat(40.*ctx.screen_rect().height()/768.)),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
+    }
+    pub fn map(&self,ui:&mut egui::Ui,m:&Model,size:Vec2)->bool{
+        let Some(map)=&self.catalog.map else{return false;};let Some((tex,w,h))=self.images.get(&map.texture)else{return false;};let Some([u,v])=map.position(m.position)else{return false;};
+        let size=Vec2::new(size.x,size.y.min(size.x*(*h as f32/ *w as f32)));let (rect,_)=ui.allocate_exact_size(size,Sense::hover());
+        ui.painter().image(tex.id(),rect,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);let p=rect.min+Vec2::new(rect.width()*u,rect.height()*v);ui.painter().circle_filled(p,4.,Color32::from_rgb(220,210,120));true
+    }
     pub fn item_size(&self,section:&str)->(usize,usize){self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())).and_then(|s|s.rect).map_or((1,1),|r|((r.w/50.).ceil() as usize,(r.h/50.).ceil() as usize))}
     pub fn paint_item(&self,ui:&egui::Ui,section:&str,rect:egui::Rect)->bool{
         let key=format!("item:{}",section.to_ascii_lowercase());let Some(s)=self.catalog.sprites.get(&key)else{return false;};let Some((t,w,h))=self.images.get(&s.texture)else{return false;};let Some(u)=uv(s.rect,*w,*h)else{return false;};
@@ -82,7 +99,7 @@ impl Skin{
                 let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
                 let color=if !enabled{Color32::GRAY}else if response.hovered()||response.has_focus(){Color32::from_rgb(222,198,144)}else{Color32::from_rgb(190,190,166)};
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
-                ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);
+                if !self.bitmap_caption(ui.painter(),rect.left_center(),caption,font.size,color){ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);}
                 if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
                     "new"|"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
                     "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,

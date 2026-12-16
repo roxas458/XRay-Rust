@@ -198,3 +198,5 @@ The unified session automatically loads supported original UI XML and texture de
 ## 0.19.0 — Original CoP Menu, HUD & Interface Fidelity
 
 Grid inventory uses local original atlas cell sizes, with native equipment and drop actions. PDA (P) shows actual recorded task states. Save/load screens preview the current native slot before confirmation. No original campaign save support. Manual Windows workflow only; no compilation performed.
+
+0.19.0 also adds authored bitmap font coordinate parsing, local menu music/click playback, original cursor texture and map image/player position when the original resources resolve. The map is a whole-level preview, not full retail radar. No build or original asset test run.

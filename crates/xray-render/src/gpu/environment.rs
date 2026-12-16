@@ -55,3 +55,9 @@ impl EnvironmentView{
     pub(super) fn restore_time(&mut self,time:f32)->Result<(),String>{self.clock.restore_seconds(time)}
     pub(super) fn set_volume(&mut self,volume:f32){self.volume=volume.clamp(0.,1.);}
 }
+
+impl EnvironmentView{
+    pub(super) fn menu_audio(&mut self,bank:&Bank,music:Option<&str>,click:Option<&str>,active:bool,changed:bool){
+        if let Some(a)=self.audio.as_mut(){a.menu(bank,music,click,active,changed,f64::from(self.volume)*0.45);}
+    }
+}

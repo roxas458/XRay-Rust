@@ -3,7 +3,7 @@ use std::{path::PathBuf,collections::BTreeMap};
 use xray_ui::{Save,FORMAT,panels::{Panels,Model,Row,Action}};
 use xray_script::dialogue::Dialog;
 use winit::{window::Window,event::WindowEvent};
-pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>}
+pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>,pub audio:xray_audio::Bank,pub music:Option<String>,pub click:Option<String>}
 pub struct UiConfig{
     pub retail:Option<RetailAssets>,
     pub level:String,pub path:PathBuf,pub background:Option<crate::Texture>,
@@ -12,8 +12,9 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_label:Option<String>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_label:Option<String>,menu_audio:Option<MenuAudio>,
 }
+struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
 impl GameUi{
     pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
         let context=egui::Context::default();let mut style=(*context.style()).clone();
@@ -23,7 +24,9 @@ impl GameUi{
             if t.validate().is_err(){return None;}
             Some(context.load_texture("retail UI preview",egui::ColorImage::from_rgba_unmultiplied([t.width as usize,t.height as usize],&t.rgba),egui::TextureOptions::LINEAR))
         });
+        let mut menu_audio=None;
         let retail=config.retail.take().map(|assets|{
+            menu_audio=Some(MenuAudio{bank:assets.audio,music:assets.music,click:assets.click});
             let images=assets.images.into_iter().map(|(path,t)|{
                 let size=[t.width as usize,t.height as usize];
                 let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
@@ -33,7 +36,7 @@ impl GameUi{
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
         let save_label=save_summary(&config.path);
-        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_label}
+        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_label,menu_audio}
     }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
     fn save(&self,s:&State)->Result<(),String>{
@@ -114,7 +117,14 @@ impl GameUi{
         let raw=self.input.take_egui_input(window);
         let mut actions=Vec::new();
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
-        let out=self.context.run(raw,|ctx|{actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);});
+        let before=self.panels.screen;
+        let out=self.context.run(raw,|ctx|{
+            actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
+            if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}
+        });
+        if let (Some(menu),Some(env))=(&self.menu_audio,s.environment.as_mut()){
+            env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),self.panels.paused(),before!=self.panels.screen||!actions.is_empty());
+        }
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
             let result=match action{
