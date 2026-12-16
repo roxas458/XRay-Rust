@@ -78,3 +78,15 @@ impl Installation{
         super::decode_texture(&self.read(&p,super::MAX_RESOURCE)?,0)
     }
 }
+
+
+impl Installation{
+    pub fn cache_menu_music(&self,bank:&mut Bank,name:&str)->Result<(),String>{
+        if bank.get(name).is_some(){return Ok(());}
+        if self.cache_sound(bank,name).is_ok(){return Ok(());}
+        let stem=XrayAssetType::sound_reference_name(name);
+        let left=decode(self.sound_bytes(&format!("{stem}_l"))?)?;
+        let right=decode(self.sound_bytes(&format!("{stem}_r"))?)?;
+        bank.insert(name.to_owned(),xray_audio::stereo_pair(left,right)?)
+    }
+}

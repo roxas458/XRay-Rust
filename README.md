@@ -220,3 +220,5 @@ Theora runs on a dedicated 64 MiB stack worker; Windows MSVC executable reserves
 ## 0.20.3 — Original CoP UI Resource Resolution & Menu Restoration
 
 Expanded texture descriptor formats, mounted DDS resolution, equipment atlas selection, font aliases and authored menu region coordinates. Windows workflow is manual-only. No original assets are bundled; runtime results require a later build and retail test.
+
+0.20.3 also supports independent native menu videos by authored reference, two-file stereo music, fixed/proportional bitmap fonts, centred authored menu captions and additional sound-source discovery. These changes are not compiled or retail-tested. See docs/cop-ui-0203.md.

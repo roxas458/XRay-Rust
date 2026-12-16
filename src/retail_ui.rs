@@ -27,6 +27,16 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
             Err(e)=>{failed+=1;println!("XRAY_UI_SKIP: {p}: {e}");}
         }
     }
+    // Some releases place shared menu resources in a separate UI XML.
+    if catalog.menu_sounds.is_empty()||catalog.click_sound.is_none(){
+        for p in paths.iter().filter(|p|{let n=norm(p);n.ends_with(".xml")&&(n.contains("menu_sound")||n.contains("ui_mm")||n.contains("main_menu"))}).take(64){
+            if let Ok((music,click))=expand(&norm(p),&mut |p|install.ui_source(p)).and_then(|s|xray_rust::ui::retail::menu_audio(&s)){
+                if catalog.menu_sounds.is_empty(){catalog.menu_sounds=music;}
+                if catalog.click_sound.is_none(){catalog.click_sound=click;}
+                if !catalog.menu_sounds.is_empty()&&catalog.click_sound.is_some(){break;}
+            }
+        }
+    }
     println!("XRAY_UI_STAGE: item_icons");
     let icon_path=["textures\\ui\\ui_icon_equipment.dds","textures\\ui\\ui_item_icons.dds"].into_iter().find(|p|index.ui_texture(p).is_some()||install.resolve_ui_texture(p).is_ok()).unwrap_or("textures\\ui\\ui_icon_equipment.dds");
     println!("XRAY_UI_ITEM_ATLAS: {icon_path}");
@@ -63,37 +73,39 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     println!("XRAY_UI_STAGE: map");
     if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}
     println!("XRAY_UI_STAGE: video_discovery");
-    let mut video=None;
+    let mut videos=BTreeMap::new();
     // Match video by the same texture reference in an authored menu picture.
     let candidates=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|{
-        let mut path=p.reference.replace('/',"\\").to_ascii_lowercase();
-        if !path.starts_with("textures\\"){path=format!("textures\\{path}");}
+        let mut path=catalog.sprite(&p.reference,p.crop).map(|s|s.texture).unwrap_or_else(||{
+            let path=norm(&p.reference);
+            if path.starts_with("textures\\"){path}else{format!("textures\\{path}")}
+        });
         if path.ends_with(".dds"){path.truncate(path.len()-4);}
         if !path.ends_with(".ogm"){path.push_str(".ogm");}
-        let actual=mounted.iter().find(|v|norm(v)==path)?;
-        Some((p.reference.clone(),actual.clone()))
-    }).collect::<Vec<_>>();
+        let actual=index.exact(&path)?;
+        Some((p.reference.clone(),actual.to_owned()))
+    }).collect::<BTreeMap<_,_>>();
     let disabled=std::env::var("XRAY_DISABLE_MENU_VIDEO").as_deref()==Ok("1");
     if disabled{println!("XRAY_MENU_VIDEO: disabled by XRAY_DISABLE_MENU_VIDEO");}
-    if let Some((picture,path))=candidates.first().filter(|_|!disabled){
+    let mut video_bytes=0usize;
+    for (picture,path) in candidates.into_iter().filter(|_|!disabled).take(4){
         println!("XRAY_UI_STAGE: video_open; {path}");
-        match install.read(path,32*1024*1024){
-            Ok(bytes)=>{
-                use xray_rust::ui::video::{NativeVideo,MenuVideo};
-                println!("XRAY_UI_STAGE: native_theora_worker; input_bytes={}",bytes.len());
-                match NativeVideo::open(bytes.clone()){
-                    Ok(v)=>{println!("XRAY_MENU_VIDEO: native Theora {}x{} {:.2} fps",v.width,v.height,v.fps);catalog.video_picture=Some(picture.clone());video=Some(MenuVideo::Native(v));},
-                    Err(e)=>{
-                        println!("XRAY_MENU_VIDEO_NATIVE_SKIP: {e}");
-                        if let Some(exe)=std::env::var_os("XRAY_FFMPEG"){
-                            if let Ok(clip)=xray_rust::ui::video::decode_preview(std::path::Path::new(&exe),bytes){catalog.video_picture=Some(picture.clone());video=Some(MenuVideo::Preview(clip));}
-                        }
-                    }
-                }
-            },
-            _=>println!("XRAY_MENU_VIDEO_SKIP: unsupported OGM stream")
+        let Ok(bytes)=install.read(&path,32*1024*1024)else{continue;};
+        if video_bytes.saturating_add(bytes.len())>32*1024*1024{continue;}
+        let size=bytes.len();
+        use xray_rust::ui::video::{NativeVideo,MenuVideo};
+        match NativeVideo::open(bytes.clone()){
+            Ok(v)=>{println!("XRAY_MENU_VIDEO: {picture}; native Theora {}x{} {:.2} fps",v.width,v.height,v.fps);videos.insert(picture,MenuVideo::Native(v));video_bytes+=size;},
+            Err(e)=>{
+                println!("XRAY_MENU_VIDEO_NATIVE_SKIP: {picture}: {e}");
+                // Keep the optional buffered FFmpeg fallback to at most one clip.
+                if videos.is_empty(){if let Some(exe)=std::env::var_os("XRAY_FFMPEG"){
+                    if let Ok(clip)=xray_rust::ui::video::decode_preview(std::path::Path::new(&exe),bytes){videos.insert(picture,MenuVideo::Preview(clip));video_bytes+=size;}
+                }}
+            }
         }
     }
+    println!("XRAY_MENU_VIDEOS: streams={}; compressed_bytes={video_bytes}",videos.len());
     println!("XRAY_UI_STAGE: dds_textures");
     let mut images=BTreeMap::new();let mut bytes=0usize;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
@@ -124,10 +136,11 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     println!("XRAY_UI_STAGE: menu_audio");
     let mut audio=xray_rust::audio::Bank::new(32*1024*1024);
     let mut music=None;
+    println!("XRAY_MENU_SOUND_REFS: music={}; click={}",catalog.menu_sounds.len(),catalog.click_sound.as_deref().unwrap_or("-"));
     for key in &catalog.menu_sounds{
-        if install.cache_sound(&mut audio,key).is_ok(){music=Some(key.clone());break;}
+        match install.cache_menu_music(&mut audio,key){Ok(())=>{music=Some(key.clone());break;},Err(e)=>println!("XRAY_MENU_SOUND_SKIP: {key}: {e}")}
     }
-    let click=catalog.click_sound.clone().filter(|k|install.cache_sound(&mut audio,k).is_ok());
+    let click=catalog.click_sound.clone().filter(|k|match install.cache_sound(&mut audio,k){Ok(())=>true,Err(e)=>{println!("XRAY_MENU_SOUND_SKIP: {k}: {e}");false}});
     println!("XRAY_MENU_MEDIA: bitmap_font={}; map={}; music={}; click={}; audio_bytes={}",catalog.menu_font.is_some(),catalog.map.is_some(),music.is_some(),click.is_some(),audio.bytes());
-    RetailAssets{catalog,images,audio,music,click,video}
+    RetailAssets{catalog,images,audio,music,click,videos}
 }

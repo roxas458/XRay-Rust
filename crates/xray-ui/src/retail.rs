@@ -19,7 +19,7 @@ pub struct Layout{
     pub equipment:BTreeMap<u16,Rect>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
 }
 #[derive(Default)]
-pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub video_picture:Option<String>}
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
@@ -143,6 +143,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
         }
         if tag=="button"||tag=="text"||tag.starts_with("menu_"){if let Some(font)=n.attribute("font"){if l.font.is_none(){l.font=Some(font.to_owned());}}}
         if tag=="button"{if let Some(h)=attr(n,"h").filter(|h|*h>=10.&&*h<=100.){l.row_height=h;}}
+        if tag=="menu_main"{if let Some(h)=attr(n,"btn_height").filter(|h|*h>=10.&&*h<=100.){l.row_height=h;}}
         if tag.starts_with("menu_"){
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
                 Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
@@ -198,16 +199,32 @@ impl MapImage{
 pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
     if source.len()>2*1024*1024{return Err("font metadata exceeds limit".into());}
     let mut group="";let mut rows=BTreeMap::<u32,[f32;3]>::new();let mut height=0.;let mut unicode=false;
+    let mut widths=BTreeMap::<u32,f32>::new();let mut fixed=[0f32;3];
     for line in source.lines(){
         let line=line.split(';').next().unwrap_or("").trim();
         if line.starts_with('[')&&line.ends_with(']'){group=&line[1..line.len()-1];continue;}
-        if group!="symbol_coords"&&group!="mb_symbol_coords"{continue;}
         let Some((k,v))=line.split_once('=')else{continue;};
+        let k=k.trim();let v=v.trim();
+        if group=="char widths"{
+            if k=="height"{height=v.parse().unwrap_or(0.);}else if let (Ok(id),Ok(w))=(k.parse::<u32>(),v.parse::<f32>()){if id<256{widths.insert(id,w);}}
+            continue;
+        }
+        if group=="font_size"{
+            match k{"width"=>fixed[0]=v.parse().unwrap_or(0.),"height"=>fixed[1]=v.parse().unwrap_or(0.),"cpl"=>fixed[2]=v.parse().unwrap_or(0.),_=>{}}
+            continue;
+        }
+        if group!="symbol_coords"&&group!="mb_symbol_coords"{continue;}
         if group=="mb_symbol_coords"{unicode=true;}
         if k.trim()=="height"{height=v.trim().parse::<f32>().unwrap_or(0.);continue;}
         let Ok(id)=k.trim().parse::<u32>()else{continue;};
         let values=v.split(',').filter_map(|s|s.trim().parse::<f32>().ok()).collect::<Vec<_>>();
         if values.len()==3&&rows.len()<65536{rows.insert(id,[values[0],values[1],values[2]]);}
+    }
+    if rows.is_empty()&&!widths.is_empty(){
+        for (id,w) in widths{let x=(id%16) as f32*height;let y=(id/16) as f32*height;rows.insert(id,[x,y,x+w]);}
+    }else if rows.is_empty()&&fixed.iter().all(|v|v.is_finite()&&*v>=1.&&*v<=256.)&&fixed[2].fract()==0.{
+        height=fixed[1];let cpl=fixed[2] as u32;
+        for id in 0..256{let x=(id%cpl) as f32*fixed[0];let y=(id/cpl) as f32*height;rows.insert(id,[x,y,x+fixed[0]]);}
     }
     if !height.is_finite()||!(1.0..=256.).contains(&height){return Err("invalid bitmap font height".into());}
     let mut glyphs=BTreeMap::new();
@@ -317,4 +334,11 @@ mod resource_tests{
     #[test]fn source_extensions(){assert_eq!(texture_path("UI/menu.TGA").unwrap(),"textures\\ui\\menu.dds");assert_eq!(texture_path("ui_icon_equipment").unwrap(),"textures\\ui\\ui_icon_equipment.dds");}
     #[test]fn exact_and_unique(){let i=ResourceIndex::new(&["Textures\\UI\\a\\sheet.dds".into(),"textures\\ui\\b\\sheet.dds".into(),"textures\\ui\\sub\\cursor.dds".into()]);assert!(i.ui_texture("textures/ui/sheet.dds").is_none());assert_eq!(i.ui_texture("textures/ui/cursor.dds"),Some("textures\\ui\\sub\\cursor.dds"));assert_eq!(i.exact("textures/ui/a/sheet.dds"),Some("Textures\\UI\\a\\sheet.dds"));}
     #[test]fn authored_menu_region(){let l=parse_layout("menu","<shniaga_wnd x='20' y='30' width='400' height='500'><buttons_region x='10' y='40' width='280' height='200'/></shniaga_wnd>").unwrap();assert_eq!(l.menu.x,30.);assert_eq!(l.menu.y,70.);}
+}
+
+#[cfg(test)]
+mod font_grid_tests{
+    use super::*;
+    #[test]fn proportional_cells(){let f=bitmap_font("f".into(),"[char widths]\nheight=16\n65=9").unwrap();assert_eq!(f.glyphs[&'A'],Rect{x:16.,y:64.,w:9.,h:16.});}
+    #[test]fn fixed_cells(){let f=bitmap_font("f".into(),"[font_size]\nheight=16\nwidth=8\ncpl=16").unwrap();assert_eq!(f.glyphs[&'A'],Rect{x:8.,y:64.,w:8.,h:16.});}
 }

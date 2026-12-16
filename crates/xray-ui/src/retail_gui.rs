@@ -1,7 +1,7 @@
 use crate::{retail::{Catalog,Layout,Rect,Picture,uv},panels::{Action,Panels,Screen,Model}};
 use egui::{Color32,Pos2,Vec2,TextureHandle,Align2,FontId,Sense};
 use std::collections::BTreeMap;
-pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>,pub video:Option<Video>}
+pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>,pub videos:BTreeMap<String,Video>}
 pub struct Video{source:crate::video::MenuVideo,texture:TextureHandle,start:std::time::Instant,last:usize,next:std::time::Instant,failed:bool}
 impl Video{
     pub fn new(ctx:&egui::Context,mut source:crate::video::MenuVideo)->Result<Self,String>{
@@ -33,12 +33,10 @@ fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
     egui::Rect::from_min_size(canvas.min+Vec2::new(r.x*scale.x,r.y*scale.y),Vec2::new(r.w*scale.x,r.h*scale.y))
 }
 impl Skin{
-    pub fn advance_video(&mut self){if let Some(v)=self.video.as_mut(){v.advance();}}
+    pub fn advance_video(&mut self){for v in self.videos.values_mut(){v.advance();}}
     fn picture(&self,p:&Picture)->Option<(&TextureHandle,egui::Rect)>{self.picture_at(p,0.)}
     fn picture_at(&self,p:&Picture,time:f64)->Option<(&TextureHandle,egui::Rect)>{
-        if self.catalog.video_picture.as_deref()==Some(p.reference.as_str()){
-            if let Some(v)=self.video.as_ref().filter(|v|!v.failed){return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
-        }
+        if let Some(v)=self.videos.get(&p.reference).filter(|v|!v.failed){return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
         let sprite=self.catalog.sprite(&p.reference,p.crop)?;
         let (tex,w,h)=self.images.get(&sprite.texture)?;
         let crop=p.animation.and_then(|a|a.crop(sprite.rect?,time,*w,*h)).or(sprite.rect);
@@ -57,7 +55,9 @@ impl Skin{
     pub fn bitmap_caption(&self,painter:&egui::Painter,pos:Pos2,text:&str,size:f32,color:Color32)->bool{
         let Some(font)=&self.catalog.menu_font else{return false;};let Some((tex,w,h))=self.images.get(&font.texture)else{return false;};
         if text.chars().any(|c|!c.is_whitespace()&&font.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_none()){return false;}
-        let scale=size/font.height;let mut x=pos.x;
+        let scale=size/font.height;
+        let width=text.chars().map(|c|if c.is_whitespace(){size*0.4}else{font.glyphs[&c].w*scale}).sum::<f32>();
+        let mut x=pos.x-width*0.5;
         for c in text.chars(){if c.is_whitespace(){x+=size*0.4;continue;}let r=font.glyphs[&c];let u=uv(Some(r),*w,*h).unwrap();let target=egui::Rect::from_min_size(Pos2::new(x,pos.y-size*0.5),Vec2::new(r.w*scale,size));painter.image(tex.id(),target,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),color);x+=r.w*scale;}
         true
     }
@@ -132,7 +132,7 @@ impl Skin{
         let entries=if main{
             layout.pages.get("menu_main_logout").or_else(||layout.pages.get("menu_main"))
         }else{
-            layout.pages.get("menu_main_login").or_else(||layout.pages.get("menu_main"))
+            layout.pages.get("menu_main_single").or_else(||layout.pages.get("menu_main_login")).or_else(||layout.pages.get("menu_main"))
         }.or_else(||layout.pages.values().find(|v|v.iter().any(|e|kind(&e.name)==Some("load"))))?;
         let controls=entries.iter().filter_map(|e|kind(&e.name).map(|k|(e,k))).collect::<Vec<_>>();
         if controls.is_empty()||!controls.iter().any(|(_,k)|*k==if main{"new"}else{"resume"})||!layout.pictures.iter().any(|p|self.picture(p).is_some()){return None;}
@@ -160,7 +160,7 @@ impl Skin{
                     }
                 }
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
-                if !self.bitmap_caption(ui.painter(),rect.left_center(),caption,font.size,color){ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,caption,font,color);}
+                if !self.bitmap_caption(ui.painter(),rect.center(),caption,font.size,color){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,font,color);}
                 if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
                     "new"=>p.open_difficulty(),"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
                     "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,
@@ -177,7 +177,7 @@ impl Skin{
                     });
                 });
             }
-            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.20.2 · preview",FontId::proportional(11.),Color32::GRAY);
+            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.20.3 · preview",FontId::proportional(11.),Color32::GRAY);
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
         });
         Some(actions)

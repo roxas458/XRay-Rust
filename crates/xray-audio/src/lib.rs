@@ -74,3 +74,17 @@ pub fn compact_ambient(mut data:StaticSoundData)->StaticSoundData{
     }
     data
 }
+
+
+/// Reconstruct the legacy two-mono-file music representation without
+/// altering original sound files. Reject mismatched sample rates/lengths.
+pub fn stereo_pair(mut left:StaticSoundData,right:StaticSoundData)->Result<StaticSoundData,String>{
+    if left.sample_rate!=right.sample_rate||left.frames.len()!=right.frames.len()||left.frames.is_empty(){return Err("menu stereo pair mismatch".into());}
+    let frames=left.frames.iter().zip(right.frames.iter()).map(|(l,r)|{
+        let mut frame=*l;
+        frame.left=(l.left+l.right)*0.5;
+        frame.right=(r.left+r.right)*0.5;
+        frame
+    }).collect::<Vec<_>>();
+    left.frames=frames.into();Ok(left)
+}
