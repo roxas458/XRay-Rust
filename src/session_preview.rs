@@ -34,6 +34,15 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.difficulty=install.difficulty_profile(difficulty).map_err(|e|eprintln!("XRAY_DIFFICULTY_SKIP: {e}")).ok();
         if let Some(p)=&campaign.difficulty{println!("XRAY_DIFFICULTY: {}; factors={}; gameplay application pending",p.name,p.factors.len());}
         campaign.changers=data.changers;
+        campaign.zones=data.zones;
+        let machines=std::mem::take(&mut campaign.machines);
+        for machine in machines{
+            match campaign.validate_references(&machine){
+                Ok(())=>campaign.machines.push(machine),
+                Err(e)=>eprintln!("XRAY_CAMPAIGN_SKIP: {}: {e}",machine.id),
+            }
+        }
+        println!("XRAY_CAMPAIGN_ZONES: {}; executable_machines={}",campaign.zones.len(),campaign.machines.len());
         println!("XRAY_LEVEL_CHANGERS: authored={}; enabled={}; transfer pending",campaign.changers.len(),campaign.changers.iter().filter(|c|c.enabled).count());
         inv.set_campaign(campaign);
         let live=crate::alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,None)?;

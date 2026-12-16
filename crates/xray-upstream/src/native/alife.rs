@@ -9,6 +9,7 @@ pub struct AlifeData{
     pub game:GameGraph,pub simulation:Simulation,pub level_id:u8,
     pub squads:usize,pub generated:usize,pub unresolved_squads:usize,pub skipped_objects:usize,
     pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
+    pub zones:std::collections::BTreeMap<String,xray_script::campaign::Zone>,
 }
 fn list(value:&str)->Vec<String>{value.split(',').map(|s|s.trim().trim_matches('"')).filter(|s|!s.is_empty()).map(str::to_owned).take(16).collect()}
 impl Installation{
@@ -67,11 +68,23 @@ impl Installation{
             .or_else(||field(section,"character_profile").and_then(|id|profiles.get(id.trim()).cloned()))
             .or_else(||profiles.get(section).cloned());
         let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
+        let mut zones=std::collections::BTreeMap::new();let mut ambiguous=std::collections::BTreeSet::new();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let pos=[h.position.x,h.position.y,h.position.z];
             let node=o.inherited.get_abstract().map(|a|a.level_vertex_id).unwrap_or(NONE);
             let class=o.inherited.get_class();
             if class==AlifeClass::SeActor&&!h.has_parent()&&actor_custom_data.is_none(){actor_custom_data=o.inherited.get_abstract().map(|a|a.custom_data.clone());}
+            if let AlifeObjectInherited::CseAlifeSpaceRestrictor(c)=&o.inherited{
+                if !h.has_parent()&&zones.len()<2048&&h.name.len()<=240&&!h.name.is_empty()&&h.name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'@'||b==b'.'){
+                    let name=h.name.clone();
+                    if !ambiguous.contains(&name){
+                        if zones.contains_key(&name){zones.remove(&name);ambiguous.insert(name);}
+                        else if let Some(zone)=authored_zone(&c.shape,xrf_visual::VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix()){
+                            zones.insert(name,zone);
+                        }else{ambiguous.insert(name);}
+                    }
+                }
+            }
             if let AlifeObjectInherited::SeLevelChanger(c)=&o.inherited{
                 let destination=[c.dest_position.x,c.dest_position.y,c.dest_position.z];
                 let target=c.dest_level_name.trim();
@@ -158,8 +171,22 @@ impl Installation{
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}");
-        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers})
+        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones})
     }
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn config_members(){assert_eq!(list(" a, b, ,\"c\" "),vec!["a","b","c"]);}}
+
+fn authored_zone(shapes:&[xrf_spawn::Shape],m:[f32;16])->Option<xray_script::campaign::Zone>{
+    use xray_script::campaign::{Zone,Volume};
+    use xrf_spawn::Shape;
+    if m.iter().any(|v|!v.is_finite())||shapes.is_empty()||shapes.len()>255{return None;}
+    let rotate=|p:[f32;3]|-> [f32;3]{std::array::from_fn(|i|m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2])};
+    let point=|p:[f32;3]|-> [f32;3]{let v=rotate(p);std::array::from_fn(|i|v[i]+m[12+i])};
+    let volumes=shapes.iter().map(|s|match s{
+        Shape::Sphere(v)=>Volume::Sphere{center:point([v.center.x,v.center.y,v.center.z]),radius:v.radius},
+        Shape::Box(v)=>Volume::Box{center:point([v.translation.x,v.translation.y,v.translation.z]),
+            axes:[rotate([v.x_axis.x,v.x_axis.y,v.x_axis.z]),rotate([v.y_axis.x,v.y_axis.y,v.y_axis.z]),rotate([v.z_axis.x,v.z_axis.y,v.z_axis.z])]},
+    }).collect();
+    let zone=Zone{volumes};zone.valid().then_some(zone)
+}

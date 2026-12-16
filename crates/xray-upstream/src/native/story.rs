@@ -33,7 +33,7 @@ impl Installation{
             let p=a.get_logical_path().as_str();let n=norm(p);let file=leaf(&n);
             if n.starts_with("configs\\gameplay\\")&&file.starts_with("dialog")&&file.ends_with(".xml"){c.dialogues.push(p.into());}
             if n.starts_with("configs\\gameplay\\")&&file.starts_with("info_")&&file.ends_with(".xml"){c.info.push(p.into());}
-            if n.starts_with("configs\\")&&file.ends_with(".ltx")&&(file.contains("task")||n.contains("\\task\\")){c.tasks.push(p.into());}
+            if n.starts_with("configs\\")&&file.ends_with(".ltx")&&(file.contains("task")||file.starts_with("tm_")||n.contains("\\task\\")){c.tasks.push(p.into());}
         }
         for v in [&mut c.scripts,&mut c.dialogues,&mut c.tasks,&mut c.info]{v.sort();v.dedup();}
         c

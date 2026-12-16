@@ -234,3 +234,7 @@ Menu-first startup loads UI assets and strings without level geometry, collision
 Bounded actor LTX information/timer state machine, imported original task metadata, difficulty profiles and cross-level graph exit discovery. Unknown conditions/effects are not executed. This is a partial campaign runtime, not a playable retail campaign. Windows workflow remains manual-only.
 
 0.22.0 prepares geometry and collision on a dedicated worker and keeps the event loop responsive during that phase. Preserves startup Smart Terrain assignments, adds bounded original dialogue XML include expansion and stricter unsupported actor-rule handling. See docs/campaign-0220.md.
+
+## 0.23.0 — Original Lua Runtime & Campaign Event Integration
+
+Experimental authored space-restrictor volumes, actor zone predicates and named zone events, validated task grants, contextual trusted Lua API, and save-state validation. The original campaign is not yet playable. See [campaign notes](docs/campaign-0230.md). Windows workflow remains manual-only; no compilation or runtime test has been performed.

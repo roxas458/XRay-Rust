@@ -36,6 +36,14 @@ pub fn execute(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc])->Result<(),St
     execute_with_inventory(name,bytes,story,npcs,None)
 }
 pub fn execute_with_inventory(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:Option<&xray_game::inventory::Inventory>)->Result<(),String>{
+    execute_context(name,bytes,story,npcs,inventory,None)
+}
+/// Explicit trusted-source execution with a snapshot of the current campaign.
+/// No script is automatically run and no unknown module is emulated.
+pub fn execute_campaign(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:Option<&xray_game::inventory::Inventory>,campaign:&crate::campaign::Runtime)->Result<(),String>{
+    execute_context(name,bytes,story,npcs,inventory,Some(campaign))
+}
+fn execute_context(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:Option<&xray_game::inventory::Inventory>,campaign:Option<&crate::campaign::Runtime>)->Result<(),String>{
     text_only(bytes)?;
     let lua=vm()?;
     let state=Rc::new(RefCell::new(story.clone()));
@@ -54,6 +62,16 @@ pub fn execute_with_inventory(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc]
         let status=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("unknown task status"))};
         s.borrow_mut().set_task(&key,status).map_err(runtime)
     }).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("task_state",lua.create_function(move |_,key:String|Ok(s.borrow().task(&key).map(|v|match v{TaskState::Active=>"active",TaskState::Completed=>"completed",TaskState::Failed=>"failed"}))).map_err(err)?).map_err(err)?;
+    if let Some(campaign)=campaign{
+        let ids=campaign.tasks.keys().cloned().collect::<std::collections::BTreeSet<_>>();
+        let s=state.clone();api.set("give_task",lua.create_function(move |_,key:String|{
+            if !ids.contains(&key){return Err(runtime("unresolved task"));}
+            let mut s=s.borrow_mut();if s.task(&key).is_none(){s.set_task(&key,TaskState::Active).map_err(runtime)?;}Ok(())
+        }).map_err(err)?).map_err(err)?;
+        let zones=campaign.zones.keys().filter_map(|name|campaign.zone_status(name).map(|inside|(name.clone(),inside))).collect::<std::collections::BTreeMap<_,_>>();
+        api.set("actor_in_zone",lua.create_function(move |_,name:String|zones.get(&name).copied().ok_or_else(||runtime("unknown or unsampled zone"))).map_err(err)?).map_err(err)?;
+    }
     let rows=lua.create_table().map_err(err)?;
     for (i,n) in npcs.iter().take(128).enumerate(){
         let t=lua.create_table().map_err(err)?;
@@ -94,4 +112,18 @@ mod tests{
 mod compatibility_tests{
     use super::*;
     #[test]fn info_aliases(){let mut s=Story::default();execute("compat",b"assert(dont_has_alife_info('a')); db.actor:give_info_portion('a'); assert(has_alife_info('a') and db.actor:has_info_portion('a'))",&mut s,&[]).unwrap();}
+}
+
+#[cfg(test)]
+mod campaign_api_tests{
+    use super::*;
+    #[test]fn authored_task_and_zone_snapshot(){
+        use crate::campaign::{Runtime,TaskMeta,Zone,Volume};
+        let mut r=Runtime::default();r.tasks.insert("intro".into(),TaskMeta{title:"test".into(),description:String::new(),target:String::new()});
+        r.zones.insert("start".into(),Zone{volumes:vec![Volume::Sphere{center:[0.;3],radius:2.}]});
+        let mut s=Story::default();r.sample_actor(&mut s,[0.;3]).unwrap();
+        execute_campaign("test",b"assert(xray.actor_in_zone('start')); xray.give_task('intro'); assert(xray.task_state('intro')=='active')",&mut s,&[],None,&r).unwrap();
+        assert_eq!(s.task("intro"),Some(TaskState::Active));
+        assert!(execute_campaign("test",b"xray.give_info('temporary'); xray.give_task('unknown')",&mut s,&[],None,&r).is_err());assert!(!s.has("temporary"));
+    }
 }

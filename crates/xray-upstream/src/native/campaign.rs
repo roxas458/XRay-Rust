@@ -26,13 +26,22 @@ impl Installation{
                 if let Some(rows)=c.ltx.section(section){
                     for (key,value) in rows.iter(){
                         if rules.len()>=64{blocked+=1;break;}
-                        let (after,text)=if key.starts_with("on_info"){(None,value)}else if key.starts_with("on_timer"){
+                        let mut zone_gate=None;
+                        let (after,text)=if key.starts_with("on_info"){(None,value)}else if key.starts_with("on_actor_in_zone")||key.starts_with("on_actor_not_in_zone"){
+                            let Some((zone,rest))=value.split_once('|')else{blocked+=1;continue;};
+                            let zone=zone.trim();
+                            if zone.is_empty()||zone.len()>240||!zone.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'@'||b==b'.'){blocked+=1;continue;}
+                            zone_gate=Some((zone.to_owned(),key.starts_with("on_actor_in_zone")));(None,rest)
+                        }else if key.starts_with("on_timer"){
                             let Some((ms,rest))=value.split_once('|')else{blocked+=1;continue;};
                             let Ok(ms)=ms.trim().parse::<f32>()else{blocked+=1;continue;};(Some(ms/1000.),rest)
                         }else{if key.starts_with("on_"){blocked+=1;}continue;};
                         match parse_branches(text){
                             Ok(branches) if rules.len()+branches.len()<=64=>{
-                                rules.extend(branches.into_iter().map(|branch|Rule{branch,after}));
+                                rules.extend(branches.into_iter().map(|mut branch|{
+                                    if let Some(zone)=&zone_gate{branch.zones.push(zone.clone());}
+                                    Rule{branch,after}
+                                }));
                             },
                             _=>blocked+=1,
                         }

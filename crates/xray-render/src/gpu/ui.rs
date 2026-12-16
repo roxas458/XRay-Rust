@@ -56,7 +56,7 @@ impl GameUi{
         if data.doors.len()!=s.doors.len()||s.doors.iter().any(|d|!data.doors.iter().any(|r|r.0==d.id)){return Err("saved door roster differs from session".into());}
         let i=s.inventory.as_ref().ok_or("no inventory")?;
         let mut inventory=i.inventory.clone();inventory.restore(&data.inventory)?;
-        let mut story=i.story.clone();story.restore(&data.story)?;
+        let mut story=i.story.clone();story.restore(&data.story)?;i.campaign.validate_story(&story)?;
         s.live.as_ref().ok_or("no A-Life")?.sim.validate_nodes(&data.npc_nodes)?;
         // Validate the target pose with target door colliders, rolling back if invalid.
         let previous=s.doors.iter().map(|d|d.open).collect::<Vec<_>>();
@@ -74,7 +74,7 @@ impl GameUi{
         }
         for d in &mut s.doors{d.open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;}
         s.apply_door_visuals();
-        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.reset_timers();i.clear_last();i.refresh(&mut s.meshes,&s.queue);
+        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.reset_timers();i.campaign.rebase_actor(data.feet)?;i.clear_last();i.refresh(&mut s.meshes,&s.queue);
         s.live.as_mut().unwrap().sim.restore_nodes(&data.npc_nodes)?;
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());

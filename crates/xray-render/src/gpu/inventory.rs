@@ -8,7 +8,13 @@ pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pu
 impl InventoryView{
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None}}
     pub fn set_campaign(&mut self,campaign:xray_script::campaign::Runtime){self.campaign=campaign;}
-    pub(super) fn campaign_tick(&mut self,dt:f32){if let Err(e)=self.campaign.update(&mut self.story,dt){eprintln!("XRAY_CAMPAIGN_PAUSED: {e}");self.campaign.machines.clear();}}
+    pub(super) fn campaign_tick(&mut self,dt:f32,feet:[f32;3]){
+        if let Err(e)=self.campaign.sample_actor(&mut self.story,feet).and_then(|_|self.campaign.update(&mut self.story,dt)){
+            eprintln!("XRAY_CAMPAIGN_PAUSED: {e}");self.campaign.machines.clear();
+        }
+        // Do not let state-machine events fill the bounded queue during normal play.
+        for e in self.story.drain(){println!("XRAY_STORY: {e:?}");}
+    }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|v|v.meshes.contains(&index))}
     pub(super) fn pick(&mut self,feet:[f32;3])->Result<(),String>{
         let id=self.visuals.iter().filter_map(|v|self.inventory.item(v.id)).filter(|i|i.owner==Owner::Ground&&nearby(i.position,feet))
