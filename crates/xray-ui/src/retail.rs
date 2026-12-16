@@ -10,16 +10,16 @@ impl Rect{
 #[derive(Clone,Debug)]
 pub struct Sprite{pub texture:String,pub rect:Option<Rect>}
 #[derive(Clone,Debug)]
-pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:Option<Rect>,pub animation:Option<Animation>}
+pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:Option<Rect>,pub animation:Option<Animation>,pub node:usize,pub opacity:u8}
 #[derive(Clone,Debug)]
 pub struct MenuEntry{pub name:String,pub caption:String}
 #[derive(Clone,Debug)]
 pub struct Layout{
-    pub source:String,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
+    pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
     pub equipment:BTreeMap<u16,Rect>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
 }
 #[derive(Default)]
-pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>}
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
@@ -118,15 +118,27 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
+    let mut ids=BTreeMap::new();
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
+        let parent=n.ancestors().skip(1).find_map(|p|ids.get(&p.id().get()).copied());
+        let index=l.nodes.len();
+        let local=rectangle(n);
+        let x=attr(n,"x").unwrap_or(0.);let y=attr(n,"y").unwrap_or(0.);
+        let (px,py,visible,opacity)=parent.map(|i:usize|{
+            let p=&l.nodes[i];(p.origin[0],p.origin[1],p.visible,p.opacity)
+        }).unwrap_or((0.,0.,true,255));
+        let visible=visible&&!matches!(n.attribute("visible").or_else(||n.attribute("shown")),Some("0"|"false"));
+        let alpha=attr(n,"a").or_else(||attr(n,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8;
+        let opacity=(u16::from(opacity)*u16::from(alpha)/255) as u8;
+        let origin=[px+x,py+y];
+        let name=n.attribute("name").unwrap_or(tag).to_owned();
+        l.nodes.push(Widget{name,parent,origin,rect:local,visible,opacity});
+        ids.insert(n.id().get(),index);
         if let Some(rect)=rectangle(n){
             // Authored child geometry is relative to its layout parents.
-            let mut r=rect;
-            for a in n.ancestors().skip(1).filter(Node::is_element){
-                r.x+=attr(a,"x").unwrap_or(0.);r.y+=attr(a,"y").unwrap_or(0.);
-            }
+            let r=Rect{x:origin[0],y:origin[1],..rect};
             if !r.valid(){continue;}
             let name=n.attribute("name").unwrap_or(tag).to_owned();
             l.anchors.entry(name.clone()).or_insert(r);
@@ -137,7 +149,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if tag=="buttons_region"{l.menu=r;}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
                 if let Some(reference)=t.text().or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
-                    if l.pictures.len()<2048{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t))});}
+                    if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity});}
                 }
             }
         }
@@ -341,4 +353,49 @@ mod font_grid_tests{
     use super::*;
     #[test]fn proportional_cells(){let f=bitmap_font("f".into(),"[char widths]\nheight=16\n65=9").unwrap();assert_eq!(f.glyphs[&'A'],Rect{x:16.,y:64.,w:9.,h:16.});}
     #[test]fn fixed_cells(){let f=bitmap_font("f".into(),"[font_size]\nheight=16\nwidth=8\ncpl=16").unwrap();assert_eq!(f.glyphs[&'A'],Rect{x:8.,y:64.,w:8.,h:16.});}
+}
+
+
+#[derive(Clone,Debug)]
+pub struct Widget{
+    pub name:String,pub parent:Option<usize>,pub origin:[f32;2],pub rect:Option<Rect>,pub visible:bool,pub opacity:u8,
+}
+/// X-Ray SEQ: optional 'cycled' marker, frame rate, then texture references.
+/// The ordinary sequence repeats forward; cycled traverses back and forth.
+#[derive(Clone,Debug)]
+pub struct Sequence{pub fps:u32,pub ping_pong:bool,pub frames:Vec<String>}
+impl Sequence{
+    pub fn parse(source:&str)->Result<Self,String>{
+        if source.len()>128*1024{return Err("SEQ input too large".into());}
+        let mut lines=source.lines().map(|s|s.trim().trim_start_matches('\u{feff}')).filter(|s|!s.is_empty()&&!s.starts_with(';')&&!s.starts_with("//"));
+        let first=lines.next().ok_or("empty SEQ")?;
+        let ping_pong=first.eq_ignore_ascii_case("cycled");
+        let rate=if ping_pong{lines.next().ok_or("missing SEQ rate")?}else{first};
+        let fps=rate.parse::<u32>().map_err(|_|"invalid SEQ rate")?;
+        if !(1..=120).contains(&fps){return Err("SEQ fps outside budget".into());}
+        let mut frames=Vec::new();
+        for line in lines{
+            if frames.len()>=256{return Err("SEQ frame limit".into());}
+            let path=texture_path(line.trim_matches('"')).ok_or("invalid UI SEQ texture")?;
+            frames.push(path);
+        }
+        if frames.is_empty(){return Err("empty SEQ frames".into());}
+        Ok(Self{fps,ping_pong,frames})
+    }
+    pub fn index(&self,seconds:f64)->usize{
+        let n=self.frames.len();
+        if n<2||!seconds.is_finite()||seconds<0.{return 0;}
+        let period=if self.ping_pong{2*n-2}else{n};
+        let i=(seconds*f64::from(self.fps)).floor().rem_euclid(period as f64) as usize;
+        if i<n{i}else{period-i}
+    }
+}
+#[cfg(test)]
+mod startup_ui_tests{
+    use super::*;
+    #[test]fn inherited_widget_origin(){let l=parse_layout("x","<panel x='10' y='20'><group x='7' y='9' alpha='128'><image x='3' y='4' width='12' height='13'><texture>ui/test</texture></image></group></panel>").unwrap();assert_eq!((l.pictures[0].rect.x,l.pictures[0].rect.y),(20.,33.));assert_eq!(l.pictures[0].opacity,128);}
+    #[test]fn hidden_subtree(){let l=parse_layout("x","<panel visible='0'><image width='12' height='13'><texture>ui/test</texture></image></panel>").unwrap();assert!(l.pictures.is_empty());}
+    #[test]fn seq_forward(){let s=Sequence::parse("10\nui/a\nui/b\nui/c").unwrap();assert_eq!(s.index(0.4),1);}
+    #[test]fn seq_ping_pong(){let s=Sequence::parse("cycled\n10\nui/a\nui/b\nui/c").unwrap();assert_eq!(s.index(0.3),1);assert_eq!(s.index(0.4),0);}
+    #[test]fn seq_reject(){assert!(Sequence::parse("0\nui/a").is_err());assert!(Sequence::parse("10\nui/../x").is_err());}
 }

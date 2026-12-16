@@ -12,7 +12,7 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,
 }
 pub(super) struct StartRequest{pub slot:Option<usize>}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
@@ -34,11 +34,11 @@ impl GameUi{
                 (path,(tex,t.width,t.height))
             }).collect();
             let videos=assets.videos.into_iter().filter_map(|(name,clip)|match xray_ui::retail_gui::Video::new(&context,clip){Ok(v)=>Some((name,v)),Err(e)=>{println!("XRAY_MENU_VIDEO_SKIP: {name}: {e}");None}}).collect();
-            xray_ui::retail_gui::Skin{catalog:assets.catalog,images,videos}
+            xray_ui::retail_gui::Skin{catalog:assets.catalog,images,videos,media_start:std::time::Instant::now()}
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
         let save_labels=slot_summaries(&config.path);
-        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None}
+        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false}
     }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
     fn save(&self,s:&State,slot:usize)->Result<(),String>{
@@ -123,7 +123,7 @@ impl GameUi{
         let mut actions=Vec::new();
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let before=self.panels.screen;
-        if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
+        if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause|xray_ui::panels::Screen::Difficulty){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
         let out=self.context.run(raw,|ctx|{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
             if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}
@@ -136,7 +136,7 @@ impl GameUi{
             let changed=before!=self.panels.screen||!actions.is_empty();
             if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed);}
             else{
-                if self.menu_output.is_none()&&active&&menu.music.is_some(){self.menu_output=xray_audio::playback::Audio::new().ok();}
+                if !self.menu_audio_attempted&&active&&(menu.music.is_some()||menu.click.is_some()){self.menu_audio_attempted=true;self.menu_output=xray_audio::playback::Audio::new().ok();}
                 if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.settings.volume)*0.45);}
             }
         }

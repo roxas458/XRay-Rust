@@ -15,7 +15,7 @@ impl Panels{
     pub fn open_difficulty(&mut self){self.back=self.screen;self.screen=Screen::Difficulty;}
     pub fn open_settings(&mut self){self.back=self.screen;self.screen=Screen::Settings;}
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
-        if matches!(self.screen,Screen::Main|Screen::Pause){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
+        if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Loading{
             egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{

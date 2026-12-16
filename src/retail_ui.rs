@@ -51,7 +51,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_UI_MOUNT: textures={}; ui_dds={}",mounted.iter().filter(|p|norm(p).ends_with(".dds")).count(),mounted.iter().filter(|p|norm(p).starts_with("textures\\ui\\")&&norm(p).ends_with(".dds")).count());
     println!("XRAY_UI_STAGE: bitmap_font");
     // Resolve only the declared menu font, no fabricated glyphs.
-    if let Some(font)=catalog.layouts.get("ui_mm_main").or_else(||catalog.layouts.get("ui_mm_main_16")).and_then(|l|l.font.as_ref()){
+    let font_names=catalog.layouts.values().filter_map(|l|l.font.clone()).collect::<std::collections::BTreeSet<_>>();
+    for font in font_names.iter().take(8){
         let alias=install.font_texture(font).unwrap_or_else(|_|font.clone());
         let alias=norm(&alias);
         let leaf=alias.rsplit('\\').next().unwrap_or(&alias).trim_end_matches(".dds");
@@ -63,7 +64,10 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             let path=ini[..ini.len()-4].to_owned()+".dds";
             let Ok(source)=install.read(ini,2*1024*1024)else{continue;};
             let Ok(source)=String::from_utf8(source)else{continue;};
-            if let Ok(font)=xray_rust::ui::retail::bitmap_font(norm(&path),&source){catalog.menu_font=Some(font);break;}
+            if let Ok(parsed)=xray_rust::ui::retail::bitmap_font(norm(&path),&source){
+                if catalog.menu_font.is_none()||catalog.layouts.get("ui_mm_main").and_then(|l|l.font.as_ref())==Some(font){catalog.menu_font=Some(parsed.clone());}
+                catalog.fonts.insert(font.clone(),parsed);break;
+            }
         }
     }
     println!("XRAY_UI_STAGE: cursor");
@@ -116,7 +120,16 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     for extra in [catalog.menu_font.as_ref().map(|f|f.texture.clone()),catalog.map.as_ref().map(|m|m.texture.clone()),catalog.sprites.get("retail_cursor").map(|s|s.texture.clone())].into_iter().flatten(){
         if !wanted.contains(&extra){wanted.push(extra);}
     }
+    for font in catalog.fonts.values(){if !wanted.contains(&font.texture){wanted.push(font.texture.clone());}}
     wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path{1}else{2});
+    let mut seq_frames=std::collections::BTreeSet::new();
+    for path in wanted.clone().into_iter().take(128){
+        let seq=format!("{}.seq",path.trim_end_matches(".dds"));
+        let Some(actual)=index.exact(&seq)else{continue;};
+        let parsed=install.read(actual,128*1024).and_then(|b|String::from_utf8(b).map_err(|e|e.to_string())).and_then(|s|xray_rust::ui::retail::Sequence::parse(&s));
+        match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
+    }
+    for frame in seq_frames{if !wanted.contains(&frame){wanted.push(frame);}}
     for path in wanted.into_iter().take(128){
         let actual=index.ui_texture(&path).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{
@@ -133,6 +146,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             Err(e)=>{failed+=1;if failed<=12{println!("XRAY_UI_TEXTURE_SKIP: {path}: {e}");}}
         }
     }
+    catalog.sequences.retain(|_,s|s.frames.iter().all(|p|images.contains_key(p)));
+    println!("XRAY_UI_SEQ_READY: {}",catalog.sequences.len());
     println!("XRAY_RETAIL_UI: layouts={}; sprites={}; textures={}; rgba_bytes={bytes}; unresolved={failed}",catalog.layouts.len(),catalog.sprites.len(),images.len());
     println!("XRAY_UI_STAGE: menu_audio");
     let mut audio=xray_rust::audio::Bank::new(32*1024*1024);

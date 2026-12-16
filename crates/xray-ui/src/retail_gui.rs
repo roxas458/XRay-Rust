@@ -1,7 +1,7 @@
 use crate::{retail::{Catalog,Layout,Rect,Picture,uv},panels::{Action,Panels,Screen,Model}};
 use egui::{Color32,Pos2,Vec2,TextureHandle,Align2,FontId,Sense};
 use std::collections::BTreeMap;
-pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>,pub videos:BTreeMap<String,Video>}
+pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>,pub videos:BTreeMap<String,Video>,pub media_start:std::time::Instant}
 pub struct Video{source:crate::video::MenuVideo,texture:TextureHandle,start:std::time::Instant,last:usize,next:std::time::Instant,failed:bool}
 impl Video{
     pub fn new(ctx:&egui::Context,mut source:crate::video::MenuVideo)->Result<Self,String>{
@@ -13,16 +13,17 @@ impl Video{
         let now=std::time::Instant::now();
         Ok(Self{source,texture,start:now,last:0,next:now,failed:false})
     }
-    fn advance(&mut self){
+    fn advance(&mut self,elapsed:f64){
         if self.failed{return;}
         match &mut self.source{
             crate::video::MenuVideo::Native(v)=>{
-                let now=std::time::Instant::now();if now<self.next{return;}
-                self.next=now+std::time::Duration::from_secs_f64(1./v.fps);
+                let target=(elapsed*v.fps).floor() as usize;
+                if target<=self.last{return;}
+                self.last+=1;
                 match v.next_frame(){Ok(p)=>self.texture.set(egui::ColorImage::from_rgba_unmultiplied([v.width as usize,v.height as usize],&p),egui::TextureOptions::LINEAR),Err(e)=>{eprintln!("XRAY_MENU_VIDEO: {e}");self.failed=true;}}
             },
             crate::video::MenuVideo::Preview(c)=>{
-                let index=crate::video::frame_index(self.start.elapsed().as_secs_f64(),c.fps,c.frames.len());
+                let index=crate::video::frame_index(elapsed,c.fps,c.frames.len());
                 if index!=self.last{self.texture.set(egui::ColorImage::from_rgba_unmultiplied([c.width as usize,c.height as usize],&c.frames[index]),egui::TextureOptions::LINEAR);self.last=index;}
             }
         }
@@ -33,12 +34,13 @@ fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
     egui::Rect::from_min_size(canvas.min+Vec2::new(r.x*scale.x,r.y*scale.y),Vec2::new(r.w*scale.x,r.h*scale.y))
 }
 impl Skin{
-    pub fn advance_video(&mut self){for v in self.videos.values_mut(){v.advance();}}
+    pub fn advance_video(&mut self){let elapsed=self.media_start.elapsed().as_secs_f64();for v in self.videos.values_mut(){v.advance(elapsed);}}
     fn picture(&self,p:&Picture)->Option<(&TextureHandle,egui::Rect)>{self.picture_at(p,0.)}
     fn picture_at(&self,p:&Picture,time:f64)->Option<(&TextureHandle,egui::Rect)>{
         if let Some(v)=self.videos.get(&p.reference).filter(|v|!v.failed){return Some((&v.texture,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.))));}
         let sprite=self.catalog.sprite(&p.reference,p.crop)?;
-        let (tex,w,h)=self.images.get(&sprite.texture)?;
+        let texture=self.catalog.sequences.get(&sprite.texture).and_then(|s|s.frames.get(s.index(time))).unwrap_or(&sprite.texture);
+        let (tex,w,h)=self.images.get(texture).or_else(||self.images.get(&sprite.texture))?;
         let crop=p.animation.and_then(|a|a.crop(sprite.rect?,time,*w,*h)).or(sprite.rect);
         let u=uv(crop,*w,*h)?;
         Some((tex,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3]))))
@@ -47,8 +49,9 @@ impl Skin{
     pub fn backgrounds(&self,ui:&egui::Ui,name:&str,canvas:egui::Rect)->usize{
         let Some(l)=self.layout(name,canvas)else{return 0;};let mut count=0;
         for p in &l.pictures{
-            if let Some((tex,uv))=self.picture_at(p,ui.input(|i|i.time)){
-                ui.painter().image(tex.id(),place(canvas,p.rect),uv,Color32::WHITE);count+=1;
+            if let Some((tex,uv))=self.picture_at(p,self.media_start.elapsed().as_secs_f64()){
+                if p.name.to_ascii_lowercase().contains("magnifire")||p.name.to_ascii_lowercase().contains("magnifier"){continue;}
+                ui.painter().image(tex.id(),place(canvas,p.rect),uv,Color32::from_white_alpha(p.opacity));count+=1;
             }
         }count
     }
@@ -129,13 +132,14 @@ impl Skin{
         // Use the explicit page for this session state; fall back only to a page
         // with recognised controls, never execute embedded script callbacks.
         let main=p.screen==Screen::Main;
-        let entries=if main{
+        let difficulty=p.screen==Screen::Difficulty;
+        let entries=if difficulty{layout.pages.get("menu_new_game")}else if main{
             layout.pages.get("menu_main_logout").or_else(||layout.pages.get("menu_main"))
         }else{
             layout.pages.get("menu_main_single").or_else(||layout.pages.get("menu_main_login")).or_else(||layout.pages.get("menu_main"))
         }.or_else(||layout.pages.values().find(|v|v.iter().any(|e|kind(&e.name)==Some("load"))))?;
-        let controls=entries.iter().filter_map(|e|kind(&e.name).map(|k|(e,k))).collect::<Vec<_>>();
-        if controls.is_empty()||!controls.iter().any(|(_,k)|*k==if main{"new"}else{"resume"})||!layout.pictures.iter().any(|p|self.picture(p).is_some()){return None;}
+        let controls=entries.iter().filter_map(|e|if difficulty{difficulty_kind(&e.name).map(|k|(e,k))}else{kind(&e.name).map(|k|(e,k))}).collect::<Vec<_>>();
+        if controls.is_empty()||!controls.iter().any(|(_,k)|if difficulty{matches!(*k,"novice"|"stalker"|"veteran"|"master")}else{*k==if main{"new"}else{"resume"}})||!layout.pictures.iter().any(|p|self.picture(p).is_some()){return None;}
         let language=p.settings.language;
         let tr=|en,ru|language.text(en,ru);
         let mut actions=Vec::new();
@@ -146,7 +150,7 @@ impl Skin{
                 let rect=place(canvas,Rect{x:area.x,y:area.y+h*index as f32,w:area.w,h});
                 let enabled=match *k{"resume"|"save"=>!main,"new"=>main,"dialogue"=>!main&&m.can_talk,"inventory"=>!main,_=>true};
                 let response=ui.interact(rect,ui.id().with((&entry.name,index)),Sense::click());
-                let fallback=match *k{"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit","Выход"),"inventory"=>tr("Inventory","Инвентарь"),_=>tr("Dialogue","Диалог")};
+                let fallback=match *k{"novice"=>tr("Novice","Новичок"),"stalker"=>tr("Stalker","Сталкер"),"veteran"=>tr("Veteran","Ветеран"),"master"=>tr("Master","Мастер"),"back"=>tr("Back","Назад"),"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit","Выход"),"inventory"=>tr("Inventory","Инвентарь"),_=>tr("Dialogue","Диалог")};
                 let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
                 let highlighted=enabled&&(response.hovered()||response.has_focus());
                 let fade=ctx.animate_bool(response.id,highlighted);
@@ -162,14 +166,14 @@ impl Skin{
                 let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
                 if !self.bitmap_caption(ui.painter(),rect.center(),caption,font.size,color){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,font,color);}
                 if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
-                    "new"=>p.open_difficulty(),"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
+                    "novice"|"stalker"|"veteran"|"master"=>{p.difficulty=match *k{"novice"=>0,"stalker"=>1,"veteran"=>2,_=>3};p.screen=Screen::Game;},"back"=>p.escape(),"new"=>p.open_difficulty(),"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
                     "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,
                     "dialogue"=>{p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);},_=>{}
                 }}
             }
             // Access the current preview's inventory and dialogue even where
             // the retail pause menu has no corresponding entries.
-            if !main{
+            if !main&&!difficulty{
                 egui::Area::new(egui::Id::new("preview_tools")).anchor(Align2::RIGHT_BOTTOM,[-14.,-30.]).show(ctx,|ui|{
                     ui.horizontal(|ui|{
                         if ui.button(tr("Inventory","Инвентарь")).clicked(){p.screen=Screen::Inventory;}
@@ -177,7 +181,7 @@ impl Skin{
                     });
                 });
             }
-            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.20.3 · preview",FontId::proportional(11.),Color32::GRAY);
+            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,"XRay-Rust 0.21.0 · preview",FontId::proportional(11.),Color32::GRAY);
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
         });
         Some(actions)
@@ -219,3 +223,15 @@ fn kind(name:&str)->Option<&'static str>{
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn callbacks_are_whitelisted(){assert_eq!(kind("btn_new_game"),Some("new"));assert_eq!(kind("btn_credits"),None);}}
+
+fn difficulty_kind(name:&str)->Option<&'static str>{
+    match name.to_ascii_lowercase().as_str(){
+        "btn_novice"|"btn_new_game_novice"|"btn_game_novice"|"btn_game_0"=>Some("novice"),
+        "btn_stalker"|"btn_new_game_stalker"|"btn_game_stalker"|"btn_game_1"=>Some("stalker"),
+        "btn_veteran"|"btn_new_game_veteran"|"btn_game_veteran"|"btn_game_2"=>Some("veteran"),
+        "btn_master"|"btn_new_game_master"|"btn_game_master"|"btn_game_3"=>Some("master"),
+        "btn_back"|"btn_cancel"|"btn_return"=>Some("back"),_=>None,
+    }
+}
+#[cfg(test)]
+mod difficulty_tests{use super::*;#[test]fn known_buttons(){assert_eq!(difficulty_kind("btn_game_3"),Some("master"));assert_eq!(difficulty_kind("unknown"),None);}}
