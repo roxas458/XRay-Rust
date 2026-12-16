@@ -37,7 +37,32 @@ fn wrapped(text:&str)->Result<String,String>{
     if text.len()>8*1024*1024||text.to_ascii_lowercase().contains("<!doctype"){return Err("UI XML exceeds limits or contains DTD".into());}
     let mut text=text.trim_start_matches('\u{feff}').trim_start();
     if text.starts_with("<?xml"){text=text.split_once("?>").ok_or("invalid XML declaration")?.1;}
-    Ok(format!("<xray_ui_root>{text}</xray_ui_root>"))
+    let (cleaned,repaired)=strip_legacy_comments(text)?;
+    if repaired>0{println!("XRAY_UI_XML_REPAIR: invalid_comments={repaired}");}
+    Ok(format!("<xray_ui_root>{cleaned}</xray_ui_root>"))
+}
+// X-Ray accepts decorative dashes in comments that strict XML rejects.
+ // Remove only complete comment tokens. Preserve CDATA and processing instructions.
+fn strip_legacy_comments(mut text:&str)->Result<(String,usize),String>{
+    let mut out=String::with_capacity(text.len());let mut repaired=0;
+    while let Some(at)=text.find('<'){
+        out.push_str(&text[..at]);text=&text[at..];
+        if let Some(body)=text.strip_prefix("<!--"){
+            let end=body.find("-->").ok_or("unclosed UI XML comment")?;
+            let comment=&body[..end];
+            if comment.contains("--")||comment.ends_with('-'){repaired+=1;}
+            // Keep a separator and original line count, not the comment body.
+            out.push(' ');out.extend(comment.chars().filter(|&c|c=='\n'));
+            text=&body[end+3..];
+        }else if text.starts_with("<![CDATA[")||text.starts_with("<?"){
+            let (prefix,end)=if text.starts_with("<![CDATA["){(9,"]]>")}else{(2,"?>")};
+            let stop=text[prefix..].find(end).ok_or("unclosed UI XML token")?+prefix+end.len();
+            out.push_str(&text[..stop]);text=&text[stop..];
+        }else{
+            out.push('<');text=&text[1..];
+        }
+    }
+    out.push_str(text);Ok((out,repaired))
 }
 fn include_path(parent:&str,reference:&str)->Result<String,String>{
     let r=normalize(reference);
@@ -233,4 +258,15 @@ mod fidelity_0200_tests{
     #[test]fn animation_bounds(){let a=Animation{frames:4,columns:2,duration:1.};let r=Rect{x:0.,y:0.,w:40.,h:40.};assert_eq!(a.crop(r,0.75,80,80).unwrap().x,40.);assert!(a.crop(r,0.75,40,40).is_none());}
     #[test]fn radar_heading(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,100.]};assert_eq!(radar_uv(&m,[50.,0.,50.],0.,[0.,-10.]),Some([0.5,0.6]));}
     #[test]fn equipment_anchor(){let l=parse_layout("x","<slot slot_id='3' x='10' y='20' width='40' height='80'/>").unwrap();assert_eq!(l.equipment[&3].h,80.);}
+}
+
+#[cfg(test)]
+mod legacy_comment_tests{
+    use super::*;
+    #[test]fn decorative_comments(){
+        let l=parse_layout("actor_menu","<!-- -------- layout -------- --><slot slot_id='3' x='10' y='20' width='40' height='80'/>").unwrap();
+        assert_eq!(l.equipment[&3].h,80.);
+    }
+    #[test]fn preserve_cdata(){let s="<![CDATA[<!-- a--b -->]]>";assert_eq!(strip_legacy_comments(s).unwrap(),(s.into(),0));}
+    #[test]fn incomplete_comment(){assert!(strip_legacy_comments("<!-- unfinished").is_err());}
 }

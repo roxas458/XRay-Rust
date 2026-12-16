@@ -21,6 +21,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
             Err(e)=>{failed+=1;println!("XRAY_UI_SKIP: {p}: {e}");}
         }
     }
+    println!("XRAY_UI_STAGE: item_icons");
     let icon_path="textures\\ui\\ui_item_icons.dds";
     if let Ok(rows)=install.item_icon_cells(sections){
         for (section,[x,y,w,h]) in rows{
@@ -28,7 +29,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
             catalog.sprites.insert(format!("item:{}",section.to_ascii_lowercase()),Sprite{texture:icon_path.into(),rect:Some(Rect{x:(x*50) as f32,y:(y*50) as f32,w:(w*50) as f32,h:(h*50) as f32})});
         }
     }
+    println!("XRAY_UI_STAGE: mounted_paths");
     let mounted=install.mounted_paths();
+    println!("XRAY_UI_STAGE: bitmap_font");
     // Resolve only the declared menu font, no fabricated glyphs.
     if let Some(font)=catalog.layouts.get("ui_mm_main").or_else(||catalog.layouts.get("ui_mm_main_16")).and_then(|l|l.font.as_ref()){
         let leaf=font.trim().to_ascii_lowercase();
@@ -42,11 +45,14 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
             if let Ok(font)=xray_rust::ui::retail::bitmap_font(norm(&path),&source){catalog.menu_font=Some(font);break;}
         }
     }
+    println!("XRAY_UI_STAGE: cursor");
     let cursor="textures\\ui\\ui_ani_cursor.dds";
     if mounted.iter().any(|p|norm(p)==cursor){
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
+    println!("XRAY_UI_STAGE: map");
     if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}
+    println!("XRAY_UI_STAGE: video_discovery");
     let mut video=None;
     // Match video by the same texture reference in an authored menu picture.
     let candidates=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|{
@@ -57,10 +63,14 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
         let actual=mounted.iter().find(|v|norm(v)==path)?;
         Some((p.reference.clone(),actual.clone()))
     }).collect::<Vec<_>>();
-    if let Some((picture,path))=candidates.first(){
+    let disabled=std::env::var("XRAY_DISABLE_MENU_VIDEO").as_deref()==Ok("1");
+    if disabled{println!("XRAY_MENU_VIDEO: disabled by XRAY_DISABLE_MENU_VIDEO");}
+    if let Some((picture,path))=candidates.first().filter(|_|!disabled){
+        println!("XRAY_UI_STAGE: video_open; {path}");
         match install.read(path,32*1024*1024){
             Ok(bytes)=>{
                 use xray_rust::ui::video::{NativeVideo,MenuVideo};
+                println!("XRAY_UI_STAGE: native_theora_worker; input_bytes={}",bytes.len());
                 match NativeVideo::open(bytes.clone()){
                     Ok(v)=>{println!("XRAY_MENU_VIDEO: native Theora {}x{} {:.2} fps",v.width,v.height,v.fps);catalog.video_picture=Some(picture.clone());video=Some(MenuVideo::Native(v));},
                     Err(e)=>{
@@ -74,6 +84,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
             _=>println!("XRAY_MENU_VIDEO_SKIP: unsupported OGM stream")
         }
     }
+    println!("XRAY_UI_STAGE: dds_textures");
     let mut images=BTreeMap::new();let mut bytes=0usize;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
     // Menu first, then the remaining HUD and panel resources.
@@ -94,6 +105,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
         }
     }
     println!("XRAY_RETAIL_UI: layouts={}; sprites={}; textures={}; rgba_bytes={bytes}; unresolved={failed}",catalog.layouts.len(),catalog.sprites.len(),images.len());
+    println!("XRAY_UI_STAGE: menu_audio");
     let mut audio=xray_rust::audio::Bank::new(32*1024*1024);
     let mut music=None;
     for key in &catalog.menu_sounds{

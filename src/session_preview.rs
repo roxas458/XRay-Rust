@@ -19,7 +19,12 @@ pub fn run(install:&Installation,level:&str,scene:&mut Scene,mut session:Session
     let dialog=dialog.map(|(p,id)|install.dialogue(&p,&id)).transpose()?;
     let text_en=install.text_table("eng").unwrap_or_else(|e|{eprintln!("English text unavailable: {e}");Default::default()});
     let text_ru=install.text_table("rus").unwrap_or_else(|e|{eprintln!("Russian text unavailable: {e}");Default::default()});
-    let retail=Some(crate::retail_ui::load(install,&inv.item_sections(),level));
+    let retail=if std::env::var("XRAY_DISABLE_RETAIL_UI").as_deref()==Ok("1"){
+        println!("XRAY_UI_STAGE: native fallback requested");None
+    }else{
+        Some(crate::retail_ui::load(install,&inv.item_sections(),level))
+    };
+    println!("XRAY_UI_STAGE: assets_ready; entering renderer");
     let config=UiConfig{level:level.into(),path:save,background,dialog,text_en,text_ru,grass,retail};
     let scene=std::mem::replace(scene,Scene{meshes:Vec::new()});
     xray_rust::render::gpu::play_session(scene,session,doors,live,inv,env,config)

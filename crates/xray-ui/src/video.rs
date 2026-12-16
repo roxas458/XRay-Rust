@@ -78,7 +78,7 @@ pub fn rgba420(data:&[u8],w:usize,h:usize,crop:[usize;4],out:[usize;2])->Result<
     }}Ok(rgba)
 }
 #[cfg(feature="gui")]
-pub struct NativeVideo{
+struct DecoderCore{
     source:std::sync::Arc<Vec<u8>>,
     stream:siglus_omv_decoder::TheoraVideoStream<std::io::Cursor<SharedVideo>>,
     info:siglus_omv_decoder::VideoInfo,
@@ -90,8 +90,8 @@ struct SharedVideo(std::sync::Arc<Vec<u8>>);
 #[cfg(feature="gui")]
 impl AsRef<[u8]> for SharedVideo{fn as_ref(&self)->&[u8]{self.0.as_slice()}}
 #[cfg(feature="gui")]
-impl NativeVideo{
-    pub fn open(bytes:Vec<u8>)->Result<Self,String>{
+impl DecoderCore{
+    fn open(bytes:Vec<u8>)->Result<Self,String>{
         if bytes.len()>32*1024*1024{return Err("video exceeds input budget".into());}
         let (w,h)=theora_dimensions(&bytes)?;
         let source=std::sync::Arc::new(bytes);
@@ -111,6 +111,43 @@ impl NativeVideo{
         }
         let i=self.info;
         rgba420(&frame.ok_or("empty Theora video")?,i.frame_width as usize,i.frame_height as usize,[i.pic_x as usize,i.pic_y as usize,i.width as usize,i.height as usize],[self.width as usize,self.height as usize])
+    }
+}
+/// Keep the large decoder context and all its temporary frames off the UI
+/// thread's stack. Only small messages and heap-backed pixel buffers cross.
+#[cfg(feature="gui")]
+pub struct NativeVideo{
+    request:std::sync::mpsc::SyncSender<()>,
+    response:std::sync::mpsc::Receiver<Result<Vec<u8>,String>>,
+    pub width:u32,pub height:u32,pub fps:f64,
+}
+#[cfg(feature="gui")]
+impl NativeVideo{
+    pub fn open(bytes:Vec<u8>)->Result<Self,String>{
+        use std::{sync::mpsc::sync_channel,time::Duration};
+        if bytes.len()>32*1024*1024{return Err("video exceeds input budget".into());}
+        theora_dimensions(&bytes)?;
+        let (ready_tx,ready_rx)=sync_channel::<Result<(u32,u32,f64),String>>(1);
+        let (request,requests)=sync_channel::<()>(1);
+        let (responses,response)=sync_channel::<Result<Vec<u8>,String>>(1);
+        std::thread::Builder::new().name("xray-theora".into()).stack_size(64*1024*1024).spawn(move||{
+            let mut decoder=match DecoderCore::open(bytes){
+                Ok(v)=>v,
+                Err(e)=>{let _=ready_tx.send(Err(e));return;}
+            };
+            if ready_tx.send(Ok((decoder.width,decoder.height,decoder.fps))).is_err(){return;}
+            while requests.recv().is_ok(){
+                let frame=decoder.next_frame();
+                let failed=frame.is_err();
+                if responses.send(frame).is_err()||failed{break;}
+            }
+        }).map_err(|e|format!("Theora worker: {e}"))?;
+        let (width,height,fps)=ready_rx.recv_timeout(Duration::from_secs(30)).map_err(|e|format!("Theora initialization: {e}"))??;
+        Ok(Self{request,response,width,height,fps})
+    }
+    pub fn next_frame(&mut self)->Result<Vec<u8>,String>{
+        self.request.try_send(()).map_err(|e|format!("Theora request: {e}"))?;
+        self.response.recv_timeout(std::time::Duration::from_secs(10)).map_err(|e|format!("Theora frame: {e}"))?
     }
 }
 #[cfg(feature="gui")]

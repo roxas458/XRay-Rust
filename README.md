@@ -212,3 +212,7 @@ Eight independent preview save slots, difficulty selection UI (no retail difficu
 ## 0.20.1 — Full Engine Compilation & Retail UI Validation
 
 Explicit Windows CI validation request. Added all-eight-slot disk roundtrip and synthetic native Theora stream tests (fixture generated when the CI encoder is available), video crop validation and static fallback after playback failure, pointer-position drop detection. CI does not contain retail resources or provide interactive visual validation. Review dependency notices before redistribution.
+
+## 0.20.2 — Retail UI startup hotfix
+
+Theora runs on a dedicated 64 MiB stack worker; Windows MSVC executable reserves a 32 MiB main stack. Legacy XML comments are ignored without editing retail resources. Stage diagnostics pinpoint UI initialization failures. Set XRAY_DISABLE_MENU_VIDEO=1 for static fallback, or XRAY_DISABLE_RETAIL_UI=1 for native controls. The reported retail startup stack overflow is not yet reproduced or confirmed fixed. See docs/startup-0202.md.

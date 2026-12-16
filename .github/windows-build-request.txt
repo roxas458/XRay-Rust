@@ -1,2 +1,1 @@
-0.20.1
-Explicit full Windows validation; ordinary source pushes do not trigger CI.
+0.20.2 — retail menu startup stack hotfix
