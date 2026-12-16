@@ -55,7 +55,7 @@ impl DetailSource{
         }}
         candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
         let mut plants=Vec::new();
-        'slots:for (_,i,x,z) in candidates{
+        'slots:for (dist,i,x,z) in candidates{
             let words=&d.slots[i];let slot=LevelDetailsSlot::of(words);let l=LevelDetailsSlot::get_light(words);
             for (c,id) in slot.objects.iter().enumerate(){
                 let Some(id)=id.map(usize::from) else{continue;};
@@ -63,7 +63,9 @@ impl DetailSource{
                 let palette=(words[2+c/2]>>(16*(c%2)))&0xffff;
                 let density=(0..4).map(|j|(palette>>(j*4))&15).sum::<u32>() as f32/60.;
                 let seed=(i as u32).wrapping_mul(4).wrapping_add(c as u32);
-                if unit(seed)>density{continue;}
+                // Distance LOD: keep dense nearby detail, reduce far vegetation sampling.
+                let lod=if dist<(radius*0.45).powi(2){1.}else if dist<(radius*0.75).powi(2){0.65}else{0.35};
+                if unit(seed)>density*lod{continue;}
                 let m=&d.objects[id];
                 let p=[x+(c%2) as f32+0.15+0.7*unit(seed^0x51),slot.base_height,z+(c/2) as f32+0.15+0.7*unit(seed^0xa5)];
                 plants.push(Plant{model:id,position:p,height:slot.height,scale:m.min_scale+(m.max_scale-m.min_scale)*unit(seed^0x1337),yaw:unit(seed^0x374)*std::f32::consts::TAU,light:0.35+0.65*f32::from(l.hemi.max(l.sun))/15.});

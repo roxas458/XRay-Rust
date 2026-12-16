@@ -94,3 +94,13 @@ mod budget_tests{
 }
 
 pub mod diagnostics;
+
+#[cfg(test)]
+mod shader_tests{
+    #[test]fn validate_wgsl(){
+        for source in [include_str!("preview.wgsl"),include_str!("gpu/sky.wgsl"),include_str!("gpu/shadow.wgsl"),include_str!("gpu/rain.wgsl")]{
+            let module=naga::front::wgsl::parse_str(source).expect("WGSL syntax");
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&module).expect("WGSL validation");
+        }
+    }
+}

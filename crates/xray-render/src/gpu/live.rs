@@ -30,6 +30,9 @@ impl LivePreview{
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
             visual.elapsed+=elapsed;
+            // Far actors retain motion but upload at a lower cadence.
+            let far=xray_alife::distance(a.position,observer)>55.;
+            if far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
             let clip=visual.model.clips[mode].as_ref().or_else(||if mode==2{visual.model.clips[1].as_ref()}else{None});
             let (positions,next,blend)=clip.filter(|c|c.seconds.is_finite()&&c.seconds>0.&&!c.frames.is_empty()).map(|c|{

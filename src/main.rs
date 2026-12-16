@@ -426,18 +426,20 @@ fn run() -> Result<(), String> {
                     lightmaps.get(path).and_then(Option::as_ref)
                 }else{None};
                 let m=entry.mesh;
+                let min_y=m.positions.iter().map(|p|p[1]).fold(f32::INFINITY,f32::min);
+                let max_y=m.positions.iter().map(|p|p[1]).fold(f32::NEG_INFINITY,f32::max);
                 let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).map(|((position,uv),lm)|Vertex{
-                    position,uv,light:match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.}
+                    position,uv,light:{let ao=match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.};if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{ao}}
                 }).collect();
                 let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
-                parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else{entry.surface.to_string()},mode});
+                parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
             drop(lightmaps);
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
             let (mut scene,missing)=batch_quality(parts,quality,|key|{
-                let id=key.strip_prefix("terrain:").unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
+                let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
                 let base=s.base.as_deref().and_then(|p|read(p).ok());
                 if s.terrain{
