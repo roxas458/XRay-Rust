@@ -252,3 +252,7 @@ Experimental session-scoped Lua VM, ordered mounted module loading, explicitly s
 Experimental Lua actor/NPC/story-record userdata, bounded literal require discovery, validated task transitions and optional periodic Lua updates. See [campaign notes](docs/campaign-0260.md). No build or original game test performed; manual Windows workflow only.
 
 0.26.0 additionally bridges known XML dialogue preconditions/actions at selection time; unrecognized callbacks remain blocked.
+
+## 0.27.0 — Native Smart Terrain Jobs & Full A-Life Runtime
+
+Experimental exact-name exclusive initial walker job import, deterministic assignment, group roster and online/job-arrival events. See [A-Life notes](docs/alife-0270.md). Manual Windows build only; no compilation or retail test performed.

@@ -4,13 +4,14 @@ use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:std::collections::BTreeMap<u32,(bool,bool)>,npc_events:std::collections::VecDeque<(u32,&'static str)>}
 impl InventoryView{
-    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.}}
+    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default()}}
     pub fn set_campaign(&mut self,campaign:xray_script::campaign::Runtime){self.campaign=campaign;}
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
-    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;}
+    pub fn set_npc_callback(&mut self,path:String){self.npc_callback=Some(path);}
+    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;self.npc_state.clear();self.npc_events.clear();}
     pub(super) fn gate_candidate(&self,gate:&xray_script::dialogue::Gate)->bool{
         gate.permits_callbacks(&self.story,|path|self.lua_vm.as_ref().is_some_and(|v|v.has_callback(path)))
     }
@@ -60,6 +61,29 @@ impl InventoryView{
                 let npcs=sim.map(xray_script::lua::snapshot).unwrap_or_default();
                 if let Err(e)=vm.update(path,&mut self.story,&self.campaign,&npcs,feet,elapsed){
                     eprintln!("XRAY_LUA_UPDATE_STOP: {e}");self.lua_vm=None;
+                }
+            }
+        }
+        if let Some(sim)=sim{
+            for a in &sim.agents{
+                let id=a.seed.id;let now=(a.online,sim.job_arrived(id));
+                let old=self.npc_state.insert(id,now).unwrap_or((false,false));
+                for (changed,event) in [(old.0!=now.0,if now.0{"online"}else{"offline"}),(!old.1&&now.1,"job_arrived")]{
+                    if changed{
+                        if let Err(e)=self.story.signal(&format!("npc_{event}:{id}")){eprintln!("XRAY_NPC_EVENT_SKIP: {e}");}
+                        if self.npc_callback.is_some()&&self.lua_vm.is_some()&&self.npc_events.len()<256{self.npc_events.push_back((id,event));}
+                    }
+                }
+            }
+            if let (Some(path),Some(vm))=(self.npc_callback.as_ref(),self.lua_vm.as_mut()){
+                if !self.npc_events.is_empty(){
+                    let npcs=xray_script::lua::snapshot(sim);
+                    for _ in 0..8{
+                        let Some((id,event))=self.npc_events.pop_front()else{break;};
+                        if let Err(e)=vm.npc_event(path,&mut self.story,&self.campaign,&npcs,feet,id,event){
+                            eprintln!("XRAY_NPC_CALLBACK_STOP: {e}");self.npc_events.clear();self.lua_vm=None;break;
+                        }
+                    }
                 }
             }
         }

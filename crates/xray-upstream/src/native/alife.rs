@@ -186,9 +186,11 @@ impl Installation{
             }else{eprintln!("XRAY_ALIFE_START: missing section {start_section}");}
         }else{eprintln!("XRAY_ALIFE_START: simulation.ltx unavailable");}
         println!("XRAY_ALIFE_START: smart_terrains={}; authored_squads={squads}; startup_agents={startup}; unresolved={startup_missing}; total_seeds={}",terrains.len(),seeds.len());
+        let jobs=self.smart_jobs(level,&terrains,&patrols);
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
-        println!("XRAY_SMART_ASSIGNMENTS: {assigned}");
+        let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);
+        println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
         Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
     }
 }
@@ -207,4 +209,53 @@ fn authored_zone(shapes:&[xrf_spawn::Shape],m:[f32;16])->Option<xray_script::cam
             axes:[rotate([v.x_axis.x,v.x_axis.y,v.x_axis.z]),rotate([v.y_axis.x,v.y_axis.y,v.y_axis.z]),rotate([v.z_axis.x,v.z_axis.y,v.z_axis.z])]},
     }).collect();
     let zone=Zone{volumes};zone.valid().then_some(zone)
+}
+
+fn safe_component(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'@')}
+fn exclusive_path(value:&str)->Option<String>{
+    let p=value.trim().trim_matches('"').replace('/',"\\");
+    if p.len()>240||!p.ends_with(".ltx")||p.split('\\').any(|s|s.is_empty()||s=="."||s==".."||!s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'.'||b==b'@')){return None;}
+    Some(if p.starts_with("scripts\\"){p}else{format!("scripts\\{p}")})
+}
+fn exact_suitable(value:&str)->Option<&str>{
+    let v=value.trim().strip_prefix("{=check_npc_name(")?.strip_suffix(")}")?.trim();
+    safe_component(v).then_some(v)
+}
+impl Installation{
+    /// Initial walker-only jobs with an exact NPC-name condition and an
+    /// unambiguous original path. No dynamic scheme or suitability guessing.
+    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol])->Vec<xray_alife::Job>{
+        let Ok(project)=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default())else{return Vec::new();};
+        let mut jobs=Vec::new();let mut inspected=0usize;
+        for terrain in terrains.iter().take(512){
+            if !safe_component(&terrain.name){continue;}
+            let path=format!("scripts\\{level}\\smart\\{}.ltx",terrain.name);
+            let Ok(config)=project.config_path(&path).and_then(|p|project.read_resolution(&p))else{continue;};
+            if config.ltx.section("smart_terrain").is_none(){continue;}
+            let Some(exclusive)=config.ltx.section("exclusive")else{continue;};
+            for (key,value) in exclusive.iter().take(64){
+                if inspected>=1024{return jobs;}inspected+=1;
+                if !safe_component(key){continue;}
+                let Some(path)=exclusive_path(value)else{continue;};
+                let Ok(c)=project.config_path(&path).and_then(|p|project.read_resolution(&p))else{continue;};
+                let logic=format!("logic@{key}");
+                let Some(section)=c.ltx.get_from(&logic,"suitable").and_then(exact_suitable)else{continue;};
+                let Some(active)=c.ltx.get_from(&logic,"active").map(str::trim).filter(|v|v.starts_with("walker@"))else{continue;};
+                // This is an initial locomotion projection only; later
+                // scripted transitions and non-walker schemes are not executed.
+                let Some(walk)=c.ltx.get_from(active,"path_walk").map(str::trim).filter(|v|safe_component(v))else{continue;};
+                let qualified=format!("{}_{walk}",terrain.name);
+                let mut matches=patrols.iter().enumerate().filter(|(_,p)|p.name==qualified||p.name==walk);
+                let Some((patrol,_))=matches.next()else{continue;};if matches.next().is_some(){continue;}
+                let Some(priority)=c.ltx.get_from(&logic,"prior").and_then(|v|v.trim().parse::<i32>().ok())else{continue;};
+                jobs.push(xray_alife::Job{name:key.to_owned(),terrain:terrain.node,section:section.to_owned(),patrol,priority});
+            }
+        }jobs
+    }
+}
+#[cfg(test)]
+mod smart_job_import_tests{
+    use super::*;
+    #[test]fn exact_condition_only(){assert_eq!(exact_suitable("{=check_npc_name(named_npc)}"),Some("named_npc"));assert!(exact_suitable("{=check_npc_name(named_npc) +flag}").is_none());}
+    #[test]fn config_reference(){assert_eq!(exclusive_path("zaton/test.ltx").as_deref(),Some("scripts\\zaton\\test.ltx"));assert!(exclusive_path("../test.ltx").is_none());}
 }
