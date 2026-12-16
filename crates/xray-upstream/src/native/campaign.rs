@@ -1,7 +1,7 @@
 //! Import only explicit actor logic, task metadata and difficulty configuration.
 use super::{Installation,err};
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
-use xray_script::campaign::{Runtime,Machine,Rule,TaskMeta,Difficulty,parse_branch};
+use xray_script::campaign::{Runtime,Machine,Rule,TaskMeta,Difficulty,parse_branches};
 use std::collections::BTreeMap;
 impl Installation{
     pub fn campaign(&self,level:&str,graph:&xray_alife::GameGraph,level_id:u8,actor_custom_data:Option<&str>)->Result<Runtime,String>{
@@ -20,16 +20,22 @@ impl Installation{
             let Ok(c)=configs.config_path(&relative).and_then(|p|configs.read_resolution(&p))else{continue;};
             let Some(initial)=c.ltx.get_from("logic","active").map(str::trim).filter(|s|!s.is_empty())else{continue;};
             let mut states=BTreeMap::new();let blocked_before=blocked;
-            for section in c.ltx.sections().filter(|s|s.contains('@')).take(128){
+            for section in c.ltx.sections().filter(|s|s.contains('@')){
+                if states.len()>=128{blocked+=1;break;}
                 let mut rules=Vec::new();
                 if let Some(rows)=c.ltx.section(section){
                     for (key,value) in rows.iter(){
-                        if rules.len()>=64{break;}
+                        if rules.len()>=64{blocked+=1;break;}
                         let (after,text)=if key.starts_with("on_info"){(None,value)}else if key.starts_with("on_timer"){
                             let Some((ms,rest))=value.split_once('|')else{blocked+=1;continue;};
                             let Ok(ms)=ms.trim().parse::<f32>()else{blocked+=1;continue;};(Some(ms/1000.),rest)
                         }else{if key.starts_with("on_"){blocked+=1;}continue;};
-                        match parse_branch(text){Ok(branch)=>rules.push(Rule{branch,after}),Err(_)=>blocked+=1}
+                        match parse_branches(text){
+                            Ok(branches) if rules.len()+branches.len()<=64=>{
+                                rules.extend(branches.into_iter().map(|branch|Rule{branch,after}));
+                            },
+                            _=>blocked+=1,
+                        }
                     }
                 }
                 states.insert(section.to_owned(),rules);

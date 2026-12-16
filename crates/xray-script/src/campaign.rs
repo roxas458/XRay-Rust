@@ -29,6 +29,34 @@ pub fn parse_branch(text:&str)->Result<Branch,String>{
     if target.is_empty()&&effects.is_empty(){return Err("empty branch".into());}
     Ok(Branch{gate,next,effects,terminal:target=="nil"})
 }
+/// Parse ordered alternatives in one authored event. A malformed or unsupported
+/// alternative rejects the entire list; a fallback never bypasses it.
+pub fn parse_branches(text:&str)->Result<Vec<Branch>,String>{
+    if text.len()>4096{return Err("condition list too large".into());}
+    let mut branches=Vec::new();
+    let mut start=0;
+    let mut condition=false;
+    let mut action=false;
+    for (i,c) in text.char_indices(){
+        match c{
+            '{' if !condition&&!action=>condition=true,
+            '}' if condition&&!action=>condition=false,
+            '%' if !condition=>action=!action,
+            ',' if !condition&&!action=>{
+                if branches.len()>=63{return Err("condition list budget".into());}
+                branches.push(parse_branch(&text[start..i])?);
+                start=i+1;
+            },
+            _=>{}
+        }
+    }
+    if condition||action{return Err("unterminated condition list".into());}
+    branches.push(parse_branch(&text[start..])?);
+    if branches.iter().take(branches.len()-1).any(|b|b.gate.required.is_empty()&&b.gate.absent.is_empty()){
+        return Err("unreachable condition alternative".into());
+    }
+    Ok(branches)
+}
 #[derive(Clone,Debug)]
 pub struct Rule{pub branch:Branch,pub after:Option<f32>}
 #[derive(Clone,Debug)]
@@ -56,15 +84,26 @@ impl Runtime{
     /// after a load. No authored flags are invented for unsupported callbacks.
     pub fn update(&mut self,story:&mut Story,dt:f32)->Result<usize,String>{
         if !dt.is_finite()||dt<0.{return Err("invalid campaign delta".into());}
-        self.elapsed+=dt.min(0.25);if self.elapsed<0.25{return Ok(0);}
-        let elapsed=std::mem::take(&mut self.elapsed);
-        let mut next=story.clone();let mut ages=self.ages.clone();let mut changed=0;
-        for machine in self.machines.iter().take(128){
+        let elapsed=self.elapsed+dt.min(0.25);if elapsed<0.25{self.elapsed=elapsed;return Ok(0);}
+        if self.machines.len()>128{return Err("machine budget".into());}
+        let mut ids=BTreeSet::new();
+        let mut markers=BTreeSet::new();
+        for machine in &self.machines{
             machine.validate()?;
+            if !ids.insert(&machine.id){return Err("duplicate machine id".into());}
+            for state in machine.states.keys().map(String::as_str).chain(std::iter::once("__finished")){
+                if !markers.insert(marker(&machine.id,state)){return Err("colliding machine state marker".into());}
+            }
+        }
+        let mut next=story.clone();let mut ages=self.ages.clone();let mut changed=0;
+        for machine in &self.machines{
             let active=machine.states.keys().filter(|s|next.has(&marker(&machine.id,s))).cloned().collect::<Vec<_>>();
             if active.len()>1{return Err("multiple active logic states".into());}
             let done=marker(&machine.id,"__finished");
-            if next.has(&done){continue;}
+            if next.has(&done){
+                if !active.is_empty(){return Err("finished machine has active state".into());}
+                continue;
+            }
             let current=active.first().cloned().unwrap_or_else(||machine.initial.clone());
             let age=ages.entry(machine.id.clone()).or_insert((current.clone(),0.));
             if age.0!=current{*age=(current.clone(),0.);}
@@ -80,7 +119,7 @@ impl Runtime{
             }else{age.1=0.;}
             changed+=1;
         }
-        *story=next;self.ages=ages;Ok(changed)
+        *story=next;self.ages=ages;self.elapsed=0.;Ok(changed)
     }
     pub fn reset_timers(&mut self){self.elapsed=0.;self.ages.clear();}
 }
@@ -113,3 +152,35 @@ mod branch_tests{
 
 #[derive(Clone,Debug)]
 pub struct LevelChanger{pub name:String,pub position:[f32;3],pub target:String,pub destination:[f32;3],pub enabled:bool,pub game_vertex:u16,pub level_vertex:u32}
+
+#[cfg(test)]
+mod ordered_tests{
+    use super::*;
+    fn machine(id:&str,text:&str)->Machine{
+        let rules=parse_branches(text).unwrap().into_iter().map(|branch|Rule{branch,after:None}).collect();
+        Machine{id:id.into(),initial:"start".into(),states:[("start".into(),rules),("end".into(),vec![])].into_iter().collect()}
+    }
+    #[test]fn first_matching_alternative_wins(){
+        let mut r=Runtime::default();r.machines.push(machine("actor","{+ready} end %+first%, {-done} end %+second%, nil"));
+        let mut s=Story::default();s.set_info("ready",true).unwrap();
+        assert_eq!(r.update(&mut s,0.25).unwrap(),1);assert!(s.has("first"));assert!(!s.has("second"));
+    }
+    #[test]fn fallback_when_no_condition_matches(){
+        let mut r=Runtime::default();r.machines.push(machine("actor","{+ready} end %+first%, nil %+fallback%"));
+        let mut s=Story::default();r.update(&mut s,0.25).unwrap();assert!(s.has("fallback"));assert!(!s.has("first"));
+    }
+    #[test]fn unsupported_or_malformed_alternative_rejects_all(){
+        for text in ["{=unknown(a,b)} end, nil","{+a} end,","nil, {+a} end","{+a end, nil","{+a} end %+b, nil"]{
+            assert!(parse_branches(text).is_err(),"{text}");
+        }
+    }
+    #[test]fn duplicate_machine_ids_rejected(){
+        let mut r=Runtime::default();r.machines.push(machine("actor","nil"));r.machines.push(machine("actor","nil"));
+        let mut s=Story::default();assert!(r.update(&mut s,0.25).is_err());assert_eq!(s.info_count(),0);
+    }
+    #[test]fn inconsistent_saved_state_rejected(){
+        let mut r=Runtime::default();r.machines.push(machine("actor","nil"));
+        let mut s=Story::default();s.set_info("xrr.logic.actor.start",true).unwrap();s.set_info("xrr.logic.actor.__finished",true).unwrap();
+        assert!(r.update(&mut s,0.25).is_err());
+    }
+}

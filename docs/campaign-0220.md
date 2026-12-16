@@ -11,3 +11,7 @@
 - Nine new source tests: conditions, unsupported branches, saved state, missing target, effect-only branch, explicit terminal, assigned terrain, include expansion and cycle. No original assets bundled.
 
 Actor logic discovery now prioritizes an explicit [logic] cfg from the authored actor's all.spawn custom_data, rejecting unsafe/ambiguous paths and unsupported inline state definitions rather than silently replacing them. Authored SeLevelChanger records (name, destination, enabled flag and graph IDs) are also imported for diagnostics; collision volumes, access conditions and level transfer are not implemented. Two additional reference validation tests, eleven new source tests in total.
+
+## Ordered conditions and state integrity follow-up
+
+Actor event values now accept ordered comma-separated alternatives of supported info conditions/effects. First matching branch wins within an event; a final unconditional fallback is accepted. An unknown callback, malformed alternative, unreachable alternative or exceeded state/rule budget rejects the machine rather than truncating it. Duplicate machine IDs, colliding state markers and contradictory finished/active saved states are rejected. Failed updates do not commit story/timer state. Five additional source tests (sixteen for 0.22.0 in total); not executed. This does not implement original Lua callbacks, cutscenes, actual difficulty gameplay, zone events or level transfer. Windows build remains manual.
