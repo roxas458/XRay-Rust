@@ -192,3 +192,5 @@ Weather cubemaps interpolate adjacent keyframes (including midnight); an authore
 ## 0.18.0 — Native CoP UI Runtime
 
 Read-only local XML layout, include and texture-atlas interpretation. No original game assets are bundled. Manual Windows workflow only; this source revision requires compilation and visual validation.
+
+The unified session automatically loads supported original UI XML and texture descriptors from the mounted game installation. Supported original menu buttons map to native session operations. HUD uses recognised authored anchors when available. Inventory/dialogue/settings reuse supported background art, with native controls. Missing or unsupported layout elements fall back to the existing native UI. See docs/cop-ui-0180.md. No original UI assets are distributed.

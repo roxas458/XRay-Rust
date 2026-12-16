@@ -84,3 +84,6 @@ mod door_tests{
 }
 
 pub mod retail;
+
+#[cfg(feature="gui")]
+pub mod retail_gui;

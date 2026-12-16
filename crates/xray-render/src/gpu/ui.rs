@@ -3,14 +3,16 @@ use std::{path::PathBuf,collections::BTreeMap};
 use xray_ui::{Save,FORMAT,panels::{Panels,Model,Row,Action}};
 use xray_script::dialogue::Dialog;
 use winit::{window::Window,event::WindowEvent};
+pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>}
 pub struct UiConfig{
+    pub retail:Option<RetailAssets>,
     pub level:String,pub path:PathBuf,pub background:Option<crate::Texture>,
     pub grass:Option<super::grass::GrassStream>,
     pub dialog:Option<Dialog>,pub text_en:BTreeMap<String,String>,pub text_ru:BTreeMap<String,String>,
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,finished:bool,pub quit:bool,
 }
 impl GameUi{
     pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
@@ -21,8 +23,16 @@ impl GameUi{
             if t.validate().is_err(){return None;}
             Some(context.load_texture("retail UI preview",egui::ColorImage::from_rgba_unmultiplied([t.width as usize,t.height as usize],&t.rgba),egui::TextureOptions::LINEAR))
         });
+        let retail=config.retail.take().map(|assets|{
+            let images=assets.images.into_iter().map(|(path,t)|{
+                let size=[t.width as usize,t.height as usize];
+                let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
+                (path,(tex,t.width,t.height))
+            }).collect();
+            xray_ui::retail_gui::Skin{catalog:assets.catalog,images}
+        });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
-        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),bg,current:None,finished:false,quit:false}
+        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,finished:false,quit:false}
     }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
     fn save(&self,s:&State)->Result<(),String>{
@@ -101,7 +111,8 @@ impl GameUi{
         let model=self.model(s);
         let raw=self.input.take_egui_input(window);
         let mut actions=Vec::new();
-        let out=self.context.run(raw,|ctx|{actions=self.panels.show(ctx,&model,self.bg.as_ref());});
+        let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
+        let out=self.context.run(raw,|ctx|{actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);});
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
             let result=match action{

@@ -11,16 +11,18 @@ impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Set
 impl Panels{
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
     pub fn escape(&mut self){self.screen=match self.screen{Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings=>self.back,_=>Screen::Game};}
-    pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>)->Vec<Action>{
+    pub fn open_settings(&mut self){self.back=self.screen;self.screen=Screen::Settings;}
+    pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
+        if matches!(self.screen,Screen::Main|Screen::Pause){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Game{
-            egui::Area::new(egui::Id::new("hud")).anchor(egui::Align2::LEFT_BOTTOM,[18.,-18.]).interactable(false).show(ctx,|ui|{
+            if !retail.is_some_and(|r|r.hud(ctx,m)) {egui::Area::new(egui::Id::new("hud")).anchor(egui::Align2::LEFT_BOTTOM,[18.,-18.]).interactable(false).show(ctx,|ui|{
                 egui::Frame::none().fill(Color32::from_rgba_unmultiplied(20,24,21,220)).inner_margin(12.).show(ui,|ui|{
                     ui.set_width(220.);ui.label(tr("HEALTH","ЗДОРОВЬЕ"));ui.add(egui::ProgressBar::new(m.health).fill(Color32::from_rgb(146,76,58)).show_percentage());
                     ui.label(tr("STAMINA","ВЫНОСЛИВОСТЬ"));ui.add(egui::ProgressBar::new(m.stamina).fill(Color32::from_rgb(125,145,86)).show_percentage());
                     ui.label(format!("{:.1}/{:.1} kg · {} RU",m.weight,m.capacity,m.money));
                 });
-            });
+            });}
             let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("crosshair")));
             let p=ctx.screen_rect().center();
             for (x,y) in [(egui::vec2(-7.,0.),egui::vec2(-2.,0.)),(egui::vec2(2.,0.),egui::vec2(7.,0.)),(egui::vec2(0.,-7.),egui::vec2(0.,-2.)),(egui::vec2(0.,2.),egui::vec2(0.,7.))]{painter.line_segment([p+x,p+y],egui::Stroke::new(1.5,Color32::LIGHT_GRAY));}
@@ -30,9 +32,10 @@ impl Panels{
             if self.screen==Screen::Main{if let Some(bg)=background{
                 ui.painter().image(bg.id(),ui.max_rect(),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::from_white_alpha(90));
             }}
+            if let Some(skin)=retail{skin.panel_art(ui,self.screen,ui.max_rect());}
             ui.add_space(12.);
             ui.label(RichText::new("X R A Y  /  R U S T").size(36.).strong().color(Color32::from_rgb(204,208,174)));
-            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.17.0","ПРОТОТИП ДВИЖКА  •  0.17.0")).color(Color32::GRAY));
+            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.18.0","ПРОТОТИП ДВИЖКА  •  0.18.0")).color(Color32::GRAY));
             ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{
@@ -41,7 +44,7 @@ impl Panels{
                     ui.set_max_width(320.);
                     ui.spacing_mut().button_padding=egui::vec2(18.,9.);
                     ui.spacing_mut().item_spacing.y=7.;
-                    if ui.add_sized([240.,36.],egui::Button::new(if main{tr("Start session","Начать сессию")}else{tr("Resume","Продолжить")})).clicked(){self.screen=Screen::Game;}
+                    if ui.add_sized([240.,36.],egui::Button::new(if main{tr("New game (preview)","Новая игра (прототип)")}else{tr("Resume","Продолжить")})).clicked(){self.screen=Screen::Game;}
                     if !main&&ui.button(tr("Save game","Сохранить игру")).clicked(){a.push(Action::Save);}
                     if ui.button(tr("Load save","Загрузить сохранение")).clicked(){a.push(Action::Load);}
                     if !main&&ui.button(tr("Inventory","Инвентарь")).clicked(){self.screen=Screen::Inventory;}

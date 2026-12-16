@@ -46,3 +46,7 @@ Kira 0.9.6 (Andrew Minnich and contributors; MIT OR Apache-2.0; https://github.c
 ## UI and saves (0.14.0)
 
  egui, egui-winit and egui-wgpu 0.27.2 (MIT OR Apache-2.0; https://github.com/emilk/egui/tree/0.27.2), serde and serde_json (MIT OR Apache-2.0). Cargo dependencies; preserve resolved dependency notices when distributing. No original UI assets or game text included.
+
+## UI XML (0.18.0)
+
+roxmltree 0.20.0 (MIT OR Apache-2.0; https://github.com/RazrFalcon/roxmltree). Used to interpret user-provided original local UI layouts. No retail resources included.

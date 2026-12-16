@@ -1,6 +1,8 @@
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod session_preview;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
+mod retail_ui;
+#[cfg(all(feature="viewer",feature="native-xrf"))]
 mod detail_preview;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod environment_preview;
