@@ -59,14 +59,17 @@ pub fn load(install:&Installation,sections:&[String],level:&str)->RetailAssets{
     }).collect::<Vec<_>>();
     if let Some((picture,path))=candidates.first(){
         match install.read(path,32*1024*1024){
-            Ok(bytes) if xray_rust::ui::video::ogm_header(&bytes)=>{
-                println!("XRAY_MENU_OGM: {path}; recognised stream");
-                if let Some(exe)=std::env::var_os("XRAY_FFMPEG"){
-                    match xray_rust::ui::video::decode_preview(std::path::Path::new(&exe),bytes){
-                        Ok(clip)=>{println!("XRAY_MENU_VIDEO: frames={}; fps={}",clip.frames.len(),clip.fps);catalog.video_picture=Some(picture.clone());video=Some(clip);},
-                        Err(e)=>println!("XRAY_MENU_VIDEO_SKIP: {e}")
+            Ok(bytes)=>{
+                use xray_rust::ui::video::{NativeVideo,MenuVideo};
+                match NativeVideo::open(bytes.clone()){
+                    Ok(v)=>{println!("XRAY_MENU_VIDEO: native Theora {}x{} {:.2} fps",v.width,v.height,v.fps);catalog.video_picture=Some(picture.clone());video=Some(MenuVideo::Native(v));},
+                    Err(e)=>{
+                        println!("XRAY_MENU_VIDEO_NATIVE_SKIP: {e}");
+                        if let Some(exe)=std::env::var_os("XRAY_FFMPEG"){
+                            if let Ok(clip)=xray_rust::ui::video::decode_preview(std::path::Path::new(&exe),bytes){catalog.video_picture=Some(picture.clone());video=Some(MenuVideo::Preview(clip));}
+                        }
                     }
-                }else{println!("XRAY_MENU_VIDEO: optional local decoder not configured; static fallback");}
+                }
             },
             _=>println!("XRAY_MENU_VIDEO_SKIP: unsupported OGM stream")
         }

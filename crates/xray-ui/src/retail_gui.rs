@@ -2,15 +2,30 @@ use crate::{retail::{Catalog,Layout,Rect,Picture,uv},panels::{Action,Panels,Scre
 use egui::{Color32,Pos2,Vec2,TextureHandle,Align2,FontId,Sense};
 use std::collections::BTreeMap;
 pub struct Skin{pub catalog:Catalog,pub images:BTreeMap<String,(TextureHandle,u32,u32)>,pub video:Option<Video>}
-pub struct Video{clip:crate::video::Clip,texture:TextureHandle,start:std::time::Instant,last:usize}
+pub struct Video{source:crate::video::MenuVideo,texture:TextureHandle,start:std::time::Instant,last:usize,next:std::time::Instant,failed:bool}
 impl Video{
-    pub fn new(ctx:&egui::Context,clip:crate::video::Clip)->Self{
-        let texture=ctx.load_texture("original OGM preview",egui::ColorImage::from_rgba_unmultiplied([clip.width as usize,clip.height as usize],&clip.frames[0]),egui::TextureOptions::LINEAR);
-        Self{clip,texture,start:std::time::Instant::now(),last:0}
+    pub fn new(ctx:&egui::Context,mut source:crate::video::MenuVideo)->Result<Self,String>{
+        let (w,h,first)=match &mut source{
+            crate::video::MenuVideo::Native(v)=>(v.width,v.height,v.next_frame()?),
+            crate::video::MenuVideo::Preview(c)=>(c.width,c.height,c.frames.first().ok_or("empty preview")?.clone()),
+        };
+        let texture=ctx.load_texture("original menu video",egui::ColorImage::from_rgba_unmultiplied([w as usize,h as usize],&first),egui::TextureOptions::LINEAR);
+        let now=std::time::Instant::now();
+        Ok(Self{source,texture,start:now,last:0,next:now,failed:false})
     }
     fn advance(&mut self){
-        let index=crate::video::frame_index(self.start.elapsed().as_secs_f64(),self.clip.fps,self.clip.frames.len());
-        if index!=self.last{self.texture.set(egui::ColorImage::from_rgba_unmultiplied([self.clip.width as usize,self.clip.height as usize],&self.clip.frames[index]),egui::TextureOptions::LINEAR);self.last=index;}
+        if self.failed{return;}
+        match &mut self.source{
+            crate::video::MenuVideo::Native(v)=>{
+                let now=std::time::Instant::now();if now<self.next{return;}
+                self.next=now+std::time::Duration::from_secs_f64(1./v.fps);
+                match v.next_frame(){Ok(p)=>self.texture.set(egui::ColorImage::from_rgba_unmultiplied([v.width as usize,v.height as usize],&p),egui::TextureOptions::LINEAR),Err(e)=>{eprintln!("XRAY_MENU_VIDEO: {e}");self.failed=true;}}
+            },
+            crate::video::MenuVideo::Preview(c)=>{
+                let index=crate::video::frame_index(self.start.elapsed().as_secs_f64(),c.fps,c.frames.len());
+                if index!=self.last{self.texture.set(egui::ColorImage::from_rgba_unmultiplied([c.width as usize,c.height as usize],&c.frames[index]),egui::TextureOptions::LINEAR);self.last=index;}
+            }
+        }
     }
 }
 fn place(canvas:egui::Rect,r:Rect)->egui::Rect{

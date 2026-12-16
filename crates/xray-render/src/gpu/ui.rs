@@ -3,7 +3,7 @@ use std::{path::PathBuf,collections::BTreeMap};
 use xray_ui::{Save,FORMAT,panels::{Panels,Model,Row,Action}};
 use xray_script::dialogue::Dialog;
 use winit::{window::Window,event::WindowEvent};
-pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>,pub audio:xray_audio::Bank,pub music:Option<String>,pub click:Option<String>,pub video:Option<xray_ui::video::Clip>}
+pub struct RetailAssets{pub catalog:xray_ui::retail::Catalog,pub images:BTreeMap<String,crate::Texture>,pub audio:xray_audio::Bank,pub music:Option<String>,pub click:Option<String>,pub video:Option<xray_ui::video::MenuVideo>}
 pub struct UiConfig{
     pub retail:Option<RetailAssets>,
     pub level:String,pub path:PathBuf,pub background:Option<crate::Texture>,
@@ -32,7 +32,7 @@ impl GameUi{
                 let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
                 (path,(tex,t.width,t.height))
             }).collect();
-            let video=assets.video.map(|clip|xray_ui::retail_gui::Video::new(&context,clip));
+            let video=assets.video.and_then(|clip|match xray_ui::retail_gui::Video::new(&context,clip){Ok(v)=>Some(v),Err(e)=>{println!("XRAY_MENU_VIDEO_SKIP: {e}");None}});
             xray_ui::retail_gui::Skin{catalog:assets.catalog,images,video}
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));

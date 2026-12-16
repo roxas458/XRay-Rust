@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-gui = ["dep:egui"]
+gui = ["dep:egui", "dep:siglus_omv_decoder"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,3 +15,5 @@ xray-game = { path = "../xray-game" }
 xray-script = { path = "../xray-script" }
 egui = { version = "=0.27.2", optional = true }
 roxmltree = "=0.20.0"
+
+siglus_omv_decoder = { version = "=0.1.0", optional = true }

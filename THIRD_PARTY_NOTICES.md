@@ -50,3 +50,7 @@ Kira 0.9.6 (Andrew Minnich and contributors; MIT OR Apache-2.0; https://github.c
 ## UI XML (0.18.0)
 
 roxmltree 0.20.0 (MIT OR Apache-2.0; https://github.com/RazrFalcon/roxmltree). Used to interpret user-provided original local UI layouts. No retail resources included.
+
+## Experimental native Theora (0.20.0)
+
+Uses the published siglus_omv_decoder 0.1.0 and its theora-rs dependency, see https://github.com/xmoezzz/siglus_rs and https://docs.rs/siglus_omv_decoder/0.1.0/. Upstream workspace declares MPL-2.0; preserve applicable upstream and Xiph notices and audit exact published package license/source availability before binary redistribution. No upstream source files copied into this repository. No original media is included.
