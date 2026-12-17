@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.60.0 — Original Story NPC & Skadovsk Gameplay Reconstruction (initial milestone)
+
+- Authored story-to-NPC links, live trader access, mechanic/config metadata, game-time transitions and per-character diagnostics. [Validation notes](alife-0600.md). Source only; tests not run.
+
 ## 0.59.0 — Original NPC Behavior, State Manager & Lua Integration (initial milestone)
 
 - Authored stationary states, ordered simple LTX condition branches, named animation catalog and Lua character/state metadata. [Validation notes](alife-0590.md). Source only; tests not run.

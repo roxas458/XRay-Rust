@@ -151,7 +151,7 @@ pub mod animation;
 mod crowd;
 #[derive(Clone,Debug)]
 pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
-pub struct Simulation{pub characters:std::collections::BTreeMap<u32,character::Identity>,pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
+pub struct Simulation{pub story_npcs:std::collections::BTreeMap<u32,u32>,pub trader_npcs:std::collections::BTreeMap<u32,u32>,last_game_time:Option<f32>,pub characters:std::collections::BTreeMap<u32,character::Identity>,pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -164,7 +164,7 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
+        Self{story_npcs:Default::default(),trader_npcs:Default::default(),last_game_time:None,characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
     }
     pub fn set_spawn_yaw(&mut self,id:u32,yaw:f32)->bool{
         if !yaw.is_finite(){return false;}
@@ -232,7 +232,7 @@ impl Simulation{
             a.patrol=Some((job.patrol,0));a.route.clear();a.cursor=0;a.pause=0.;
             if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){
                 a.patrol=s.states[&s.initial].patrol.map(|p|(p,0));
-                self.active_logic.insert(id,logic::Active{state:s.initial.clone(),age:0.,epoch:0});
+                self.active_logic.insert(id,logic::Active{state:s.initial.clone(),age:0.,game_age:0.,epoch:0});
             }
         }
         added

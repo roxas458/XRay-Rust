@@ -34,13 +34,13 @@ impl Program{
 #[derive(Default)]
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
-    npcs:BTreeMap<u32,Npc>,feet:[f32;3],writable:bool,
+    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,feet:[f32;3],writable:bool,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
         Self{story:story.clone(),tasks:campaign.tasks.keys().cloned().collect(),
             zones:campaign.zones.keys().filter_map(|n|campaign.zone_status(n).map(|v|(n.clone(),v))).collect(),
-            objects:campaign.story_objects.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
+            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
@@ -69,6 +69,14 @@ impl UserData for GameObject{
         methods.add_method("character_name",|_,this,()|{
             let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
             Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).and_then(|v|v.name_key.clone()))
+        });
+        methods.add_method("character_specific_id",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).map(|v|v.specific_id.clone()))
+        });
+        methods.add_method("is_mechanic",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).map(|v|v.mechanic))
         });
         methods.add_method("character_community",|_,this,()|{
             let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
@@ -159,6 +167,10 @@ impl SessionVm{
             t.set("x",n.position[0])?;t.set("y",n.position[1])?;t.set("z",n.position[2])?;Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("actor_position",lua.create_function(move |_,()|{let p=c.borrow().feet;Ok((p[0],p[1],p[2]))}).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("story_npc",lua.create_function(move |lua,story_id:u32|{
+            let id={let ctx=c.borrow();ctx.story_npcs.get(&story_id).copied().filter(|id|ctx.npcs.get(id).is_some_and(|n|n.online))};
+            match id{Some(id)=>Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?)),None=>Ok(None)}
+        }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("game_object",lua.create_function(move |lua,id:u32|{
             if !c.borrow().npcs.get(&id).is_some_and(|n|n.online){return Ok(None);}
             Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?))
@@ -306,6 +318,12 @@ mod tests{
         let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=function() return true end}".to_vec()},Source{name:"intro".into(),bytes:b"function start() assert(helper.ok()); local o=xray.story_object(42); assert(o and o.name=='npc'); assert(xray.story_object(43)==nil); xray.give_task('first') end".to_vec()}],entry:"intro.start".into()};
         let mut s=Story::default();let mut r=Runtime::default();r.story_objects.insert(42,StoryObject{spawn_id:1,name:"npc".into(),section:"test".into()});r.tasks.insert("first".into(),crate::campaign::TaskMeta{title:"first".into(),description:String::new(),target:String::new()});
         let mut vm=SessionVm::new().unwrap();vm.load_program(&p,&s,&r,&[],[0.;3]).unwrap();vm.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert_eq!(s.task("first"),Some(TaskState::Active));
+    }
+    #[test]fn story_npc_exact_link(){
+        let p=program(b"function start() end; function allowed() local n=xray.story_npc(42); return n~=nil and n:id()==7 and xray.story_npc(7)==nil end");
+        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true,identity:None,scheme:None,state_age:None}];
+        let mut r=Runtime::default();r.story_npcs.insert(42,7);let s=Story::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();assert!(v.predicate("intro.allowed",&s,&r,&n,[0.;3]).unwrap());
     }
     #[test]fn npc_metadata_read_only(){
         let p=program(b"function start() end; function allowed(a,n) return n:character_name()=='name_key' and n:character_rank()==100 and n:character_community()=='stalker' and n:active_scheme()=='remark@wait' and n:scheme_age()==2 end");

@@ -49,6 +49,10 @@ impl Inventory{
     pub fn set_description(&mut self,section:&str,description:&str){if self.definitions.contains_key(section)&&description.len()<=4096{self.descriptions.insert(section.to_owned(),description.to_owned());}}
     pub fn description(&self,section:&str)->Option<&str>{self.descriptions.get(section).map(String::as_str)}
     pub fn holder(&self,id:Id)->Option<&Holder>{self.holders.get(&id)}
+    pub fn update_holder_position(&mut self,id:Id,position:[f32;3])->Result<(),String>{
+        if !finite(position){return Err("invalid holder position".into());}
+        self.holders.get_mut(&id).ok_or("unknown holder")?.position=position;Ok(())
+    }
     pub fn equipped(&self)->impl Iterator<Item=(u16,Id)>+'_ {self.equipped.iter().map(|(s,i)|(*s,*i))}
     pub fn money(&self)->u64{self.money}
     pub fn capacity(&self)->u64{self.capacity}
@@ -148,6 +152,7 @@ mod tests{
     #[test]fn invalid_slot(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();assert!(i.equip(1,3).is_err());}
     #[test]fn container_roundtrip(){let mut i=sample();i.take(2,10,[0.;3]).unwrap();i.store(2,10,[0.;3]).unwrap();assert_eq!(i.mass(Owner::Container(10)),1000);}
     #[test]fn distance_check(){let mut i=sample();assert!(i.pickup(1,[50.,0.,0.]).is_err());assert!(i.take(2,10,[50.,0.,0.]).is_err());}
+    #[test]fn moved_holder_out_of_reach(){let mut i=sample();i.update_holder_position(11,[20.,0.,0.]).unwrap();assert!(i.trade(3,11,true,[0.;3]).is_err());assert_eq!(i.money(),100);assert!(i.trade(3,11,true,[20.,0.,0.]).is_ok());}
     #[test]fn trade_conserves_money(){let mut i=sample();i.trade(3,11,true,[0.;3]).unwrap();assert_eq!(i.money(),60);i.trade(3,11,false,[0.;3]).unwrap();assert_eq!(i.money()+i.holder(11).unwrap().money,200);}
     #[test]fn trade_capacity_atomic(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.pickup(4,[0.;3]).unwrap();assert!(i.trade(3,11,true,[0.;3]).is_err());assert_eq!(i.money(),100);assert_eq!(i.item(3).unwrap().owner,Owner::Trader(11));}
     #[test]fn cannot_bypass_trade(){let mut i=sample();assert!(i.take(3,11,[0.;3]).is_err());}

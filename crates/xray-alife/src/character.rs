@@ -10,6 +10,8 @@ pub struct Identity {
     pub no_random: bool,
     pub team_default: bool,
     pub visual: Option<String>,
+    pub mechanic: bool,
+    pub npc_config: Option<String>,
 }
 impl Identity {
     /// A named non-random character must never enter a generic class pool.

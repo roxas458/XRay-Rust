@@ -117,6 +117,7 @@ impl Installation{
         member_groups.retain(|id,_|!conflicting_members.contains(id));
         let mut linked_members=std::collections::BTreeMap::<u16,u16>::new();
         let mut story_objects=std::collections::BTreeMap::new();let mut ambiguous_story=std::collections::BTreeSet::new();
+        let mut story_npcs=std::collections::BTreeMap::new();let mut trader_npcs=std::collections::BTreeMap::new();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let pos=[h.position.x,h.position.y,h.position.z];
             let node=o.inherited.get_abstract().map(|a|a.level_vertex_id).unwrap_or(NONE);
@@ -189,6 +190,8 @@ impl Installation{
                     if m[8].is_finite()&&m[10].is_finite()&&m[8].hypot(m[10])>0.001{spawn_yaws.insert(id,m[8].atan2(m[10]));}
                     let squad=member_groups.get(&h.id).copied();
                     if let Some(group)=squad{linked_members.insert(h.id,group);}
+                    if let Some(story_id)=o.inherited.get_abstract().map(|a|a.story_id).filter(|v|*v!=u32::MAX){story_npcs.insert(story_id,id);}
+                    if class==AlifeClass::CseAlifeTrader&&h.id!=u16::MAX&&packet_counts.get(&h.id)==Some(&1){trader_npcs.insert(i as u32,id);}
                     seeds.push(Seed{id,squad,section:h.section.clone(),visual,position:nav.position(chosen).unwrap_or(pos),node:chosen});
                 }
             }
@@ -289,6 +292,10 @@ impl Installation{
         // Do not retain profile bindings for spawn candidates that could not be placed.
         let agent_ids=simulation.agents.iter().map(|a|a.seed.id).collect::<std::collections::BTreeSet<_>>();
         npc_profiles.retain(|id,_|agent_ids.contains(id));
+        story_npcs.retain(|key,id|story_objects.contains_key(key)&&!ambiguous_story.contains(key)&&agent_ids.contains(id));
+        trader_npcs.retain(|_,id|agent_ids.contains(id));
+        simulation.story_npcs=story_npcs;simulation.trader_npcs=trader_npcs;
+        println!("XRAY_STORY_NPC_LINKS: story_ids={}; traders={}",simulation.story_npcs.len(),simulation.trader_npcs.len());
         for (&id,(specific,profile)) in &npc_profiles{
             if let Some(record)=character_records.get(specific){let mut record=record.clone();record.profile_id=profile.clone();simulation.characters.insert(id,record);}
         }
@@ -432,9 +439,12 @@ mod smart_job_import_tests{
 
 fn parse_npc_rule(key:&str,value:&str)->Option<xray_alife::logic::Rule>{
     let numbered=|prefix:&str|key.strip_prefix(prefix).is_some_and(|s|s.bytes().all(|b|b.is_ascii_digit()));
-    let mut signal=None;
+    let mut signal=None;let mut game_after=None;
     let (after,text)=if numbered("on_signal"){
         let (name,rest)=value.split_once('|')?;let name=name.trim();if !xray_alife::logic::valid_signal(name){return None;}signal=Some(name.to_owned());(0.,rest.trim())
+    }else if numbered("on_game_timer"){
+        let (seconds,rest)=value.split_once('|')?;let n=seconds.trim().parse::<f32>().ok()?;
+        if !n.is_finite()||n<0.||n>1.0e9{return None;}game_after=Some(n);(0.,rest.trim())
     }else if numbered("on_timer"){
         let (ms,rest)=value.split_once('|')?;let n=ms.trim().parse::<f32>().ok()?/1000.;
         if !n.is_finite()||n<0.{return None;}(n,rest.trim())
@@ -447,7 +457,7 @@ fn parse_npc_rule(key:&str,value:&str)->Option<xray_alife::logic::Rule>{
         if !safe_component(id)||dst.len()>=16{return None;}dst.push(id.to_owned());
     }
     if required.len()+absent.len()>16{return None;}
-    Some(xray_alife::logic::Rule{target:target.to_owned(),after,required,absent,signal})
+    Some(xray_alife::logic::Rule{target:target.to_owned(),after,game_after,required,absent,signal})
 }
 #[cfg(test)]
 mod npc_rule_tests{
@@ -470,7 +480,7 @@ fn parse_npc_rules(key:&str,value:&str)->Option<Vec<xray_alife::logic::Rule>>{
     if value.len()>4096{return None;}
     if !value.contains(','){return Some(vec![parse_npc_rule(key,value)?]);}
     let numbered=|prefix:&str|key.strip_prefix(prefix).is_some_and(|s|s.bytes().all(|b|b.is_ascii_digit()));
-    let (prefix,body)=if numbered("on_info"){(String::new(),value)}else if numbered("on_timer")||numbered("on_signal"){
+    let (prefix,body)=if numbered("on_info"){(String::new(),value)}else if numbered("on_timer")||numbered("on_game_timer")||numbered("on_signal"){
         let (head,body)=value.split_once('|')?;(format!("{head}|"),body)
     }else{return None;};
     let mut rules=Vec::new();
@@ -488,6 +498,11 @@ mod condlist_0590_tests{
     #[test]fn ordered_branches(){
         let rules=parse_npc_rules("on_info","{+ready} remark@ready, {-ready} walker@wait").unwrap();
         assert_eq!(rules[0].required,vec!["ready"]);assert_eq!(rules[1].target,"walker@wait");
+    }
+    #[test]fn game_timer_uses_seconds(){
+        let r=parse_npc_rules("on_game_timer2","30 | {+ready} remark@ready, walker@wait").unwrap();
+        assert_eq!(r.len(),2);assert!(r.iter().all(|v|v.after==0.&&v.game_after==Some(30.)));
+        assert!(parse_npc_rule("on_game_timer","NaN | walker@wait").is_none());
     }
     #[test]fn timer_shared_by_branches(){
         let rules=parse_npc_rules("on_timer","500 | {+ready} remark@ready, walker@wait").unwrap();

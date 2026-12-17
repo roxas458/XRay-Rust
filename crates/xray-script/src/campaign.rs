@@ -86,7 +86,7 @@ impl Machine{
 #[derive(Clone,Debug)]
 pub struct TaskMeta{pub title:String,pub description:String,pub target:String}
 #[derive(Default)]
-pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
+pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,pub story_npcs:BTreeMap<u32,u32>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
 #[derive(Clone,Debug)]
 pub struct StoryObject{pub spawn_id:u16,pub name:String,pub section:String}
 #[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]

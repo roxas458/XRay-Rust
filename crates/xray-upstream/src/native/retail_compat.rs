@@ -63,7 +63,7 @@ impl Installation{
                     reputation:field("reputation").and_then(|v|v.parse().ok()),
                     no_random:c.find_attribute("no_random").is_some_and(|v|v.trim()=="1"),
                     team_default:c.find_attribute("team_default").is_some_and(|v|v.trim()=="1"),
-                    visual:field("visual"),
+                    visual:field("visual"),mechanic:field("mechanic_mode").is_some_and(|v|v=="1"),npc_config:field("npc_config"),
                 };
                 if records.get(id).is_some_and(|old|old!=&record){
                     records.remove(id);visuals.remove(id);conflicting.insert(id.to_owned());continue;

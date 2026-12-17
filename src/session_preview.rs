@@ -36,6 +36,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.changers=data.changers;
         campaign.zones=data.zones;
         campaign.story_objects=data.story_objects;
+        campaign.story_npcs=data.simulation.story_npcs.clone();
         campaign.npc_dialogues=install.npc_dialogue_bindings(&data.npc_profiles);
         println!("XRAY_NPC_DIALOGUES: bound_npcs={}; dialogs={}; story_objects={}",campaign.npc_dialogues.by_npc.len(),campaign.npc_dialogues.dialogs.len(),campaign.story_objects.len());
         let machines=std::mem::take(&mut campaign.machines);
@@ -47,6 +48,9 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         }
         println!("XRAY_CAMPAIGN_ZONES: {}; executable_machines={}",campaign.zones.len(),campaign.machines.len());
         println!("XRAY_LEVEL_CHANGERS: authored={}; enabled={}; transfer pending",campaign.changers.len(),campaign.changers.iter().filter(|c|c.enabled).count());
+        for (id,c) in data.simulation.characters.iter().filter(|(_,c)|c.no_random){
+            println!("XRAY_STORY_NPC_AUDIT: npc={id}; specific={}; job={:?}; scheme={:?}; dialogs={}; mechanic={}; npc_config={:?}",c.specific_id,data.simulation.job(*id).map(|j|j.name.as_str()),data.simulation.active_scheme(*id),campaign.npc_dialogues.by_npc.get(id).map_or(0,Vec::len),c.mechanic,c.npc_config);
+        }
         inv.set_campaign(campaign);
         match (std::env::var("XRAY_CAMPAIGN_MODULES"),std::env::var("XRAY_CAMPAIGN_ENTRY")){
             (Ok(modules),Ok(entry))=>match install.campaign_program(&modules,&entry){

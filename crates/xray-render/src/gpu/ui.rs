@@ -157,10 +157,10 @@ impl GameUi{
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
         let row=|v:&xray_game::inventory::Item|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:i.inventory.quote(v.id,true),sell:i.inventory.quote(v.id,false)})};
         let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(&row).collect();
-        let partners=if self.panels.screen==xray_ui::panels::Screen::Inventory{ i.inventory.holders().filter(|h|xray_game::inventory::nearby(h.position,p.player.feet)).take(16).map(|h|{
+        let partners=if self.panels.screen==xray_ui::panels::Screen::Inventory{ i.inventory.holders().filter(|h|holder_position(s,h).is_some_and(|pos|xray_game::inventory::nearby(pos,p.player.feet))).take(16).map(|h|{
             let trader=h.kind==xray_game::inventory::HolderKind::Trader;
             let owner=if trader{Owner::Trader(h.id)}else{Owner::Container(h.id)};
-            xray_ui::panels::Partner{id:h.id,name:text(&h.name),trader,money:h.money,weight:i.inventory.mass(owner) as f32/1000.,capacity:h.capacity as f32/1000.,rows:i.inventory.items().filter(|v|v.owner==owner).take(200).filter_map(&row).collect()}
+            xray_ui::panels::Partner{id:h.id,name:s.live.as_ref().and_then(|l|l.sim.trader_npcs.get(&h.id).and_then(|id|l.sim.characters.get(id))).filter(|_|trader).map(|c|c.display_name(table).to_owned()).unwrap_or_else(||text(&h.name)),trader,money:h.money,weight:i.inventory.mass(owner) as f32/1000.,capacity:h.capacity as f32/1000.,rows:i.inventory.items().filter(|v|v.owner==owner).take(200).filter_map(&row).collect()}
         }).collect()}else{vec![]};
         let phrase=self.current.as_ref().and_then(|id|self.active_dialog.as_ref()?.phrases.get(id));
         let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();
@@ -246,7 +246,13 @@ impl GameUi{
                 Action::Drop(id)=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.drop_id(id,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r},_=>Err("no inventory session".into())}},
                 Action::Equip(id,slot)=>match s.inventory.as_mut(){Some(i)=>i.inventory.equip(id,slot),None=>Err("no inventory session".into())},
                 Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
-                Action::Exchange{item,holder,incoming}=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.exchange(item,holder,incoming,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},_=>Err("no inventory session".into())}},
+                Action::Exchange{item,holder,incoming}=>{
+                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|holder_position(s,h));
+                    match (s.player.as_ref(),s.inventory.as_mut(),pos){
+                        (Some(p),Some(i),Some(pos))=>{let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.exchange(item,holder,incoming,p.player.feet));i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},
+                        _=>Err("holder unavailable or offline".into())
+                    }
+                },
                 Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
                 Action::Quit=>{self.quit=true;Ok(())}
             };
@@ -284,6 +290,14 @@ impl GameUi{
         for id in &out.textures_delta.free{self.renderer.free_texture(id);}
         commands
     }
+}
+fn holder_position(s:&State,h:&xray_game::inventory::Holder)->Option<[f32;3]>{
+    if h.kind!=xray_game::inventory::HolderKind::Trader{return Some(h.position);}
+    // Standalone inventory preview retains static holders. In a live session
+    // a trader must correspond to an imported, online NPC.
+    let Some(live)=s.live.as_ref()else{return Some(h.position);};
+    let id=live.sim.trader_npcs.get(&h.id)?;
+    live.sim.agents.iter().find(|a|a.seed.id==*id&&a.online).map(|a|a.position)
 }
 fn nearby_npcs(s:&State)->Vec<u32>{
     let (Some(p),Some(l))=(s.player.as_ref(),s.live.as_ref())else{return Vec::new();};
