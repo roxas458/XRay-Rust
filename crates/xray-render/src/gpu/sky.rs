@@ -21,13 +21,13 @@ impl SkyRenderer{
         let cloud_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("cloud layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None}]});
-        let cloud_sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+        let cloud_sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,..Default::default()});
         let pipeline_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("sky pipeline layout"),bind_group_layouts:&[&layout,&layout,&cloud_layout,&cloud_layout],push_constant_ranges:&[]});
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("retail sky"),source:wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into())});
         let make_pipeline=|format|device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("sky pipeline"),layout:Some(&pipeline_layout),
             vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[]},
             fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[Some(wgpu::ColorTargetState{format,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
-            primitive:Default::default(),depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:false,depth_compare:wgpu::CompareFunction::Always,stencil:Default::default(),bias:Default::default()}),multisample:Default::default(),multiview:None});
+            primitive:Default::default(),depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:false,depth_compare:wgpu::CompareFunction::LessEqual,stencil:Default::default(),bias:Default::default()}),multisample:Default::default(),multiview:None});
         let pipeline=make_pipeline(format);let hdr_pipeline=make_pipeline(wgpu::TextureFormat::Rgba16Float);
         let mut groups=Vec::new();let mut textures=Vec::new();let mut bytes=0usize;
         for faces in assets.cubes{
@@ -52,18 +52,23 @@ impl SkyRenderer{
             textures.push(texture);
         }
         let mut cloud_groups=Vec::new();let mut cloud_textures=Vec::new();
+        let cloud_mip_budget=2*1024*1024usize;let mut cloud_mip_bytes=0usize;
         // Index zero is a transparent fallback; authored cloud indices are +1.
         for t in std::iter::once(Texture{width:1,height:1,rgba:vec![0;4]}).chain(assets.clouds.into_iter()){
             if t.validate().is_err()||t.width.max(t.height)>256{return None;}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
-            let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("clouds"),size:extent,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
-            queue.write_texture(wgpu::ImageCopyTexture{texture:&tex,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+            let mips=crate::mip::alpha_chain_budgeted(&t,cloud_mip_budget.saturating_sub(cloud_mip_bytes)).unwrap_or_default();
+            let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("clouds"),size:extent,mip_level_count:1+mips.len() as u32,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+            for (i,p) in std::iter::once(&t).chain(mips.iter()).enumerate(){
+                queue.write_texture(wgpu::ImageCopyTexture{texture:&tex,mip_level:i as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&p.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(p.width*4),rows_per_image:Some(p.height)},wgpu::Extent3d{width:p.width,height:p.height,depth_or_array_layers:1});
+            }
+            let extra=mips.iter().map(|p|p.rgba.len()).sum::<usize>();cloud_mip_bytes+=extra;bytes+=extra;
             let view=tex.create_view(&Default::default());bytes+=t.rgba.len();
             cloud_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&cloud_layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&cloud_sampler)}]}));
             cloud_textures.push(tex);
         }
-        println!("XRAY_SKY_GPU: cubes={}; texture_bytes={bytes}",textures.len());
+        println!("XRAY_SKY_GPU: cubes={}; texture_bytes={bytes}; cloud_mip_bytes={cloud_mip_bytes}; cloud_mip_budget={cloud_mip_budget}",textures.len());
         Some(Self{pipeline,hdr_pipeline,uniform,groups,_textures:textures,frames:assets.frames,cloud_groups,cloud_frames:assets.cloud_frames,_cloud_textures:cloud_textures})
     }
     pub fn prepare(&self,queue:&wgpu::Queue,s:xray_audio::weather::Sample,forward:Vec3,aspect:f32,time:f32,atmospheric:bool)->Option<(usize,usize,usize,usize)>{

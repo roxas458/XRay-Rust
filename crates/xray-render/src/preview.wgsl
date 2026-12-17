@@ -179,15 +179,31 @@ fn terrain_detail(uv:vec2<f32>,world_xz:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,dept
     let weights=textureSampleLevel(height_tex,color_sampler,mask_uv,0.0);
     let sum=dot(weights,vec4<f32>(1.0));
     if sum<0.0001{return vec3<f32>(1.0);}
-    let footprint=max(length(wx*repeat_rate*inner),length(wy*repeat_rate*inner));
-    let fade=(1.0-smoothstep(1.0,4.0,footprint))*(1.0-smoothstep(35.0,100.0,depth));
+    let gx=wx*repeat_rate;let gy=wy*repeat_rate;
+    let lengths=vec2<f32>(length(gx*inner),length(gy*inner));
+    let footprint=max(lengths.x,lengths.y);
+    let minor=min(lengths.x,lengths.y);
+    let major_axis=select(gy,gx,lengths.x>=lengths.y);
+    let anisotropic=footprint>1.5&&minor<footprint*0.6;
+    let fade=(1.0-smoothstep(1.0,4.0,select(footprint,max(minor,footprint*0.5),anisotropic)))*(1.0-smoothstep(35.0,100.0,depth));
     var rgb=vec3<f32>(0.0);
     for(var i=0u;i<4u;i+=1u){
         if weights[i]>0.0001{
             let offset=vec2<f32>(f32(i%2u),f32(i/2u))*stride;
             let mean=textureLoad(detail_tex,vec2<i32>(i32(i),i32(dimensions.y)-1),0).rgb;
             var color=mean;
-            if fade>0.0{color=mix(mean,textureSampleLevel(detail_tex,color_sampler,(tile_uv+offset)/dimensions,0.0).rgb,fade);}
+            if fade>0.0{
+                var detail_color=textureSampleLevel(detail_tex,color_sampler,(tile_uv+offset)/dimensions,0.0).rgb;
+                // Two taps along the dominant footprint, wrapping inside
+                // the same authored tile before adding its atlas offset.
+                if anisotropic{
+                    let uv0=vec2<f32>(1.0)+fract(world_xz*repeat_rate-major_axis*0.25)*inner;
+                    let uv1=vec2<f32>(1.0)+fract(world_xz*repeat_rate+major_axis*0.25)*inner;
+                    detail_color=0.5*(textureSampleLevel(detail_tex,color_sampler,(uv0+offset)/dimensions,0.0).rgb+
+                        textureSampleLevel(detail_tex,color_sampler,(uv1+offset)/dimensions,0.0).rgb);
+                }
+                color=mix(mean,detail_color,fade);
+            }
             rgb+=color*(weights[i]/sum);
         }
     }
@@ -379,7 +395,12 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     }
     let extinction=1.0-exp(-optical*0.25*path/max(atmosphere.distance.y,10.0)*density*2.0);
     let fog=clamp(max(base,extinction),0.0,1.0);
-    let phase=pow(max(dot(ray,sun),0.0),8.0);
+    // Bounded directional scattering: broad molecular component plus
+    // forward aerosol lobe. Keep the existing authored fog and shadow term.
+    let mu=clamp(dot(ray,sun),-1.0,1.0);
+    let molecular=0.12*(1.0+mu*mu);
+    let aerosol=pow(max(mu,0.0),8.0);
+    let phase=molecular+0.76*aerosol;
     let scattering=atmosphere.sun.rgb*phase*lit/max(optical,0.001)*extinction*0.28*(1.0-atmosphere.distance.z*0.7);
     return mix(rgb,atmosphere.fog.rgb,fog)+scattering;
 }
