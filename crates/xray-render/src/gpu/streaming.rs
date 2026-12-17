@@ -10,11 +10,14 @@ const PER_FRAME:usize=1024*1024;
 const NEAR:f32=80.;
 const FAR:f32=120.;
 const GRACE:Duration=Duration::from_secs(3);
-#[derive(Default)]pub(super) struct Stats{pub resident:usize,pub bytes:usize,pub uploaded:usize,pub evicted:usize}
-pub(super) struct Entry{source:Texture,coarse:Arc<wgpu::Texture>,clamped:bool,high:bool,last_needed:Instant}
+#[derive(Default)]pub(super) struct Stats{pub resident:usize,pub bytes:usize,pub uploaded:usize,pub evicted:usize,pub archive_loaded:usize,pub archive_failed:usize}
+pub(super) struct Entry{source:Option<Texture>,archive_path:Option<String>,size:[u32;2],bytes:usize,failed:bool,coarse:Arc<wgpu::Texture>,clamped:bool,high:bool,last_needed:Instant}
 impl Entry{
-    pub fn new(source:Texture,coarse:Arc<wgpu::Texture>,clamped:bool)->Self{Self{source,coarse,clamped,high:false,last_needed:Instant::now()}}
-    fn cost(&self)->usize{cost(&self.source)}
+    pub fn new(source:Texture,archive_path:Option<String>,coarse:Arc<wgpu::Texture>,clamped:bool)->Self{
+        let size=[source.width,source.height];let bytes=cost(&source);let source=if archive_path.is_some(){None}else{Some(source)};
+        Self{source,archive_path,size,bytes,failed:false,coarse,clamped,high:false,last_needed:Instant::now()}
+    }
+    fn cost(&self)->usize{self.bytes}
 }
 fn cost(t:&Texture)->usize{t.rgba.len().saturating_add(crate::mip::cost(t.width,t.height))}
 pub(super) fn stage(t:Texture,used:&mut usize)->(Texture,Option<Texture>){
@@ -44,7 +47,7 @@ fn bind(m:&mut GpuMesh,texture:Arc<wgpu::Texture>,device:&wgpu::Device,layout:&w
         wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&height)}]});
     m._texture=texture;
 }
-pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,frustum:&Frustum,eye:Vec3)->Stats{
+pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,frustum:&Frustum,eye:Vec3,mut archive:Option<&mut crate::archive::Client>)->Stats{
     let now=Instant::now();let mut stats=Stats::default();let mut candidates=Vec::new();
     for (i,m) in meshes.iter_mut().enumerate(){
         let Some(mut entry)=m.stream.take()else{continue;};
@@ -56,16 +59,36 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
             entry.high=false;stats.evicted+=1;
         }
         if entry.high{stats.resident+=1;stats.bytes+=entry.cost();}
-        else if needed{candidates.push((dist,i));}
+        else if needed&&!entry.failed{candidates.push((dist,i));}
         m.stream=Some(entry);
+    }
+    if let Some(response)=archive.as_mut().and_then(|a|a.poll()){
+        if let Some(m)=meshes.get_mut(response.mesh){
+            let needed=!m.hidden&&frustum.visible(m.bounds)&&distance(m,eye)<=NEAR;
+            if let Some(mut entry)=m.stream.take(){
+                match response.texture{
+                    Ok(t) if [t.width,t.height]==entry.size&&cost(&t)==entry.bytes=>{
+                        if !entry.high&&needed&&fits(entry.bytes,stats.bytes,RESIDENT)&&fits(entry.bytes,stats.uploaded,PER_FRAME){
+                            if let Some(texture)=upload(device,queue,&t){bind(m,texture,device,layout,if entry.clamped{clamp}else{sampler});entry.high=true;stats.resident+=1;stats.bytes+=entry.bytes;stats.uploaded+=entry.bytes;stats.archive_loaded+=1;}
+                        }
+                    }
+                    _=>{entry.failed=true;stats.archive_failed+=1;eprintln!("XRAY_ARCHIVE_STREAM: decode or size mismatch for mesh {}",response.mesh);}
+                }
+                m.stream=Some(entry);
+            }
+        }
     }
     candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
     for (_,i) in candidates{
         let m=&mut meshes[i];let Some(mut entry)=m.stream.take()else{continue;};let cost=entry.cost();
-        if fits(cost,stats.bytes,RESIDENT)&&fits(cost,stats.uploaded,PER_FRAME){
-            if let Some(texture)=upload(device,queue,&entry.source){
-                bind(m,texture,device,layout,if entry.clamped{clamp}else{sampler});entry.high=true;
-                stats.resident+=1;stats.bytes+=cost;stats.uploaded+=cost;
+        if !entry.high&&!entry.failed&&fits(cost,stats.bytes,RESIDENT)&&fits(cost,stats.uploaded,PER_FRAME){
+            if let Some(source)=&entry.source{
+                if let Some(texture)=upload(device,queue,source){
+                    bind(m,texture,device,layout,if entry.clamped{clamp}else{sampler});entry.high=true;
+                    stats.resident+=1;stats.bytes+=cost;stats.uploaded+=cost;
+                }
+            }else if let (Some(path),Some(client))=(&entry.archive_path,archive.as_mut()){
+                if client.closed(){entry.failed=true;}else{client.submit(crate::archive::Request{mesh:i,path:path.clone(),side:entry.size[0].max(entry.size[1])});}
             }
         }
         m.stream=Some(entry);

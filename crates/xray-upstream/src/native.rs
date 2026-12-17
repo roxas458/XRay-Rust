@@ -31,7 +31,7 @@ impl Archives {
     }
 }
 
-pub struct Installation { search: XraySearch }
+pub struct Installation { search: XraySearch, root:std::path::PathBuf }
 impl Installation {
     pub fn model_paths(&self) -> Vec<String> {
         let mut paths: Vec<String> = self.search.list_assets(xrf_vfs::XrayAssetType::Ogf).iter().map(|a| a.get_logical_path().as_str().to_owned()).collect();
@@ -44,8 +44,9 @@ impl Installation {
         if search.is_empty() || !search.list_skipped_sources().is_empty() {
             return Err("installation mounts missing or unreadable".into());
         }
-        Ok(Self { search })
+        Ok(Self { search,root:root.to_path_buf() })
     }
+    pub fn root(&self)->&Path{&self.root}
     pub fn read(&self, logical: &str, limit: usize) -> Result<Vec<u8>, String> {
         let limit = limit.min(MAX_RESOURCE);
         let size = self.search.read_size(logical).ok_or("resource missing or size unavailable")?;

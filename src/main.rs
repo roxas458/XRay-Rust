@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
+            let scene=Scene{archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -544,6 +544,25 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             })?;
             if world.hom.len().saturating_mul(36)<=scene.remaining_bytes(){scene.hom=world.hom;}
             scene.topology=world.portals.and_then(|portals|xray_rust::render::portal::Topology::new(world.sector_count,portals.into_iter().map(|p|xray_rust::render::portal::Portal{sectors:p.sectors,vertices:p.vertices}).collect()));
+            if std::env::var("XRAY_ARCHIVE_STREAM").as_deref()==Ok("1"){
+                let paths=scene.meshes.iter().filter_map(|m|{
+                    if !matches!(m.material.mode,DrawMode::Opaque){return None;}
+                    let id=m.material.name.parse::<usize>().ok()?;
+                    let p=world.surfaces.get(id)?.base.as_ref()?;
+                    Some((m.material.name.clone(),p.clone()))
+                }).collect::<BTreeMap<_,_>>();
+                if !paths.is_empty(){
+                    let root=install.root().to_path_buf();
+                    scene.archive=Some(xray_rust::render::archive::spawn(paths,move||{
+                        let install=xray_rust::upstream::native::Installation::open(&root);
+                        move |path:&str,side:u32|->Result<Texture,String>{
+                            let install=install.as_ref().map_err(|e|e.clone())?;
+                            let t=decode_texture(&install.read(path,MAX_RESOURCE)?,0)?;
+                            shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},side)
+                        }
+                    }));
+                }
+            }
             let mut terrain_gpu_count=0;let mut terrain_gpu_bytes=0;
             for (key,(mask,atlas,scale)) in terrain_gpu{let cost=mask.rgba.len()+atlas.rgba.len();if cost<=scene.remaining_bytes(){terrain_gpu_bytes+=cost;terrain_gpu_count+=1;scene.height_maps.insert(key.clone(),std::sync::Arc::new(mask));scene.detail_maps.insert(key,xray_rust::render::DetailTexture{texture:std::sync::Arc::new(atlas),scale});}else{eprintln!("XRAY_TERRAIN_BUDGET_SKIP: {key}");}}
             println!("XRAY_TERRAIN_GPU: surfaces={terrain_gpu_count}; bytes={terrain_gpu_bytes}; budget={terrain_budget}");
