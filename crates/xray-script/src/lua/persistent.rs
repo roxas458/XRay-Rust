@@ -364,6 +364,26 @@ impl SessionVm{
         self.context.borrow_mut().writable=false;
         if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
     }
+    /// Explicit Rust adapter contract for a selected status functor:
+    /// task ID in, nil/active/complete/fail out. Not the complete retail
+    /// task_manager.script calling convention. No native writes in this phase.
+    pub fn task_status(&mut self,path:&str,id:&str,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3])->Result<crate::campaign::tasks::StatusPoll,String>{
+        use crate::campaign::tasks::StatusPoll;
+        if !self.has_callback(path){return Ok(StatusPoll::Unavailable);}
+        self.prepare(story,campaign,npcs,feet,false)?;
+        let result=(||->Result<StatusPoll,String>{
+            match self.function(path)?.call::<_,Value>(id).map_err(err)?{
+                Value::Nil=>Ok(StatusPoll::Pending),
+                Value::String(s)=>match s.to_str().map_err(err)?{
+                    "active"|"pending"=>Ok(StatusPoll::Pending),"complete"|"completed"=>Ok(StatusPoll::Complete),"fail"|"failed"=>Ok(StatusPoll::Fail),
+                    _=>Err("unsupported task status result".into()),
+                },
+                _=>Err("status functor must return nil or a supported status string".into()),
+            }
+        })();
+        if result.is_err(){self.failed=true;}
+        result
+    }
     /// Predicate bridge for supported no-argument functions. Native story
     /// mutation is forbidden; Lua-side local mutations are not rolled back.
     pub fn predicate(&mut self,path:&str,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3])->Result<bool,String>{
@@ -533,6 +553,14 @@ mod integration_tests{
         let npcs=[npc(16,true),npc(32,false)];let mut r=Runtime::default();r.objects=std::sync::Arc::new(c);
         let p=program(b"function start() end; function allowed() return level.object_by_id(42):canonical_id()==0 and level.object_by_id(43):server_id()==43 and level.object_by_id(44)==nil and alife():object(44):canonical_id()==2 and level.object_by_id(16)==nil end");
         let s=Story::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&npcs,[0.;3]).unwrap();assert!(v.predicate("intro.allowed",&s,&r,&npcs,[0.;3]).unwrap());
+    }
+    #[test]fn task_status_bridge_is_read_only(){
+        use crate::campaign::tasks::StatusPoll;
+        let p=program(b"function start() end; function status(id) assert(id=='first'); if xray.has_info('ready') then return 'complete' end end; function bad(id) xray.give_info('bad'); return 'fail' end");
+        let mut s=Story::default();let r=Runtime::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();
+        assert_eq!(v.task_status("intro.status","first",&s,&r,&[],[0.;3]).unwrap(),StatusPoll::Pending);
+        s.set_info("ready",true).unwrap();assert_eq!(v.task_status("intro.status","first",&s,&r,&[],[0.;3]).unwrap(),StatusPoll::Complete);
+        assert!(v.task_status("intro.bad","first",&s,&r,&[],[0.;3]).is_err());assert!(!s.has("bad"));
     }
     #[test]fn require_selected_dependency(){
         let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=true}".to_vec()},Source{name:"intro".into(),bytes:b"local h=require('helper'); function start() assert(h.ok); db.actor:give_info_portion('ready') end".to_vec()}],entry:"intro.start".into()};

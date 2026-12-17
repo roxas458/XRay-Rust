@@ -8,7 +8,7 @@ pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pu
 impl InventoryView{
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default(),task_elapsed:0.,task_paused:false}}
     pub fn validate_object_catalog(&self,catalog:&mut xray_game::objects::Catalog)->Result<(),String>{catalog.register_supplies(&self.inventory)?;catalog.validate_inventory(&self.inventory)}
-    pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();self.campaign=campaign;}
+    pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();self.story.install_info_disables(campaign.info_disables.clone());self.campaign=campaign;}
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
     pub fn set_npc_callback(&mut self,path:String){self.npc_callback=Some(path);}
@@ -117,7 +117,18 @@ impl InventoryView{
             self.task_elapsed+=dt.min(0.25);
             if self.task_elapsed>=0.25{
                 self.task_elapsed=0.;
-                match self.campaign.tick_tasks(&mut self.story,&mut self.inventory){Ok(n) if n>0=>println!("XRAY_TASK_TRANSITIONS: {n}"),Ok(_)=>{},Err(e)=>{eprintln!("XRAY_TASK_MANAGER_PAUSED: {e}");self.task_paused=true;}}
+                let npcs=sim.map(xray_script::lua::snapshot).unwrap_or_default();
+                let campaign=&self.campaign;let vm=&mut self.lua_vm;
+                if let Some(v)=vm.as_ref(){v.set_inventory_snapshot(&self.inventory);}
+                let result=campaign.tick_tasks_with(&mut self.story,&mut self.inventory,|path,id,story|{
+                    use xray_script::campaign::tasks::StatusPoll;
+                    let Some(v)=vm.as_mut()else{return Ok(StatusPoll::Unavailable);};
+                    match v.task_status(path,id,story,campaign,&npcs,feet){
+                        Ok(status)=>Ok(status),
+                        Err(e)=>{eprintln!("XRAY_TASK_FUNCTOR_STOP: {id}: {path}: {e}");Ok(StatusPoll::Unavailable)}
+                    }
+                });
+                match result{Ok(n) if n>0=>println!("XRAY_TASK_TRANSITIONS: {n}"),Ok(_)=>{},Err(e)=>{eprintln!("XRAY_TASK_MANAGER_PAUSED: {e}");self.task_paused=true;}}
             }
         }
         // Do not let state-machine events fill the bounded queue during normal play.

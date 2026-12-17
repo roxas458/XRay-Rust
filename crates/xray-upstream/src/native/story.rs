@@ -95,16 +95,30 @@ impl Installation{
     }
     /// Read declarations, not starting flags. An XML declaration must not
     /// implicitly grant an info portion or execute its callbacks.
-    pub fn info_portion_catalog(&self)->std::collections::BTreeSet<String>{
-        let mut out=std::collections::BTreeSet::new();let mut total=0usize;
+    pub fn info_portion_catalog(&self)->std::collections::BTreeSet<String>{self.info_portion_definitions().0}
+    /// Read the disable lists from authored info definitions. Conflicting
+    /// definitions retain metadata but cannot apply a guessed exclusion list.
+    pub fn info_portion_definitions(&self)->(std::collections::BTreeSet<String>,BTreeMap<String,Vec<String>>){
+        let mut out=std::collections::BTreeSet::new();let mut rules=BTreeMap::<String,Vec<String>>::new();let mut conflicts=std::collections::BTreeSet::new();let mut total=0usize;
         for path in self.story_catalog().info.into_iter().take(256){
             let Ok(bytes)=self.read(&path,8*1024*1024)else{continue;};total+=bytes.len();if total>32*1024*1024{break;}
             let Ok(source)=XmlEngineSource::decode(&bytes)else{continue;};
             let Ok((doc,_))=super::retail_compat::parse_xml(&source)else{continue;};
-            for id in doc.elements_named("info_portion").filter_map(|n|n.find_attribute("id")).filter(|id|character_id(id)){
-                if out.len()>=32768{break;}out.insert(id.to_owned());
+            for node in doc.elements_named("info_portion"){
+                let Some(id)=node.find_attribute("id").filter(|id|character_id(id))else{continue;};
+                if out.len()>=32768&&!out.contains(id){continue;}out.insert(id.to_owned());
+                if conflicts.contains(id){continue;}
+                let mut disables=node.children_named("disable").map(|n|n.get_text().trim().to_owned()).take(257).collect::<Vec<_>>();
+                disables.sort();disables.dedup();
+                if disables.len()>256||disables.iter().any(|v|!character_id(v)||v==id||v.starts_with("xrr."))||rules.get(id).is_some_and(|old|old!=&disables){
+                    rules.remove(id);conflicts.insert(id.to_owned());continue;
+                }
+                rules.insert(id.to_owned(),disables);
             }
-        }out
+        }
+        rules.retain(|_,v|!v.is_empty()&&v.iter().all(|id|out.contains(id)));
+        println!("XRAY_INFO_DEFINITIONS: declared={}; disable_lists={}; conflicts={}",out.len(),rules.len(),conflicts.len());
+        (out,rules)
     }
     pub fn task_sections(&self,path:&str)->Result<Vec<TaskConfig>,String>{
         let path=norm(path);let relative=path.strip_prefix("configs\\").ok_or("expected configs path")?;

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.76.0 — Original Quest & Campaign Runtime (info and task foundation)
+
+- Authored info-portion disable lists with atomic updates and restore-safe configuration, selected Lua status functor adapter, explicit pending/nil task alternatives and staged initialization/rewards. Five regression fixtures added; compilation and retail validation pending. [Migration notes](campaign-0760.md).
+
 ## 0.75.0 — Native Lua API & Original Script Engine Architecture (namespace and binder foundation)
 
 - Selected namespace loader with recursive lookup/cycle checks, byte-oriented literal dependency scanning, actor binder from authored script_binding, and packet-aware level/alife lookup. Five regression fixtures added; compilation and retail validation pending. [Migration notes](lua-0750.md).

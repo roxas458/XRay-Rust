@@ -11,7 +11,7 @@ pub enum TaskState{Active,Completed,Failed}
 pub enum Event{Info{key:String,present:bool},Task{key:String,state:TaskState},Signal(String)}
 #[derive(Clone,Default)]
 pub struct Story{
-    info:BTreeSet<String>,tasks:BTreeMap<String,TaskState>,events:VecDeque<Event>,npc_signals:VecDeque<(u32,String)>,
+    info:BTreeSet<String>,info_disables:std::sync::Arc<BTreeMap<String,Vec<String>>>,tasks:BTreeMap<String,TaskState>,events:VecDeque<Event>,npc_signals:VecDeque<(u32,String)>,
 }
 impl Story{
     pub fn has(&self,key:&str)->bool{self.info.contains(key)}
@@ -22,12 +22,28 @@ impl Story{
         if self.events.len()>=MAX_EVENTS{return Err("event queue full".into());}
         self.events.push_back(event);Ok(())
     }
+    /// Mounted definitions are not saved and never grant any flags on install.
+    pub fn install_info_disables(&mut self,rules:std::sync::Arc<BTreeMap<String,Vec<String>>>){self.info_disables=rules;}
     pub fn set_info(&mut self,key:&str,present:bool)->Result<(),String>{
         if !valid_id(key){return Err("invalid info portion".into());}
         if self.has(key)==present{return Ok(());}
-        if present&&self.info.len()>=32768{return Err("info portion budget exceeded".into());}
-        self.emit(Event::Info{key:key.into(),present})?;
-        if present{self.info.insert(key.into());}else{self.info.remove(key);}
+        if !present{
+            self.emit(Event::Info{key:key.into(),present:false})?;self.info.remove(key);return Ok(());
+        }
+        // Granting a portion removes its declared exclusions. Preflight every
+        // change and the event budget before touching either state or events.
+        let mut removed=BTreeSet::new();
+        if let Some(disables)=self.info_disables.get(key){
+            if disables.len()>256{return Err("info disable budget".into());}
+            for id in disables{
+                if !valid_id(id)||id==key||id.starts_with("xrr."){return Err("invalid info disable reference".into());}
+                if self.has(id){removed.insert(id.clone());}
+            }
+        }
+        if self.info.len()-removed.len()>=32768{return Err("info portion budget exceeded".into());}
+        if self.events.len().saturating_add(removed.len()).saturating_add(1)>MAX_EVENTS{return Err("event queue full".into());}
+        self.events.push_back(Event::Info{key:key.into(),present:true});self.info.insert(key.into());
+        for id in removed{self.info.remove(&id);self.events.push_back(Event::Info{key:id,present:false});}
         Ok(())
     }
     pub fn set_task(&mut self,key:&str,state:TaskState)->Result<(),String>{
@@ -76,6 +92,20 @@ pub fn dispatch(story:&mut Story,triggers:&mut [Trigger],events:&[Event])->Resul
 mod tests{
     use super::*;
     #[test]fn info_idempotent(){let mut s=Story::default();s.set_info("a",true).unwrap();s.set_info("a",true).unwrap();assert_eq!(s.drain().len(),1);s.set_info("a",false).unwrap();assert!(!s.has("a"));}
+    #[test]fn authored_info_exclusions_survive_restore_without_replay(){
+        let mut s=Story::default();
+        s.install_info_disables(std::sync::Arc::new(BTreeMap::from([("new".into(),vec!["old".into()])])));
+        s.set_info("old",true).unwrap();let saved=s.snapshot();
+        s.set_info("new",true).unwrap();assert!(s.has("new"));assert!(!s.has("old"));
+        s.restore(&saved).unwrap();assert!(s.has("old"));assert!(!s.has("new"));assert!(s.drain().is_empty());
+        s.set_info("new",true).unwrap();assert!(!s.has("old"));
+        assert_eq!(s.drain(),vec![Event::Info{key:"new".into(),present:true},Event::Info{key:"old".into(),present:false}]);
+    }
+    #[test]fn info_exclusions_are_atomic_at_event_limit(){
+        let mut s=Story::default();s.install_info_disables(std::sync::Arc::new(BTreeMap::from([("new".into(),vec!["old".into()])])));
+        s.set_info("old",true).unwrap();while s.events.len()<MAX_EVENTS-1{s.signal("fill").unwrap();}
+        assert!(s.set_info("new",true).is_err());assert!(s.has("old"));assert!(!s.has("new"));assert_eq!(s.events.len(),MAX_EVENTS-1);
+    }
     #[test]fn task_transitions(){let mut s=Story::default();assert!(s.set_task("a",TaskState::Completed).is_err());s.set_task("a",TaskState::Active).unwrap();s.set_task("a",TaskState::Completed).unwrap();assert!(s.set_task("a",TaskState::Active).is_err());}
     #[test]fn trigger_once(){let mut s=Story::default();let e=Event::Signal("enter".into());let mut t=[Trigger{event:e.clone(),effects:vec![Effect::Give("started".into())],once:true,fired:false}];assert_eq!(dispatch(&mut s,&mut t,&[e.clone(),e]).unwrap(),1);assert!(s.has("started"));}
     #[test]fn trigger_atomic(){let mut s=Story::default();let e=Event::Signal("enter".into());let mut t=[Trigger{event:e.clone(),effects:vec![Effect::Give("a".into()),Effect::Task("missing".into(),TaskState::Completed)],once:true,fired:false}];assert!(dispatch(&mut s,&mut t,&[e]).is_err());assert!(!s.has("a"));assert!(!t[0].fired);}
@@ -115,7 +145,7 @@ impl Story{
     pub fn snapshot(&self)->StorySave{StorySave{info:self.info.iter().cloned().collect(),tasks:self.tasks.iter().map(|(k,v)|(k.clone(),*v)).collect()}}
     pub fn restore(&mut self,s:&StorySave)->Result<(),String>{
         if s.info.len()>32768||s.tasks.len()>8192{return Err("story save exceeds limits".into());}
-        let mut next=Self::default();
+        let mut next=Self{info_disables:self.info_disables.clone(),..Self::default()};
         for k in &s.info{if !valid_id(k)||!next.info.insert(k.clone()){return Err("invalid or duplicate info portion".into());}}
         for (k,v) in &s.tasks{if !valid_id(k)||next.tasks.insert(k.clone(),*v).is_some(){return Err("invalid or duplicate task".into());}}
         *self=next;Ok(())

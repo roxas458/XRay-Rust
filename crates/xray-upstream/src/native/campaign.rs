@@ -7,7 +7,7 @@ impl Installation{
     pub fn campaign(&self,level:&str,graph:&xray_alife::GameGraph,level_id:u8,actor_custom_data:Option<&str>)->Result<Runtime,String>{
         let mut out=Runtime::default();
         out.exits=xray_script::campaign::exits(graph,level_id);
-        out.declared_info=std::sync::Arc::new(self.info_portion_catalog());
+        let (info,disables)=self.info_portion_definitions();out.declared_info=std::sync::Arc::new(info);out.info_disables=std::sync::Arc::new(disables);
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let mut blocked=0usize;
         // Exact actor logic names only. Do not execute arbitrary NPC logic as actor logic.
@@ -63,12 +63,12 @@ impl Installation{
             }}
         }
         for (id,rows) in task_rows{
-            if conflicts.contains(&id){eprintln!("XRAY_TASK_PLAN_SKIP: {id}: ambiguous definitions");continue;}
+            if conflicts.contains(&id){out.task_status_callbacks.remove(&id);eprintln!("XRAY_TASK_PLAN_SKIP: {id}: ambiguous definitions");continue;}
             match xray_script::campaign::tasks::TaskPlan::parse(&rows){Ok(Some(plan))=>{out.task_plans.insert(id,plan);},Ok(None)=>{},Err(e)=>eprintln!("XRAY_TASK_PLAN_SKIP: {id}: {e}")}
         }
         println!("XRAY_NATIVE_TASK_PLANS: {}",out.task_plans.len());
         println!("XRAY_CAMPAIGN: actor_machines={}; task_metadata={}; graph_exits={}; unsupported_rules={blocked}",out.machines.len(),out.tasks.len(),out.exits.len());
-        println!("XRAY_QUEST_CATALOG: declared_info={}; status_functors={} (catalog only)",out.declared_info.len(),out.task_status_callbacks.len());
+        println!("XRAY_QUEST_CATALOG: declared_info={}; status_functors={} (selected Lua bridge only)",out.declared_info.len(),out.task_status_callbacks.len());
         Ok(out)
     }
     pub fn difficulty_profile(&self,selection:u8)->Result<Difficulty,String>{
