@@ -294,3 +294,7 @@ Original OGF joint names, bounded standing foot-contact IK and ambient head/spin
 ## 0.36.0 — Advanced IK, Animation Transitions & Native NPC Runtime (experimental)
 
 Resolved animpoint exit clips defer authored state transitions and cover release until playback completion, with optional native exit save rows. Nearby walking NPCs gain conservative contact-gated IK, small pelvis/foot corrections and smoothed ambient look. Validated original OMF partial-partition cycles can override a locomotion base pose. See [runtime notes](docs/alife-0360.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
+
+## 0.37.0 — Native Animation Channels & Advanced Character Simulation (experimental)
+
+Independent partial-pose fade channels, imported OMF blend parameters and marker intervals, additive procedural pose correction, conservative running IK and initial RootMover extraction/cadence adjustment. See [runtime notes](docs/alife-0370.md). Windows workflow remains dispatch-only; no compilation or retail test performed.

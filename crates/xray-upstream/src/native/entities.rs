@@ -140,7 +140,8 @@ pub struct SkeletalModel{
     pub rig:xray_game::skeleton::Rig,
     pub clips:std::collections::BTreeMap<String,(xray_game::skeleton::BoneClip,f32)>,
     pub bytes:usize,
-    pub masks:std::collections::BTreeMap<String,Vec<f32>>
+    pub masks:std::collections::BTreeMap<String,Vec<f32>>,
+    pub metadata:std::collections::BTreeMap<String,xray_game::skeleton::MotionMeta>
 }
 impl Installation{
     pub fn skeletal_model(&self,path:&str,requested:&[String],budget:usize)->Result<SkeletalModel,String>{
@@ -198,7 +199,7 @@ impl Installation{
         if clips.is_empty(){return Err("no supported skeletal clip".into());}
         // Match the source precedence of VisualMotions::bake_named:
         // embedded first, then each resolved OMF. Retain only validated masks.
-        let mut masks=std::collections::BTreeMap::new();
+        let mut masks=std::collections::BTreeMap::new();let mut metadata=std::collections::BTreeMap::new();
         let mut seen=std::collections::BTreeSet::new();
         let banks=motions.embedded.iter().map(std::borrow::Cow::Borrowed).chain(
             deps.motions.iter().flat_map(|d|d.resolution.get_assets()).take(16).filter_map(|asset|{
@@ -211,6 +212,24 @@ impl Installation{
                 if seen.contains(key){continue;}
                 let Some(motion)=bank.find_motion(name)else{continue;};
                 seen.insert(key.clone());
+                use xray_game::skeleton::{MotionMeta,MotionMark};
+                let d=&motion.definition;
+                let mut meta=MotionMeta{flags:d.flags,power:d.power,accrue:d.get_engine_accrue(),falloff:d.get_engine_falloff(),..Default::default()};
+                if let Some((clip,seconds))=clips.get(key){
+                    let speed=d.get_playback_speed();
+                    if d.flags&(1<<5)!=0{meta.root_speed=rig.root_speed(clip,*seconds);}
+                    for mark in d.marks.iter().take(32){
+                        if mark.name.is_empty()||mark.name.len()>96{continue;}
+                        for &(from,to) in mark.intervals.iter().take(32){
+                            let (start,end)=(from/speed,to/speed);
+                            if !start.is_finite()||!end.is_finite()||start<0.||end<start||end>*seconds+0.001||meta.marks.len()>=64{continue;}
+                            let cost=std::mem::size_of::<MotionMark>()+mark.name.len();
+                            if bytes.saturating_add(cost)>budget{continue;}
+                            bytes+=cost;meta.marks.push(MotionMark{name:mark.name.clone(),start,end});
+                        }
+                    }
+                }
+                metadata.insert(key.clone(),meta);
                 // Fx targets a bone, not a partition; NoMix must not be layered.
                 // These bits are defined in the pinned XRF SkeletonMotionFlag.
                 if key.starts_with("auto-")||motion.definition.flags&0b101!=0{continue;}
@@ -222,6 +241,6 @@ impl Installation{
             }
             if seen.len()==sources.len(){break;}
         }
-        Ok(SkeletalModel{rig,clips,bytes,masks})
+        Ok(SkeletalModel{rig,clips,bytes,masks,metadata})
     }
 }

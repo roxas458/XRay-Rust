@@ -54,7 +54,60 @@ pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>
     }
     Some(result)
 }
+/// Metadata retained from the original OMF definition. Rates are engine
+/// quantized blend coefficients; the preview uses them as bounded fade rates.
+#[derive(Clone,Debug)]
+pub struct MotionMark{pub name:String,pub start:f32,pub end:f32}
+#[derive(Clone,Debug)]
+pub struct MotionMeta{
+    pub flags:u32,pub power:f32,pub accrue:f32,pub falloff:f32,
+    pub marks:Vec<MotionMark>,pub root_speed:Option<f32>
+}
+impl Default for MotionMeta{
+    fn default()->Self{Self{flags:0,power:1.,accrue:5.,falloff:5.,marks:Vec::new(),root_speed:None}}
+}
+impl MotionMeta{
+    pub fn fade_rate(&self,incoming:bool)->f32{
+        let r=if incoming{self.accrue}else{self.falloff};
+        if r.is_finite()&&r>0.{r.clamp(1.,25.)}else{5.}
+    }
+    pub fn weight(&self)->f32{if self.power.is_finite(){self.power.clamp(0.,1.)}else{1.}}
+    /// Marker entry boundaries in seconds; same-clip forward playback only.
+    pub fn crossed_marks(&self,previous:f32,next:f32,wrapped:bool)->Vec<&str>{
+        if !previous.is_finite()||!next.is_finite()||previous<0.||next<0.||(!wrapped&&next<previous){return Vec::new();}
+        self.marks.iter().filter(|m|if wrapped{m.start>previous||m.start<=next}else{m.start>previous&&m.start<=next}).map(|m|m.name.as_str()).collect()
+    }
+}
+/// Apply a local-space delta relative to an explicit reference pose, not an
+/// absolute replacement. No assumption that arbitrary OMF FX is additive.
+pub fn apply_additive(base:&[Joint],reference:&[Joint],pose:&[Joint],mask:&[f32],weight:f32)->Option<Vec<Joint>>{
+    if base.is_empty()||base.len()>256||reference.len()!=base.len()||pose.len()!=base.len()||mask.len()!=base.len()||
+        !weight.is_finite()||!(0.0..=1.0).contains(&weight)||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
+    Some(base.iter().zip(reference).zip(pose).zip(mask).map(|(((b,r),p),m)|{
+        let w=weight* *m;let delta=(r.rotation.inverse()*p.rotation).normalize();
+        Joint{rotation:(b.rotation*Quat::IDENTITY.slerp(delta,w)).normalize(),translation:b.translation+(p.translation-r.translation)*w}
+    }).collect())
+}
 impl Rig{
+    fn single_root(&self)->Option<usize>{
+        let mut roots=self.parents.iter().enumerate().filter(|(_,p)|p.is_none());
+        let (i,_)=roots.next()?;roots.next().is_none().then_some(i)
+    }
+    pub fn root_speed(&self,clip:&BoneClip,seconds:f32)->Option<f32>{
+        if !seconds.is_finite()||seconds<=0.||clip.frames.len()<2{return None;}
+        let i=self.single_root()?;
+        let d=clip.frames.last()?.get(i)?.translation-clip.frames.first()?.get(i)?.translation;
+        let speed=Vec3::new(d.x,0.,d.z).length()/seconds;
+        (speed.is_finite()&&(0.1..=12.).contains(&speed)).then_some(speed)
+    }
+    /// Navigation owns world translation. Strip only horizontal root drift
+    /// relative to the first authored sample on a validated RootMover clip.
+    pub fn strip_root_drift(&self,pose:&mut [Joint],clip:&BoneClip)->bool{
+        let Some(i)=self.single_root()else{return false;};
+        let Some(first)=clip.frames.first().and_then(|f|f.get(i))else{return false;};
+        let Some(p)=pose.get_mut(i)else{return false;};
+        p.translation.x=first.translation.x;p.translation.z=first.translation.z;true
+    }
     pub fn influences(&self,part:usize)->Option<&[Influence]>{self.skins.get(part)?.as_deref()}
     pub fn joint_count(&self)->usize{self.parents.len()}
     pub fn with_names(mut self,names:Vec<String>)->Self{
@@ -200,6 +253,24 @@ impl Rig{
 mod tests{
     use super::*;
     fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn additive_reference_preserves_unmasked_bones(){
+        let r=rig();let base=r.bind_pose();let mut target=base.clone();target[0].translation=Vec3::Y;
+        let out=apply_additive(&base,&base,&target,&[0.5,0.],1.).unwrap();
+        assert_eq!(out[0].translation,Vec3::Y*0.5);assert_eq!(out[1].translation,base[1].translation);
+        assert!(apply_additive(&base,&base,&target,&[f32::NAN,0.],1.).is_none());
+    }
+    #[test]fn root_drift_is_measured_and_removed(){
+        let r=rig();let base=r.bind_pose();let mut end=base.clone();end[0].translation=Vec3::new(0.,0.2,2.);
+        let clip=BoneClip{frames:vec![base,end.clone()]};
+        assert_eq!(r.root_speed(&clip,1.),Some(2.));assert!(r.strip_root_drift(&mut end,&clip));
+        assert_eq!(end[0].translation,Vec3::Y*0.2);
+    }
+    #[test]fn marker_entries_include_wrap_without_repeating(){
+        let m=MotionMeta{marks:vec![MotionMark{name:"early".into(),start:0.1,end:0.2},MotionMark{name:"late".into(),start:0.9,end:1.}],..Default::default()};
+        assert_eq!(m.crossed_marks(0.8,0.15,true),vec!["early","late"]);
+        assert!(m.crossed_marks(0.15,0.18,false).is_empty());
+        assert!(m.crossed_marks(0.8,0.1,false).is_empty());
+    }
     #[test]fn pelvis_offset_and_foot_tilt_are_bounded(){
         let r=rig();let mut pose=r.bind_pose();
         assert!(r.offset_joint(&mut pose,0,-Vec3::Y*0.05));

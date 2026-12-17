@@ -1,7 +1,7 @@
 //! Bounded procedural layer for nearby idle and walking humanoids.
 //! Uses exact OGF bone names and preserves authored swing poses.
 use glam::Vec3;
-use xray_game::{Motion,skeleton::{Rig,Joint,PoseLayer,evaluate_layers}};
+use xray_game::{Motion,skeleton::{Rig,Joint,apply_additive}};
 use xray_physics::CollisionWorld;
 fn to_world(p:Vec3,origin:Vec3,s:f32,c:f32)->Vec3{
     origin+Vec3::new(c*p.x-s*p.z,p.y,-s*p.x-c*p.z)
@@ -18,7 +18,7 @@ struct Contact{upper:usize,lower:usize,tip:usize,target:Vec3,normal:Vec3,dy:f32}
 pub(super) fn apply(rig:&Rig,pose:&mut Vec<Joint>,origin:[f32;3],yaw:f32,observer:[f32;3],world:&CollisionWorld,motion:Motion,dt:f32,state:&mut IkState){
     let origin=Vec3::from_array(origin);let observer=Vec3::from_array(observer);
     if !origin.is_finite()||!observer.is_finite()||!yaw.is_finite()||!dt.is_finite(){return;}
-    let walking=motion==Motion::Walk;
+    let walking=motion!=Motion::Idle;let running=motion==Motion::Run;
     let (s,c)=yaw.sin_cos();
     let Some(current)=rig.world_pose(pose)else{return;};
     let mut correction=pose.clone();let mut mask=vec![0.;pose.len()];
@@ -31,20 +31,20 @@ pub(super) fn apply(rig:&Rig,pose:&mut Vec<Joint>,origin:[f32;3],yaw:f32,observe
         let contact=ankle-Vec3::Y*offset;
         // A low animated foot is a conservative stance approximation.
         // Leave lifted swing feet alone; no authored contact curves yet.
-        if walking&&current[tip].w_axis.y>height+0.055{continue;}
+        if walking&&current[tip].w_axis.y>height+if running{0.025}else{0.055}{continue;}
         let Some((ground,normal))=world.npc_foot_contact(contact.to_array())else{continue;};
         let dy=ground[1]-contact.y;
-        if dy.abs()>if walking{0.07}else{0.14}{continue;}
-        if walking&&dy< -0.035{continue;}
+        if dy.abs()>if running{0.035}else if walking{0.07}else{0.14}{continue;}
+        if walking&&dy<if running{-0.015}else{-0.035}{continue;}
         contacts.push(Contact{upper,lower,tip,target:to_local(ankle+Vec3::Y*dy,origin,s,c),normal:to_local(Vec3::from_array(normal),Vec3::ZERO,s,c),dy});
     }
-    let desired=if contacts.len()==2{contacts.iter().map(|p|p.dy).fold(0.,f32::min).clamp(-0.06,0.)}else{0.};
+    let desired=if !running&&contacts.len()==2{contacts.iter().map(|p|p.dy).fold(0.,f32::min).clamp(-0.06,0.)}else{0.};
     state.pelvis=smooth(state.pelvis,desired,dt,9.);
     if let Some(i)=rig.named_joint("bip01_pelvis"){
         if rig.offset_joint(&mut correction,i,Vec3::Y*state.pelvis){mask[i]=1.;}
     }
     for p in contacts{
-        let weight=if walking{0.4}else{0.75};
+        let weight=if running{0.2}else if walking{0.4}else{0.75};
         if rig.solve_limb(&mut correction,p.upper,p.lower,p.tip,p.target){mask[p.upper]=weight;mask[p.lower]=weight;}
         if rig.tilt_joint(&mut correction,p.tip,p.normal,0.16){mask[p.tip]=weight;}
     }
@@ -57,7 +57,7 @@ pub(super) fn apply(rig:&Rig,pose:&mut Vec<Joint>,origin:[f32;3],yaw:f32,observe
     if let Some(i)=rig.named_joint("bip01_spine2"){if rig.yaw_joint(&mut correction,i,state.look*0.25){mask[i]=1.;}}
     if let Some(i)=rig.named_joint("bip01_head"){if rig.yaw_joint(&mut correction,i,state.look*0.65){mask[i]=1.;}}
     if mask.iter().any(|w|*w>0.){
-        if let Some(p)=evaluate_layers(pose,&[PoseLayer{pose:&correction,weight:1.,mask:Some(&mask)}]){*pose=p;}
+        if let Some(p)=apply_additive(pose,pose,&correction,&mask,1.){*pose=p;}
     }
 }
 #[cfg(test)]

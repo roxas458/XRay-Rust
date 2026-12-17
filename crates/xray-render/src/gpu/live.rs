@@ -4,9 +4,10 @@ use std::sync::Arc;
 use xray_alife::Simulation;
 use xray_game::Motion;
 mod ik;
+mod channels;
 pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub bones:Option<xray_game::skeleton::BoneClip>,pub seconds:f32}
 impl Clip{fn len(&self)->usize{self.bones.as_ref().map(|b|b.frames.len()).unwrap_or(self.frames.len())}fn valid(&self)->bool{self.len()>0&&self.seconds.is_finite()&&self.seconds>0.}}
-pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>,pub rig:Option<xray_game::skeleton::Rig>,pub masks:std::collections::BTreeMap<String,Vec<f32>>}
+pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>,pub rig:Option<xray_game::skeleton::Rig>,pub masks:std::collections::BTreeMap<String,Vec<f32>>,pub metadata:std::collections::BTreeMap<String,xray_game::skeleton::MotionMeta>}
 #[derive(Clone,Debug,PartialEq,Eq)]
 enum ClipKey{Rest,Motion(usize),Named(String,u64)}
 #[derive(Clone,Debug)]
@@ -16,7 +17,12 @@ impl Model{
     fn bone_pose(&self,s:&Sample)->Option<Vec<xray_game::skeleton::Joint>>{
         let rig=self.rig.as_ref()?;
         let clip=match &s.key{ClipKey::Rest=>return Some(rig.bind_pose()),ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)}?;
-        clip.bones.as_ref()?.sample(s.frame,s.wrap)
+        let bones=clip.bones.as_ref()?;let mut pose=bones.sample(s.frame,s.wrap)?;
+        if matches!(&s.key,ClipKey::Motion(1)|ClipKey::Motion(2))&&self.meta(s).and_then(|m|m.root_speed).is_some(){rig.strip_root_drift(&mut pose,bones);}
+        Some(pose)
+    }
+    fn meta(&self,s:&Sample)->Option<&xray_game::skeleton::MotionMeta>{
+        let key=match &s.key{ClipKey::Named(n,_)=>n.as_str(),ClipKey::Motion(i)=>*["auto-idle","auto-walk","auto-run"].get(*i)?,ClipKey::Rest=>return None};self.metadata.get(key)
     }
     fn layered_pose(&self,s:&Sample,base:&Sample)->Option<Vec<xray_game::skeleton::Joint>>{
         let target=self.bone_pose(s)?;
@@ -40,7 +46,7 @@ impl Model{
 /// Freeze the last sampled source pose, then blend in model space.
 /// No extra baked frames or GPU resources are allocated.
 #[derive(Default)]
-pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState}
+pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32}
 impl Crossfade{
     fn reset(&mut self){*self=Self::default();}
     fn update(&mut self,next:&Sample,dt:f32)->f32{
@@ -57,7 +63,7 @@ pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub mode
 pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
-fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Motion(1)|ClipKey::Rest)}
+fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Motion(1)|ClipKey::Motion(2)|ClipKey::Rest)}
 fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
     far&&idle&&stable&&clock.is_finite()&&dt.is_finite()&&dt>0.&&clock>dt&&
         ((clock-dt)*10.).floor()==(clock*10.).floor()
@@ -139,7 +145,7 @@ impl LivePreview{
             used.insert(target);
             if visual.agent!=target||visual.actor_id!=self.sim.agents[target].seed.id{visual.agent=target;visual.actor_id=self.sim.agents[target].seed.id;visual.elapsed=0.;visual.blend.reset();}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
-            if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
+            if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;visual.blend.base_clock=0.;}
             visual.elapsed+=elapsed;
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
             let mut phase=None;let mut looped=false;let mut named_key=None;
@@ -161,23 +167,57 @@ impl LivePreview{
                 }
             })};
             let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
+            let base_rate=fallback.and_then(|i|visual.model.metadata.get(["auto-idle","auto-walk","auto-run"][i])).and_then(|m|m.root_speed).map(|speed|{
+                let desired=match a.motion{Motion::Idle=>0.,Motion::Walk=>1.5,Motion::Run=>4.};
+                if desired>0.{(desired/speed).clamp(0.65,1.5)}else{1.}
+            }).unwrap_or(1.);
+            visual.blend.base_clock+=elapsed*base_rate;
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
             let sample=clip.filter(|c|c.valid()).map(|c|{
-                let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
+                let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
                 Sample{key:named_key.unwrap_or_else(||fallback.map(ClipKey::Motion).unwrap_or(ClipKey::Rest)),frame,wrap:phase.is_none()||looped}
             }).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
+            // Markers are observational until retail script semantics are known.
+            // Compare only successive samples of the same clip and epoch.
+            if let Some(c)=clip.filter(|c|c.valid()){
+                let seconds=sample.frame/(if sample.wrap{c.len()}else{c.len().saturating_sub(1).max(1)}) as f32*c.seconds;
+                if let Some((previous,t))=&visual.blend.marker{
+                    if previous.key==sample.key{
+                        if let Some(meta)=visual.model.meta(&sample){
+                            for mark in meta.crossed_marks(*t,seconds,sample.wrap&&seconds<*t){
+                                if std::env::var("XRAY_ANIMATION_MARKS").ok().as_deref()==Some("1"){println!("XRAY_ANIMATION_MARK: npc={}; name={mark}",a.seed.id);}
+                            }
+                        }
+                    }
+                }
+                visual.blend.marker=Some((sample.clone(),seconds));
+            }else{visual.blend.marker=None;}
             let fresh=visual.blend.last.is_none();
             let alpha=visual.blend.update(&sample,elapsed);
             // Do not skip uploads during the short transition.
             let far=xray_alife::distance(a.position,observer)>55.;
             if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.,visual.elapsed,elapsed){continue;}
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
-                key:ClipKey::Motion(i),frame:(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.len() as f32,wrap:true
+                key:ClipKey::Motion(i),frame:(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32,wrap:true
             })).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
             let palette=visual.model.rig.as_ref().and_then(|rig|{
-                let target=if exiting.is_some(){visual.model.bone_pose(&sample)?}else{visual.model.layered_pose(&sample,&underlying)?};
-                let mut pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
-                if a.motion!=Motion::Run&&named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<18.{
+                let partial=exiting.is_none()&&matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
+                let base_only=matches!(&sample.key,ClipKey::Motion(_)|ClipKey::Rest);
+                let mut pose=if partial||base_only{
+                    let had=visual.blend.channels.active();
+                    visual.blend.channels.update(&visual.model,partial.then_some(&sample),elapsed);
+                    if partial||had{
+                        visual.blend.channels.pose(&visual.model,&underlying)?
+                    }else{
+                        let target=visual.model.bone_pose(&sample)?;
+                        if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target}
+                    }
+                }else{
+                    visual.blend.channels.clear();
+                    let target=visual.model.bone_pose(&sample)?;
+                    if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target}
+                };
+                if named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<if a.motion==Motion::Run{10.}else{18.}{
                     ik::apply(rig,&mut pose,a.position,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
                 }else{visual.blend.ik=Default::default();}
                 rig.palette(&pose)
