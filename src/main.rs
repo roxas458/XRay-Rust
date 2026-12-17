@@ -593,7 +593,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 let key=&mesh.material.name;
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key);
                 if let Some(s)=id.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)){
-                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission,legacy_metal:xray_rust::render::pbr::legacy_profile(&s.name,mesh.material.mode)[0]>0.5,legacy_glass:xray_rust::render::pbr::is_glass(&s.name)});
+                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission,legacy_metal:xray_rust::render::pbr::legacy_profile(&s.name,mesh.material.mode)[0]>0.5||xray_rust::render::pbr::legacy_profile(&s.shader_name,mesh.material.mode)[0]>0.5,legacy_glass:xray_rust::render::pbr::is_glass(&s.name)||xray_rust::render::pbr::is_glass(&s.shader_name)});
                 }
             }
             println!("XRAY_MATERIAL_FLAGS: clamped={}; shadowless={}; emissive={}",scene.surface_properties.values().filter(|s|s.clamped).count(),scene.surface_properties.values().filter(|s|s.shadowless).count(),scene.surface_properties.values().filter(|s|s.emission!=0).count());

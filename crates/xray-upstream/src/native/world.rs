@@ -18,7 +18,7 @@ pub struct WorldStats {
 }
 #[derive(Clone,Debug)]
 pub struct Surface {
-    pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
+    pub name:String, pub shader_name:String,pub blend_approximation:bool,pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
     pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub terrain_scale:f32, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
 pub struct WorldMesh { pub visual_id:u32,pub sectors:Vec<u16>,pub far_indices:Option<Vec<u32>>,pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
@@ -124,13 +124,14 @@ impl Installation {
                 // Terrain binds s_lmap from slot 1, with different channel semantics.
                 let is_lmap=|s:&str|s.replace('\\',"/").rsplit('/').next().is_some_and(|v|v.to_ascii_lowercase().starts_with("lmap"));
                 let hemi_map=desc.find_sampler("normal","s_hemi").and_then(locate).or_else(||key.1.get(2).filter(|s|is_lmap(s)).and_then(|s|locate(s))).or_else(||key.1.iter().find(|s|is_lmap(s)&&s.to_ascii_lowercase().trim_end_matches(".dds").ends_with("_2")).and_then(|s|locate(s)));
-                let (mut mode,mut cutoff)=match desc.draw{
-                    XraySurfaceDraw::Opaque=>(0,0),
-                    XraySurfaceDraw::AlphaTested{reference}=>(1,reference),
-                    XraySurfaceDraw::Blended{reference}|XraySurfaceDraw::Added{reference,..}=>(2,reference),
-                    XraySurfaceDraw::Multiplied{..}=>(2,0),
-                    XraySurfaceDraw::Invisible=>(3,0),
-                    XraySurfaceDraw::Water{..}=>(4,0),
+                let (mut mode,mut cutoff,blend_approximation)=match desc.draw{
+                    XraySurfaceDraw::Opaque=>(0,0,false),
+                    XraySurfaceDraw::AlphaTested{reference}=>(1,reference,false),
+                    XraySurfaceDraw::Blended{reference}=>(2,reference,false),
+                    XraySurfaceDraw::Added{reference,..}=>(2,reference,true),
+                    XraySurfaceDraw::Multiplied{..}=>(2,0,true),
+                    XraySurfaceDraw::Invisible=>(3,0,false),
+                    XraySurfaceDraw::Water{..}=>(4,0,false),
                 };
                 if mode==0&&foliage_shader(&key.0){mode=1;cutoff=96;}
                 let terrain=desc.terrain.is_some() || key.1.first().is_some_and(|s|s.replace('\\',"/").to_ascii_lowercase().starts_with("terrain/"));
@@ -150,7 +151,7 @@ impl Installation {
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;
                 let emission=desc.emission.map_or(0,|e|if e.get_light()>1.{2}else{1});
-                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,terrain_scale,bump,parallax,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
+                surfaces.push(Surface{name,shader_name:key.0.clone(),blend_approximation,base,mask,layers,terrain,foliage,lightmap,terrain_scale,bump,parallax,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
                 cache.insert(key,id);id
             };
             if surfaces[surface].mode==3{stats.invisible+=1;continue;}
@@ -248,6 +249,17 @@ impl Installation {
             }
         }
         println!("XRAY_MT_LOD_IMPORT: accepted={}",impostors.len());
+        // Record the actual authored shader identifiers rather than treating
+        // every successfully loaded surface as an exactly compatible shader.
+        let mut shader_counts=BTreeMap::<&str,(usize,usize)>::new();
+        for s in &surfaces{
+            let entry=shader_counts.entry(s.shader_name.as_str()).or_default();
+            entry.0+=1;entry.1+=usize::from(s.blend_approximation);
+        }
+        println!("XRAY_SHADER_AUDIT: distinct={}; surfaces={}; approximate_blends={}",shader_counts.len(),surfaces.len(),surfaces.iter().filter(|s|s.blend_approximation).count());
+        for (name,(count,approximate)) in shader_counts.into_iter().take(128){
+            println!("XRAY_SHADER_FAMILY: name={name:?}; surfaces={count}; approximate_blends={approximate}");
+        }
         Ok(World{impostors,hom,sector_count,portals:portal_records,meshes,surfaces,stats,lights})
     }
 }
