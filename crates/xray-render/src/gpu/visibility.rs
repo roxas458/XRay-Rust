@@ -14,7 +14,7 @@ impl Bounds {
     pub fn from_vertices(v: &[Vertex]) -> Self {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for p in v { let p = Vec3::from_array(p.position); min = min.min(p); max = max.max(p); }
+        for p in v { let p = Vec3::from_array(p.position); if !p.is_finite(){return Self{center:Vec3::ZERO,radius:f32::INFINITY};} min = min.min(p); max = max.max(p); }
         Self::extents(min, max)
     }
     fn valid(self) -> bool { self.center.is_finite() && self.radius.is_finite() && self.radius >= 0. }
@@ -37,7 +37,7 @@ impl Frustum {
         !b.valid() || self.planes.iter().all(|p| p.truncate().dot(b.center)+p.w >= -b.radius)
     }
     fn contains(&self, b: Bounds) -> bool {
-        b.valid() && self.planes.iter().all(|p| p.truncate().dot(b.center)+p.w >= b.radius)
+        b.valid() && self.planes.iter().all(|p| *p!=glam::Vec4::ZERO && p.truncate().dot(b.center)+p.w >= b.radius)
     }
 }
 #[derive(Debug)]
@@ -193,6 +193,15 @@ mod tests {
         assert_eq!(lod_ranges(&draws,&f,None).collect::<Vec<_>>(),vec![0..3]);
     }
     #[test] fn lod_hysteresis_retains_previous_level(){let bounds=b(0.,0.5);let eye=Vec3::new(60.,0.,0.5);assert!(!use_far(bounds,eye,false));assert!(use_far(bounds,eye,true));assert!(!use_far(bounds,Vec3::ZERO,true));}
+    #[test] fn invalid_vertex_bounds_remain_visible(){
+        let bounds=Bounds::from_vertices(&[vertex(100.,0.,0.),vertex(f32::NAN,0.,0.)]);
+        assert!(!bounds.valid());assert!(Frustum::new(Mat4::IDENTITY).visible(bounds));
+    }
+    #[test] fn degenerate_frustum_does_not_claim_containment(){
+        let frustum=Frustum::new(Mat4::ZERO);
+        let bounds=Bounds{center:Vec3::ZERO,radius:0.};
+        assert!(frustum.visible(bounds));assert!(!frustum.contains(bounds));
+    }
     #[test] fn identity_clip() {
         assert!(b(0.,0.5).visible(Mat4::IDENTITY)); assert!(!b(2.,0.5).visible(Mat4::IDENTITY));
         assert!(!b(0.,-1.).visible(Mat4::IDENTITY)); assert!(b(1.05,0.5).visible(Mat4::IDENTITY));

@@ -42,17 +42,21 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
     let delta=world-atmosphere.eye.xyz;
     let distance=length(delta);
     let incoming=delta/max(distance,0.0001);
+    if distance<0.001||length(n)<0.001||distance>90.0{discard;}
     let oriented=select(normal,-normal,dot(normal,incoming)>0.0);
     let props=textureLoad(properties_tex,coord,0);
     let bits=u32(round(props.y*255.0));
     let eligible=select(0.0,1.0,(bits&4u)!=0u&&props.x<=0.25);
-    let wet=eligible*rain_exposure(world)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
+    var wet=0.0;
+    if eligible>0.0&&atmosphere.environment.w>0.0&&abs(normal.y)>0.45{
+        wet=rain_exposure(world)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
+    }
     let puddle_pattern=sin(world.x*0.47+sin(world.z*0.27))*cos(world.z*0.39)+0.3*sin(world.x*1.1+world.z*0.8);
     let puddle=atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(normal.y))*smoothstep(0.1,0.65,puddle_pattern);
     let rough=mix(mix(clamp(props.w-packed.w*0.65,0.12,1.0),0.24,wet),0.08,puddle);
     let gloss=mix(mix(packed.w,max(packed.w,0.7),wet),max(1.0-rough,props.z*0.55),atmosphere.controls.x);
     let reflectivity=max(gloss,puddle);
-    if reflectivity<0.12||distance>90.0{discard;}
+    if reflectivity<0.12{discard;}
     let ray=reflect(incoming,oriented);
     let origin=world+oriented*0.10;
     var previous=-1.0;
@@ -73,7 +77,7 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
         let diff=clip.w-hit_depth;
         if bracket&&previous<0.0&&diff>=0.0&&diff<0.25+t*0.045{
             let ss=vec2<i32>(textureDimensions(scene,0));
-            let color=textureLoad(scene,clamp(vec2<i32>(uv*vec2<f32>(ss)),vec2<i32>(0),ss-vec2<i32>(1)),0).rgb;
+            let color=textureLoad(scene,clamp(q/2,vec2<i32>(0),ss-vec2<i32>(1)),0).rgb;
             let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
             let fresnel=0.04+0.96*pow(1.0-clamp(abs(dot(incoming,oriented)),0.0,1.0),5.0);
             let alpha=reflectivity*(0.2+0.65*fresnel)*smoothstep(0.0,0.09,edge)*(1.0-smoothstep(15.0,28.0,t));

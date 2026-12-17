@@ -18,13 +18,24 @@ fn linear_depth(p:vec2<i32>,size:vec2<f32>)->f32{
 @fragment fn fs_main(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{
     let q=vec2<i32>(p.xy)*2;
     let last=vec2<i32>(textureDimensions(source,0))-vec2<i32>(1);
-    var c=vec3<f32>(0.0);
+    var colors:array<vec3<f32>,4>;
+    var depths:array<f32,4>;
     var nearest=65504.0;
     let size=vec2<f32>(textureDimensions(source,0));
     for(var y=0;y<2;y+=1){for(var x=0;x<2;x+=1){
         let coord=min(q+vec2<i32>(x,y),last);
-        c+=textureLoad(source,coord,0).rgb;
-        nearest=min(nearest,linear_depth(coord,size));
+        let i=u32(y*2+x);
+        colors[i]=textureLoad(source,coord,0).rgb;
+        depths[i]=linear_depth(coord,size);
+        nearest=min(nearest,depths[i]);
     }}
-    return vec4<f32>(c*0.25,nearest);
+    // Keep color and depth on the same surface at geometry silhouettes.
+    let tolerance=max(0.08,nearest*0.02);
+    var c=vec3<f32>(0.0);var count=0.0;
+    for(var i=0u;i<4u;i+=1u){
+        if depths[i]-nearest<=tolerance&&(nearest>65000.0||depths[i]<=65000.0){
+            c+=colors[i];count+=1.0;
+        }
+    }
+    return vec4<f32>(c/max(count,1.0),nearest);
 }

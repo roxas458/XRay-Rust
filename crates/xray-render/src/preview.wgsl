@@ -104,7 +104,7 @@ fn sun_visibility(p:vec3<f32>,slope:f32)->f32{
         let sc=layer.matrix*vec4<f32>(p,1.0);
         let uv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
         if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||sc.z<0.0||sc.z>1.0{continue;}
-        let bias=0.0008+0.002*(1.0-slope);
+        let bias=0.0008+0.002*(1.0-clamp(slope,0.0,1.0));
         let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
         let weight=smoothstep(0.0,0.08,edge);
         if weight>0.0{
@@ -126,14 +126,15 @@ fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
     if h.w<=0.0 {return 1.0;}
     let c=h.xyz/h.w;let uv=vec2<f32>(c.x*0.5+0.5,0.5-c.y*0.5);
     if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||c.z<0.0||c.z>1.0{return 1.0;}
-    let bias=0.001+0.002*(1.0-slope);
+    let bias=0.001+0.002*(1.0-clamp(slope,0.0,1.0));
+    let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+    if edge<=0.0{return 1.0;}
     let texel=0.75/vec2<f32>(textureDimensions(spot_depth,0));
     var visibility=0.0;
     for(var y=0u;y<2u;y+=1u){for(var x=0u;x<2u;x+=1u){
         let offset=(vec2<f32>(f32(x),f32(y))*2.0-vec2<f32>(1.0))*texel;
         visibility+=textureSampleCompareLevel(spot_depth,shadow_sampler,uv+offset,slot,c.z-bias);
     }}
-    let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
     return mix(1.0,visibility*0.25,smoothstep(0.0,0.04,edge));
 }
 struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) light: f32, }
@@ -309,7 +310,7 @@ fn sample_surface(v:Out)->SurfaceSample {
 fn brdf(albedo:vec3<f32>,n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,roughness:f32,metallic:f32)->vec3<f32>{
     let h0=v+l;let h=h0/max(length(h0),0.0001);
     let nv=max(dot(n,v),0.0001);let nl=max(dot(n,l),0.0);
-    let nh=max(dot(n,h),0.0);let vh=max(dot(v,h),0.0);
+    let nh=max(dot(n,h),0.0);let vh=clamp(dot(v,h),0.0,1.0);
     let a=roughness*roughness;let a2=a*a;
     let d0=nh*nh*(a2-1.0)+1.0;
     let distribution=a2/max(3.14159265*d0*d0,0.00001);
@@ -476,7 +477,7 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     let delta=position-atmosphere.eye.xyz;
     let distance=length(delta);
     let ray=delta/max(distance,0.0001);
-    let path=min(distance,atmosphere.distance.y);
+    let path=min(distance,max(atmosphere.distance.y,0.0));
     let density=clamp(atmosphere.fog.w,0.0,1.0);
     var optical=0.0;
     var lit=0.0;
@@ -558,7 +559,7 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
     let size=vec2<i32>(textureDimensions(opaque_snapshot,0));
     let delta=v.world_pos-atmosphere.eye.xyz;
     let distance=length(delta);
-    if distance>90.0{return vec4<f32>(0.0);}
+    if distance<0.001||distance>=90.0{return vec4<f32>(0.0);}
     let incoming=delta/max(distance,0.0001);
     let oriented=select(n,-n,dot(n,incoming)>0.0);
     let ray=reflect(incoming,oriented);
@@ -592,7 +593,7 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
                 if error<0.0{lo=mid;}else if error<0.35+mid*0.06{hi=mid;refined=hit_sample;refined_uv=u;}else{break;}
             }
             let edge=min(min(refined_uv.x,1.0-refined_uv.x),min(refined_uv.y,1.0-refined_uv.y));
-            let confidence=smoothstep(0.0,0.08,edge)*(1.0-smoothstep(12.0,25.0,hi));
+            let confidence=smoothstep(0.0,0.08,edge)*(1.0-smoothstep(12.0,25.0,hi))*(1.0-smoothstep(65.0,90.0,distance));
             return vec4<f32>(refined.rgb,confidence);
         }
         prev=diff;previous_t=t;valid=true;
@@ -611,13 +612,13 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
         var refracted=textureLoad(opaque_snapshot,q,0);
         // Reject foreground leakage at the displaced sample; retry the
         // undistorted point rather than refracting the object in front.
-        if refracted.a<=v.depth+0.08{
+        if refracted.a<=v.depth+0.08||refracted.a>65000.0{
             refracted=textureLoad(opaque_snapshot,clamp(center,vec2<i32>(0),size-vec2<i32>(1)),0);
         }
         let transmission=refracted.rgb*vec3<f32>(0.62,0.82,0.87);
         let eye=atmosphere.eye.xyz-v.world_pos;
         let facing=abs(eye.y)/max(length(eye),0.0001);
-        let behind=smoothstep(0.08,0.45,refracted.a-v.depth);
+        let behind=select(smoothstep(0.08,0.45,refracted.a-v.depth),0.0,refracted.a>65000.0);
         let factor=atmosphere.controls.w*smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*behind*0.55;
         c=vec4<f32>(mix(c.rgb,transmission,factor),c.a);
         if atmosphere.controls.z>0.5{

@@ -6,6 +6,7 @@ pub struct Portal{pub sectors:[u16;2],pub vertices:Vec<[f32;3]>}
 pub struct Aperture{pub min:[f32;2],pub max:[f32;2]}
 impl Aperture{
     pub const FULL:Self=Self{min:[-1.;2],max:[1.;2]};
+    fn valid(self)->bool{(0..2).all(|i|self.min[i].is_finite()&&self.max[i].is_finite()&&self.min[i]<=self.max[i])}
     pub fn intersect(self,b:Self)->Option<Self>{
         let r=Self{min:std::array::from_fn(|i|self.min[i].max(b.min[i])),max:std::array::from_fn(|i|self.max[i].min(b.max[i]))};
         (0..2).all(|i|r.min[i]<=r.max[i]).then_some(r)
@@ -42,6 +43,7 @@ impl Topology{
             for &id in &self.adjacency[s]{
                 work+=1;if work>131072{return None;}
                 let screen=*projected[id].get_or_insert_with(||project(&self.portals[id]));
+                if screen.is_some_and(|p|!p.valid()){return None;}
                 let Some(next)=screen.and_then(|p|aperture.intersect(p))else{continue;};
                 let [a,b]=self.portals[id].sectors.map(usize::from);let other=if a==s{b}else{a};
                 let merged=windows[other].map_or(next,|old|old.union(next));
@@ -98,6 +100,12 @@ pub fn batch_visible(sectors:&[u16],visible:Option<&[bool]>)->bool{
         assert_eq!(g.clipped(&[0],|_|{calls+=1;Some(Aperture::FULL)}),Some(vec![true,true,true,false,false]));
         assert_eq!(calls,2);
         let mut calls=0;assert_eq!(g.clipped(&[0],|_|{calls+=1;None}),Some(vec![true,false,false,false,false]));assert_eq!(calls,1);
+    }
+    #[test]fn invalid_aperture_requests_unrestricted_fallback(){
+        let g=Topology::new(2,vec![p(0,1)]).unwrap();
+        for window in [Aperture{min:[f32::NAN,-1.],max:[1.,1.]},Aperture{min:[0.5,-1.],max:[-0.5,1.]}]{
+            assert!(g.clipped(&[0],|_|Some(window)).is_none());
+        }
     }
     #[test]fn chain_and_cycle(){let g=Topology::new(4,vec![p(0,1),p(1,2),p(2,0),p(2,3)]).unwrap();assert_eq!(g.visible(0,|p|p.sectors!=[2,3]),Some(vec![true,true,true,false]));}
     #[test]fn invalid_start_and_graph(){let g=Topology::new(2,vec![p(0,1)]).unwrap();assert!(g.visible(2,|_|true).is_none());assert!(Topology::new(2,vec![p(0,2)]).is_none());}

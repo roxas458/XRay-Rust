@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.6 — Advanced Rendering, Lighting & Graphics Stability
+
+- Depth-coherent opaque snapshots, conservative visibility fallback, consistent local-light ranking, safer shadow and atmosphere inputs, sky blending and bounded water reflection work. Five new regression fixtures; compilation, shader validation and retail GPU measurements deferred. [Notes](stability-0806.md).
+
 ## 0.80.5 — Advanced Animation, NPC & A-Life Stability
 
 - Bounded static A* route cache, backtrack to last graph node before new planning, clear stale job routes and offline locomotion, consistent looping clip endpoints and per-actor GPU palette packing. Prefer authored identities within compatible model quotas, report missing visual coverage. Four regression fixtures; consolidated validation pending. [Notes](stability-0805.md).

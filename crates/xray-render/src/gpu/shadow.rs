@@ -142,7 +142,7 @@ fn sun_projection(eye:Vec3,dir:Vec3,extent:f32)->Mat4{
     Mat4::orthographic_lh(-extent,extent,-extent,extent,0.1,distance*2.+extent)*Mat4::look_at_lh(center-dir*distance,center,up)
 }
 fn spot_projection(l:&[[f32;4];4])->Option<(Mat4,Vec3)>{
-    if l[1][3]<0.5||l[0][3]<0.5||l[0][3]>120.{return None;}
+    if l.iter().flatten().any(|v|!v.is_finite())||l[1][3]<0.5||l[0][3]<0.5||l[0][3]>120.{return None;}
     let p=Vec3::from_array([l[0][0],l[0][1],l[0][2]]);
     let dir=Vec3::from_array([l[2][0],l[2][1],l[2][2]]).normalize_or_zero();
     let fov=2.*l[2][3].clamp(-1.,1.).acos();
@@ -165,6 +165,10 @@ mod tests{
         let a=[[0.,0.,0.,10.],[1.,1.,1.,1.],[0.,0.,1.,0.5],[1.,0.,0.,0.8]];
         let mut b=a;b[0][0]=2.;let mut c=a;c[0][0]=3.;let mut d=a;d[0][0]=4.;
         assert_eq!(choose_spot(&[a,b,c,d],Some(c)),Some(2));assert_eq!(choose_spot(&[a,b,c,d],Some(d)),Some(0));assert_eq!(choose_spot(&[a,b],None),Some(0));
+    }
+    #[test]fn invalid_spot_range_is_rejected_before_projection(){
+        let light=[[0.,0.,0.,f32::NAN],[1.,1.,1.,1.],[0.,0.,1.,0.9],[1.,0.,0.,1.]];
+        assert!(spot_projection(&light).is_none());
     }
     #[test]fn spotlight_projection_matches_authored_direction(){
         let l=[[0.,0.,0.,10.],[1.,1.,1.,1.],[0.,0.,1.,0.5],[1.,0.,0.,0.8]];

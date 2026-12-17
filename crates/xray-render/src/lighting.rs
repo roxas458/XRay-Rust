@@ -31,7 +31,7 @@ impl LocalLight{
         let d=self.position.iter().zip(eye).map(|(a,b)|(a-b).powi(2)).sum::<f32>().sqrt();
         let outside=(d-self.range).max(0.);
         if outside>35.{return -1.;}
-        self.color.iter().copied().fold(0.,f32::max)/(1.+d/self.range+outside*0.2)
+        self.color.iter().copied().fold(0.,f32::max).min(4.)/(1.+d/self.range+outside*0.2)
     }
     fn packed(&self)->[[f32;4];4]{
         let [inner,outer]=self.cone.unwrap_or([0.,0.]);
@@ -69,6 +69,12 @@ mod tests{
     #[test]fn selected_spot_direction_and_color_are_normalized(){
         let mut l=light(0.);l.cone=Some([0.3,1.]);l.direction=[0.,0.,2.];l.color=[9.,1.,1.];
         let p=select(&[l],[0.;3]);assert_eq!(p[0][2][2],1.);assert_eq!(p[0][1][0],4.);
+    }
+    #[test]fn light_ranking_uses_actual_packed_intensity(){
+        let mut distant=light(20.);distant.color=[1000.;3];
+        let mut near=light(0.);near.color=[4.;3];
+        let p=select(&[distant,near],[0.;3]);
+        assert_eq!(p[0][0][0],0.);assert_eq!(p[1][0][0],20.);
     }
     #[test]fn selection_ignores_invalid_inputs(){let mut invalid=light(0.);invalid.range=f32::NAN;let p=select(&[invalid,light(2.)],[0.;3]);assert_eq!(p[0][0][0],2.);assert_eq!(p[1][0][3],0.);}
     #[test]fn invalid_lights_and_cones_rejected(){
