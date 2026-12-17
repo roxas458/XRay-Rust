@@ -16,6 +16,7 @@ pub struct CollisionWorld {
     bodies:RigidBodySet,
     colliders:ColliderSet,
     queries:QueryPipeline,
+    static_mesh:ColliderHandle,face_sectors:Vec<u16>,
     npc:npc::Registry,
     min:[f32;3],
     max:[f32;3],
@@ -24,7 +25,9 @@ pub struct CollisionWorld {
 }
 fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 impl CollisionWorld {
-    pub fn new(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>)->Result<Self,String>{
+    pub fn new(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>)->Result<Self,String>{Self::new_with_sectors(vertices,faces,Vec::new())}
+    pub fn new_with_sectors(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>,sectors:Vec<u16>)->Result<Self,String>{
+        if !sectors.is_empty()&&sectors.len()!=faces.len(){return Err("collision sector count mismatch".into());}
         if vertices.is_empty()||faces.is_empty()||vertices.len()>4_000_000||faces.len()>6_000_000{return Err("collision mesh count outside budget".into());}
         if vertices.iter().any(|&v|!finite(v)){return Err("invalid collision coordinates".into());}
         let mut min=[f32::INFINITY;3];let mut max=[f32::NEG_INFINITY;3];
@@ -34,17 +37,32 @@ impl CollisionWorld {
         }).collect();
         let count=faces.len();
         let mut valid=Vec::with_capacity(count);
-        for f in faces {
+        let mut face_sectors=Vec::new();
+        for (index,f) in faces.into_iter().enumerate() {
             if f.iter().any(|&i|i as usize>=points.len()){return Err("collision index out of bounds".into());}
             let a=points[f[0] as usize];let b=points[f[1] as usize];let c=points[f[2] as usize];
-            if (b-a).cross(&(c-a)).norm_squared()>1.0e-12{valid.push(f);}
+            if (b-a).cross(&(c-a)).norm_squared()>1.0e-12{valid.push(f);if let Some(&sector)=sectors.get(index){face_sectors.push(sector);}}
         }
         let triangles=valid.len();if triangles==0{return Err("no nondegenerate collision faces".into());}
         let bodies=RigidBodySet::new();
         let mut colliders=ColliderSet::new();
-        colliders.insert(ColliderBuilder::trimesh(points,valid).build());
+        let static_mesh=colliders.insert(ColliderBuilder::trimesh(points,valid).build());
         let mut queries=QueryPipeline::new();queries.update(&colliders);
-        Ok(Self{bodies,colliders,queries,npc:Default::default(),min,max,triangles,rejected:count-triangles})
+        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,npc:Default::default(),min,max,triangles,rejected:count-triangles})
+    }
+    /// Authored CFORM sector at the nearest downward (then upward) hit.
+    pub fn camera_sector(&self,origin:[f32;3])->Option<u16>{
+        if !finite(origin)||self.face_sectors.is_empty(){return None;}
+        let collider=self.colliders.get(self.static_mesh)?;
+        for y in [-1.,1.]{
+            let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,y,0.]);
+            if let Some(hit)=collider.shape().cast_ray_and_get_normal(collider.position(),&ray,50.,false){
+                if let rapier3d::parry::shape::FeatureId::Face(id)=hit.feature{
+                    let n=self.face_sectors.len();let id=id as usize;
+                    if id<n.saturating_mul(2){return self.face_sectors.get(id%n).copied();}
+                }
+            }
+        }None
     }
     fn clear(&self,feet:[f32;3],height:f32)->bool{
         self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG)).is_none()

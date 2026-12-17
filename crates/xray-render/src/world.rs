@@ -2,7 +2,7 @@
 use crate::{Mesh,Material,Scene,Texture,Vertex,DrawMode};
 use std::collections::BTreeMap;
 
-pub struct Part {pub vertices:Vec<Vertex>,pub indices:Vec<u32>,pub texture:String,pub mode:DrawMode,pub far_indices:Option<Vec<u32>>}
+pub struct Part {pub sectors:Vec<u16>,pub vertices:Vec<Vertex>,pub indices:Vec<u32>,pub texture:String,pub mode:DrawMode,pub far_indices:Option<Vec<u32>>}
 pub fn texture_path(name:&str)->String{
     let name=name.replace('\\',"/").to_ascii_lowercase();
     let prefix=if name.starts_with("textures/"){""}else{"textures/"};
@@ -40,13 +40,14 @@ pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Res
 pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
     let mut groups:BTreeMap<(String,DrawMode),Vec<Part>>=BTreeMap::new();
     for p in parts{groups.entry((p.texture.clone(),p.mode)).or_default().push(p);}
-    let mut meshes=Vec::new();let mut lod= BTreeMap::new();let mut missing=0;let mut resized=0;let mut tex_bytes=0usize;
+    let mut meshes=Vec::new();let mut mesh_sectors=BTreeMap::new();let mut lod= BTreeMap::new();let mut missing=0;let mut resized=0;let mut tex_bytes=0usize;
     let mut groups=groups.into_iter().collect::<Vec<_>>();
     groups.sort_by_key(|((name,_),_)|!name.starts_with("terrain:"));
     let mut remaining=groups.len();
     for ((name,mode),parts) in groups {
-        let mut vertices=Vec::new();let mut indices=Vec::new();let mut spans=Vec::new();
+        let mut vertices=Vec::new();let mut indices=Vec::new();let mut spans=Vec::new();let mut sectors=std::collections::BTreeSet::new();let mut mapped=true;
         for p in parts{
+            if p.sectors.is_empty(){mapped=false;}else{sectors.extend(p.sectors.iter().copied());}
             let base=u32::try_from(vertices.len()).map_err(|_|"vertex count overflow")?;
             if p.vertices.is_empty()||p.indices.is_empty()||p.indices.len()%3!=0||p.indices.iter().any(|&i|i as usize>=p.vertices.len()){
                 return Err("invalid world part".into());
@@ -70,17 +71,18 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
         };
         remaining=remaining.saturating_sub(1);
         tex_bytes+=texture.rgba.len();
+        if mapped&&!sectors.is_empty(){mesh_sectors.insert(meshes.len(),sectors.into_iter().collect());}
         if !spans.is_empty(){lod.insert(meshes.len(),spans);}
         meshes.push(Mesh{vertices,indices,material:Material{name,texture,mode}});
     }
-    let scene=Scene{lod,meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};scene.bounds()?;
+    let scene=Scene{topology:None,mesh_sectors,lod,meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};scene.bounds()?;
     println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}; downscaled materials: {resized}",scene.meshes.len());
     Ok((scene,missing))
 }
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn part()->Part{Part{vertices:vec![Vertex{position:[0.,0.,0.],uv:[0.,0.],light:1.};3],indices:vec![0,1,2],texture:"x".into(),mode:DrawMode::Opaque,far_indices:None}}
+    fn part()->Part{Part{sectors:Vec::new(),vertices:vec![Vertex{position:[0.,0.,0.],uv:[0.,0.],light:1.};3],indices:vec![0,1,2],texture:"x".into(),mode:DrawMode::Opaque,far_indices:None}}
     #[test]fn batches_rebase(){let(s,_)=batch(vec![part(),part()],|_|Ok(Texture::white())).unwrap();assert_eq!(s.meshes[0].indices,[0,1,2,3,4,5]);}
     #[test]fn bad_index(){let mut p=part();p.indices[1]=5;assert!(batch(vec![p],|_|Ok(Texture::white())).is_err());}
     #[test]fn shrink_preserves_aspect(){let t=shrink(Texture{width:8,height:4,rgba:vec![1;128]},4).unwrap();assert_eq!((t.width,t.height,t.rgba.len()),(4,2,32));}

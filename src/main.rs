@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
+            let scene=Scene{topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -351,7 +351,7 @@ fn run() -> Result<(), String> {
             let install=Installation::open(Path::new(&root))?;
             let data=install.load_collision(level)?;
             println!("CFORM: vertices={}; faces={}; spawn_candidates={}",data.vertices.len(),data.faces.len(),data.candidates.len());
-            let world=CollisionWorld::new(data.vertices,data.faces)?;
+            let world=CollisionWorld::new_with_sectors(data.vertices,data.faces,data.sectors)?;
             println!("Collision: triangles={}; degenerate_removed={}",world.triangles,world.rejected);
             let mut session=Session::new(world,&data.candidates)?;
             for _ in 0..180{session.advance(DT,Input::default());}
@@ -455,7 +455,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             report(0.08,"collision");
     let session=if physics{
                 let data=install.load_collision(level)?;
-                let collision=xray_rust::physics::CollisionWorld::new(data.vertices,data.faces)?;
+                let collision=xray_rust::physics::CollisionWorld::new_with_sectors(data.vertices,data.faces,data.sectors)?;
                 let mut candidates=data.candidates;
                 if authored{
                     match install.load_entities(level){
@@ -505,7 +505,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     Vertex{position,uv,light}
                 }).collect();
                 let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
-                parts.push(Part{vertices,indices:m.indices,far_indices:entry.far_indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
+                parts.push(Part{sectors:entry.sectors,vertices,indices:m.indices,far_indices:entry.far_indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
             for (id,(min,max)) in terrain_uv{println!("XRAY_TERRAIN_UV: surface={id}; min={min:?}; max={max:?}");}
@@ -542,6 +542,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            scene.topology=world.portals.and_then(|portals|xray_rust::render::portal::Topology::new(world.sector_count,portals.into_iter().map(|p|xray_rust::render::portal::Portal{sectors:p.sectors,vertices:p.vertices}).collect()));
             let mut terrain_gpu_count=0;let mut terrain_gpu_bytes=0;
             for (key,(mask,atlas,scale)) in terrain_gpu{let cost=mask.rgba.len()+atlas.rgba.len();if cost<=scene.remaining_bytes(){terrain_gpu_bytes+=cost;terrain_gpu_count+=1;scene.height_maps.insert(key.clone(),std::sync::Arc::new(mask));scene.detail_maps.insert(key,xray_rust::render::DetailTexture{texture:std::sync::Arc::new(atlas),scale});}else{eprintln!("XRAY_TERRAIN_BUDGET_SKIP: {key}");}}
             println!("XRAY_TERRAIN_GPU: surfaces={terrain_gpu_count}; bytes={terrain_gpu_bytes}; budget={terrain_budget}");
