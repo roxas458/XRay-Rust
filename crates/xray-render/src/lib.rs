@@ -110,6 +110,8 @@ mod tests {
 pub mod world;
 pub mod normal;
 pub mod pbr;
+#[cfg(feature="gpu")]
+mod gi;
 pub mod mip;
 pub mod lighting;
 

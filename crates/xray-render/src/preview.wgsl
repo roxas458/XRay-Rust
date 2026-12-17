@@ -1,7 +1,7 @@
 struct Camera { view_proj: mat4x4<f32>, }
 struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, pbr:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, controls:vec4<f32>, }
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, controls:vec4<f32>, gi:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 struct LocalLight { position_range:vec4<f32>, color_kind:vec4<f32>, direction_outer:vec4<f32>, attenuation_inner:vec4<f32>, }
 struct LocalLights { values:array<LocalLight,8>, }
@@ -9,6 +9,29 @@ struct LocalLights { values:array<LocalLight,8>, }
 @group(0) @binding(3) var env_a:texture_cube<f32>;
 @group(0) @binding(4) var env_b:texture_cube<f32>;
 @group(0) @binding(5) var env_sampler:sampler;
+@group(0) @binding(6) var brdf_lut:texture_2d<f32>;
+struct AmbientProbe { position_radius:vec4<f32>, color_power:vec4<f32>, }
+struct AmbientProbes { values:array<AmbientProbe,8>, }
+@group(0) @binding(7) var<uniform> probes:AmbientProbes;
+fn environment_lod(direction:vec3<f32>,roughness:f32)->vec3<f32>{
+    if atmosphere.sun.w<0.5{return mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(direction.y*0.5+0.5,0.0,1.0));}
+    let a=roughness*f32(textureNumLevels(env_a)-1u);
+    let b=roughness*f32(textureNumLevels(env_b)-1u);
+    return mix(textureSampleLevel(env_a,env_sampler,direction,a).rgb,textureSampleLevel(env_b,env_sampler,direction,b).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
+}
+fn probe_ambient(p:vec3<f32>)->vec3<f32>{
+    if atmosphere.gi.y<0.5{return atmosphere.ambient.rgb;}
+    var total=1.0;var color=atmosphere.ambient.rgb;
+    for(var i=0u;i<8u;i+=1u){
+        let probe=probes.values[i];
+        let r=probe.position_radius.w;
+        if r>0.0{
+            let weight=max(1.0-length(p-probe.position_radius.xyz)/r,0.0)*probe.color_power.w;
+            total+=weight;color+=probe.color_power.rgb*weight;
+        }
+    }
+    return color/total;
+}
 fn environment_color(direction:vec3<f32>)->vec3<f32>{
     if atmosphere.sun.w>0.5{
         return mix(textureSampleLevel(env_a,env_sampler,direction,0.0).rgb,textureSampleLevel(env_b,env_sampler,direction,0.0).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
@@ -214,7 +237,8 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         // Separate diffuse ambient and direct sunlight rather than applying
         // the same attenuation to both. This is not a dynamic shadow map.
         
-        let indirect=atmosphere.ambient.rgb*(0.30+0.70*ao)*contact_ao;
+        let ambient=probe_ambient(position);
+        let indirect=ambient*(0.30+0.70*ao)*contact_ao;
         let visibility=sun_visibility(position,sun);
         let to_eye=atmosphere.eye.xyz-position;
         let view_dir=to_eye/max(length(to_eye),0.0001);
@@ -243,8 +267,18 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
             let f0=mix(vec3<f32>(0.04),base,metal);
             let f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-clamp(dot(n,view_dir),0.0,1.0),5.0);
             let env_color=environment_color(reflect(-view_dir,n));
-            let indirect_spec=mix(env_color,atmosphere.ambient.rgb,rough*rough)*f*(1.0-rough*0.65)*contact_ao;
-            rgb=base*indirect*(1.0-metal)+sun_term+pbr_local(base,n,view_dir,position,rough,metal)+indirect_spec;
+            var indirect_spec=mix(env_color,ambient,rough*rough)*f*(1.0-rough*0.65)*contact_ao;
+            var indirect_diffuse=base*indirect*(1.0-metal);
+            if atmosphere.gi.x>0.5{
+                let nv=clamp(dot(n,view_dir),0.0,1.0);
+                let lut=textureSampleLevel(brdf_lut,env_sampler,vec2<f32>(nv,rough),0.0).rg;
+                let spec=environment_lod(reflect(-view_dir,n),rough);
+                let baked=clamp(ao,0.0,1.0)*contact_ao;
+                indirect_spec=spec*(f0*lut.x+vec3<f32>(lut.y))*baked;
+                let diffuse_env=environment_lod(n,1.0);
+                indirect_diffuse=base*(1.0-metal)*(vec3<f32>(1.0)-f)*mix(ambient,diffuse_env,0.35)*baked;
+            }
+            rgb=indirect_diffuse+sun_term+pbr_local(base,n,view_dir,position,rough,metal)+indirect_spec;
         }
         rgb=mix(rgb,environment_color(sky_reflection)*0.55+rgb*0.35,puddle*0.6);
         rgb *= 1.0 - 0.18*atmosphere.distance.z;

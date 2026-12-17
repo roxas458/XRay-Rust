@@ -32,10 +32,17 @@ impl SkyRenderer{
         let mut groups=Vec::new();let mut textures=Vec::new();let mut bytes=0usize;
         for faces in assets.cubes{
             let side=faces[0].width;
-            let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("retail sky cube"),size:wgpu::Extent3d{width:side,height:side,depth_or_array_layers:6},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+            let mip_count=if std::env::var("XRAY_IBL").as_deref()==Ok("1"){side.ilog2()+1}else{1};
+            let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("retail sky cube"),size:wgpu::Extent3d{width:side,height:side,depth_or_array_layers:6},mip_level_count:mip_count,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
             for (i,f) in faces.iter().enumerate(){
                 queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d{x:0,y:0,z:i as u32},aspect:wgpu::TextureAspect::All},&f.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(side*4),rows_per_image:Some(side)},wgpu::Extent3d{width:side,height:side,depth_or_array_layers:1});
                 bytes+=f.rgba.len();
+                if mip_count>1{
+                    for (level,mip) in crate::mip::chain(f).ok()?.iter().enumerate(){
+                        queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:level as u32+1,origin:wgpu::Origin3d{x:0,y:0,z:i as u32},aspect:wgpu::TextureAspect::All},&mip.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(mip.width*4),rows_per_image:Some(mip.height)},wgpu::Extent3d{width:mip.width,height:mip.height,depth_or_array_layers:1});
+                        bytes+=mip.rgba.len();
+                    }
+                }
             }
             let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::Cube),..Default::default()});
             groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&layout,entries:&[

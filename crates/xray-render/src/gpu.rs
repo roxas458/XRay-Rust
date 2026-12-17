@@ -29,7 +29,7 @@ struct GpuMesh {
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
-    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline,hdr_transparent:Option<wgpu::RenderPipeline>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
+    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline,hdr_transparent:Option<wgpu::RenderPipeline>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
     shadow:shadow::Shadow,rain:rain::Rain,submitted:(usize,u64,u64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
@@ -44,10 +44,10 @@ fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
         mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
         usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]}).create_view(&Default::default())
 }
-fn make_camera_group(device:&wgpu::Device,layout:&wgpu::BindGroupLayout,camera:&wgpu::Buffer,atmosphere:&wgpu::Buffer,lights:&wgpu::Buffer,a:&wgpu::TextureView,b:&wgpu::TextureView,sampler:&wgpu::Sampler)->wgpu::BindGroup{
+fn make_camera_group(device:&wgpu::Device,layout:&wgpu::BindGroupLayout,camera:&wgpu::Buffer,atmosphere:&wgpu::Buffer,lights:&wgpu::Buffer,a:&wgpu::TextureView,b:&wgpu::TextureView,sampler:&wgpu::Sampler,lut:&wgpu::TextureView,probes:&wgpu::Buffer)->wgpu::BindGroup{
     device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("camera and environment"),layout,entries:&[
         wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:atmosphere.as_entire_binding()},wgpu::BindGroupEntry{binding:2,resource:lights.as_entire_binding()},
-        wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(a)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(b)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(sampler)}]})
+        wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(a)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(b)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::Sampler(sampler)},wgpu::BindGroupEntry{binding:6,resource:wgpu::BindingResource::TextureView(lut)},wgpu::BindGroupEntry{binding:7,resource:probes.as_entire_binding()}]})
 }
 fn approach_wetness(current:f32,rain:f32,dt:f32)->f32{
     let rate=if rain>current{0.8}else{0.12};
@@ -75,18 +75,22 @@ impl State {
         let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:128,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let local_lights=device.create_buffer(&wgpu::BufferDescriptor{label:Some("local light uniform"),size:512,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
             wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::Cube,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::Cube,multisampled:false},count:None},
-            wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None}]});
+            wgpu::BindGroupLayoutEntry{binding:5,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
+            wgpu::BindGroupLayoutEntry{binding:6,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+            wgpu::BindGroupLayoutEntry{binding:7,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
         let fallback=device.create_texture(&wgpu::TextureDescriptor{label:Some("fallback environment"),size:wgpu::Extent3d{width:1,height:1,depth_or_array_layers:6},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
         queue.write_texture(wgpu::ImageCopyTexture{texture:&fallback,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&[0u8;24],wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(4),rows_per_image:Some(1)},wgpu::Extent3d{width:1,height:1,depth_or_array_layers:6});
         let env_fallback=fallback.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::Cube),..Default::default()});
-        let env_sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
-        let camera_group=make_camera_group(&device,&camera_layout,&camera,&atmosphere,&local_lights,&env_fallback,&env_fallback,&env_sampler);
+        let env_sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,..Default::default()});
+        let brdf_lut=crate::gi::upload_lut(&device,&queue);
+        let probes=device.create_buffer(&wgpu::BufferDescriptor{label:Some("ambient probes"),size:256,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let camera_group=make_camera_group(&device,&camera_layout,&camera,&atmosphere,&local_lights,&env_fallback,&env_fallback,&env_sampler,&brdf_lut,&probes);
         let material_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("material layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
@@ -213,7 +217,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,submitted:(0,0,0),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,submitted:(0,0,0),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -331,18 +335,22 @@ impl State {
         if pair!=self.env_pair{
             let views=pair.and_then(|(a,b)|self.sky.as_ref().and_then(|s|s.environment_views(a,b)));
             let (a,b)=views.as_ref().map_or((&self.env_fallback,&self.env_fallback),|(a,b)|(a,b));
-            self.camera_group=make_camera_group(&self.device,&self.camera_layout,&self.camera,&self.atmosphere,&self.local_lights,a,b,&self.env_sampler);
+            self.camera_group=make_camera_group(&self.device,&self.camera_layout,&self.camera,&self.atmosphere,&self.local_lights,a,b,&self.env_sampler,&self.brdf_lut,&self.probes);
             self.env_pair=pair;
         }
         let now=Instant::now();let dt=now.duration_since(std::mem::replace(&mut self.weather_last,now)).as_secs_f32();
         self.wetness=approach_wetness(self.wetness,env[1][2],dt);
         env[3][3]=if pair.is_some(){1.}else{0.};env[4][3]=sky_blend;
-        let mut data=[0f32;32];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
+        let mut data=[0f32;36];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
         data[24..28].copy_from_slice(&[sky_tint[0],sky_tint[1],sky_tint[2],if std::env::var("XRAY_WET_SURFACES").as_deref()==Ok("1")||std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){self.wetness}else{0.}]);
         data[28]=if std::env::var("XRAY_PBR").as_deref()==Ok("1"){1.}else{0.};
         data[29]=if std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){1.}else{0.};
         data[30]=if std::env::var("XRAY_WATER_SSR").as_deref()==Ok("1"){1.}else{0.};
         data[31]=if std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1"){1.}else{0.};
+        data[32]=if std::env::var("XRAY_IBL").as_deref()==Ok("1"){1.}else{0.};
+        data[33]=if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){1.}else{0.};
+        let probes=self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()));
+        self.queue.write_buffer(&self.probes,0,bytemuck::cast_slice(&probes));
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));
         let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
         self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));

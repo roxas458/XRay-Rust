@@ -10,6 +10,9 @@ impl EnvironmentView{
     }
     pub fn weather_keys(&self)->&[xray_audio::weather::Keyframe]{self.cycle.keys()}
     pub fn sample(&self)->Sample{xray_audio::weather::local_sample(self.cycle.sample(self.clock.seconds()),self.observer,&self.modifiers)}
+    pub(super) fn ambient_probes(&self,p:[f32;3])->[[[f32;4];2];8]{
+        crate::gi::select_probes(&self.modifiers,p)
+    }
     pub fn set_sky(&mut self,assets:super::sky::SkyAssets){self.sky=Some(assets);}
     pub(super) fn take_sky(&mut self)->Option<super::sky::SkyAssets>{self.sky.take()}
     pub fn set_modifiers(&mut self,mods:Vec<xray_audio::weather::LocalEnvironment>){self.modifiers=mods;}
