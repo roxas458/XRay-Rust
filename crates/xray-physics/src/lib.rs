@@ -306,3 +306,12 @@ impl CollisionWorld{
         (p[1]>=base[1]-0.5&&p[1]<=origin[1]).then_some(p)
     }
 }
+
+#[cfg(test)]mod sector_tests{
+    use super::*;
+    #[test]fn sector_ids_follow_valid_faces(){
+        let vertices=vec![[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[4.,0.,0.],[4.,0.,2.],[6.,0.,0.]];
+        let world=CollisionWorld::new_with_sectors(vertices,vec![[0,0,0],[0,1,2],[3,4,5]],vec![99,7,9]).unwrap();
+        assert_eq!(world.camera_sector([0.3,1.,0.3]),Some(7));assert_eq!(world.camera_sector([4.3,1.,0.3]),Some(9));assert_eq!(world.camera_sector([100.,1.,100.]),None);
+    }
+}

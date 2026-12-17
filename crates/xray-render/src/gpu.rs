@@ -13,6 +13,7 @@ pub mod ui;
 pub mod grass;
 pub mod sky;
 mod visibility;
+mod streaming;
 mod shadow;
 mod rain;
 mod skinning;
@@ -24,7 +25,7 @@ mod reflection;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,
 }
 impl GpuMesh {
     fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum,eye:Option<Vec3>)->impl Iterator<Item=std::ops::Range<u32>>+'a {
@@ -38,7 +39,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline,hdr_transparent:Option<wgpu::RenderPipeline>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
-    shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),submitted:(usize,u64,u64),perf_cull:(u64,f64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,wind_time:f32,
+    shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,submitted:(usize,u64,u64),perf_cull:(u64,f64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{upload_aux(device,queue,t,wgpu::TextureFormat::Rgba8Unorm)}
@@ -132,6 +133,8 @@ impl State {
         let mut height_cache=std::collections::HashMap::<*const crate::Texture,Arc<wgpu::Texture>>::new();
         let spatial_enabled=free&&visibility::enabled();
         let lod_enabled=free&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0");
+        let stream_enabled=free&&std::env::var("XRAY_TEXTURE_STREAM").as_deref()==Ok("1");
+        let mut staging_bytes=0usize;
         for m in scene.meshes {
             let transparent=m.material.mode.transparent();
             let mut values=m.material.mode.params(free);
@@ -154,6 +157,7 @@ impl State {
             payload.indices+=(m.indices.len()*4) as u64;
             payload.uniforms+=48;
             let t=m.material.texture;
+            let (t,source)=if stream_enabled&&matches!(m.material.mode,crate::DrawMode::Opaque)&&m.material.name.parse::<usize>().is_ok(){streaming::stage(t,&mut staging_bytes)}else{(t,None)};
             if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
             use std::hash::{Hash,Hasher};
@@ -191,13 +195,15 @@ impl State {
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
             let sectors=scene.mesh_sectors.remove(&meshes.len()).unwrap_or_default();
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors});
+            let stream=source.map(|source|streaming::Entry::new(source,texture.clone(),properties.clamped));
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream});
         }
         println!("XRAY_SPATIAL: enabled={spatial_enabled}; partitioned_meshes={}; chunks={}",meshes.iter().filter(|m|!m.spatial.is_empty()).count(),meshes.iter().map(|m|m.spatial.len()).sum::<usize>());
         println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
         println!("XRAY_GPU_NORMALS: unique={}",normal_cache.len());
+        println!("XRAY_STREAM_INIT: enabled={stream_enabled}; staged_bytes={staging_bytes}; staged_meshes={}",meshes.iter().filter(|m|m.stream.is_some()).count());
         println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}");
         println!("XRAY_GPU_DETAIL: unique={}",detail_cache.len());
         drop(texture_cache);drop(normal_cache);drop(detail_cache);drop(height_cache);
@@ -237,7 +243,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,portal_enabled:free&&std::env::var("XRAY_PORTAL_CULL").as_deref()==Ok("1"),portal_stats:(None,0,0),submitted:(0,0,0),perf_cull:(0,0.),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,portal_enabled:free&&std::env::var("XRAY_PORTAL_CULL").as_deref()==Ok("1"),portal_stats:(None,0,0),stream_stats:Default::default(),submitted:(0,0,0),perf_cull:(0,0.),sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -379,6 +385,8 @@ impl State {
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));
         let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
         self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));
+        let frustum=visibility::Frustum::new(vp);
+        self.stream_stats=streaming::update(&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler,&self.clamp_sampler,&frustum,camera_pos);
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
         let mut enc=self.device.create_command_encoder(&Default::default());
@@ -389,9 +397,8 @@ impl State {
         let shadow_triangles=rain_triangles+self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos)+self.shadow.draw_spot(&mut enc,&self.meshes,spot);
         let rain_count=self.rain.prepare(&self.queue,vp,camera_pos,self.wind_time,if self.player.is_some(){env[1][2]}else{0.});
         let mut submitted=(0usize,0u64,shadow_triangles);
-        let frustum=visibility::Frustum::new(vp);
         let eligible_triangles=self.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum::<u64>();
-        let sector=self.player.as_ref().and_then(|s|s.world.camera_sector(camera_pos.to_array()));
+        let sector=self.topology.as_ref().and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
         let reachable=self.topology.as_ref().zip(sector).and_then(|(topology,sector)|topology.visible(sector,|p|{
             let points=p.vertices.iter().map(|&v|Vec3::from_array(v));
             let (min,max)=points.fold((Vec3::splat(f32::INFINITY),Vec3::splat(f32::NEG_INFINITY)),|(lo,hi),p|(lo.min(p),hi.max(p)));
@@ -647,6 +654,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                     if let Some(l)=state.live.as_ref(){println!("XRAY_NPC_VISIBILITY: online={}; allocated_slots={}; visible_slots={}",l.sim.agents.iter().filter(|a|a.online).count(),l.visuals.len(),l.visuals.iter().filter(|a|state.meshes.get(a.first).is_some_and(|m|!m.hidden)).count());}
 
                                     println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; shadow_triangles={shadow_triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
+                                    println!("XRAY_STREAM: resident={}; resident_bytes={}; uploaded_bytes={}; evicted={}",state.stream_stats.resident,state.stream_stats.bytes,state.stream_stats.uploaded,state.stream_stats.evicted);
                                     println!("XRAY_PORTAL_RUNTIME: enabled={}; sector={:?}; reachable={}/{}",state.portal_enabled,state.portal_stats.0,state.portal_stats.1,state.portal_stats.2);
                                     println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
                                     performance_label=format!(" | {:.0} FPS",r.fps);
