@@ -67,6 +67,16 @@ impl Rig{
         let mut matches=self.names.iter().enumerate().filter(|(_,n)|n.eq_ignore_ascii_case(name));
         let (i,_)=matches.next()?;matches.next().is_none().then_some(i)
     }
+    /// Map an authored partition by unique bone names, never by bank run indices.
+    pub fn partition_mask<'a>(&self,names:impl IntoIterator<Item=&'a str>)->Option<Vec<f32>>{
+        let mut mask=vec![0.;self.joint_count()];let mut count=0;
+        for name in names{
+            let i=self.named_joint(name)?;
+            if mask[i]!=0.{return None;}
+            mask[i]=1.;count+=1;
+        }
+        (count>0&&count<self.joint_count()).then_some(mask)
+    }
     pub fn bind_height(&self,i:usize)->Option<f32>{self.bind_heights.get(i).copied()}
     pub fn parent(&self,i:usize)->Option<usize>{self.parents.get(i).copied().flatten()}
     pub fn world_pose(&self,local:&[Joint])->Option<Vec<Mat4>>{
@@ -198,6 +208,13 @@ mod tests{
         assert!(r.tilt_joint(&mut pose,1,Vec3::new(0.2,1.,0.),0.1));
         let q=r.world_pose(&pose).unwrap();assert!(q[1].w_axis.truncate().distance(p[1].w_axis.truncate())<0.0001);
         assert!(!r.tilt_joint(&mut pose,1,-Vec3::Y,0.1));
+    }
+    #[test]fn partition_names_map_to_bones_not_run_order(){
+        let r=rig().with_names(vec!["root".into(),"head".into()]);
+        assert_eq!(r.partition_mask(["HEAD"]),Some(vec![0.,1.]));
+        assert!(r.partition_mask(["head","head"]).is_none());
+        assert!(r.partition_mask(["missing"]).is_none());
+        assert!(r.partition_mask(["root","head"]).is_none());
     }
     #[test]fn named_joint_and_yaw(){
         let r=rig().with_names(vec!["Bip01".into(),"Bip01_Head".into()]);

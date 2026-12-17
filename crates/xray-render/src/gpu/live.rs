@@ -6,7 +6,7 @@ use xray_game::Motion;
 mod ik;
 pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub bones:Option<xray_game::skeleton::BoneClip>,pub seconds:f32}
 impl Clip{fn len(&self)->usize{self.bones.as_ref().map(|b|b.frames.len()).unwrap_or(self.frames.len())}fn valid(&self)->bool{self.len()>0&&self.seconds.is_finite()&&self.seconds>0.}}
-pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>,pub rig:Option<xray_game::skeleton::Rig>}
+pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>,pub rig:Option<xray_game::skeleton::Rig>,pub masks:std::collections::BTreeMap<String,Vec<f32>>}
 #[derive(Clone,Debug,PartialEq,Eq)]
 enum ClipKey{Rest,Motion(usize),Named(String,u64)}
 #[derive(Clone,Debug)]
@@ -17,6 +17,16 @@ impl Model{
         let rig=self.rig.as_ref()?;
         let clip=match &s.key{ClipKey::Rest=>return Some(rig.bind_pose()),ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)}?;
         clip.bones.as_ref()?.sample(s.frame,s.wrap)
+    }
+    fn layered_pose(&self,s:&Sample,base:&Sample)->Option<Vec<xray_game::skeleton::Joint>>{
+        let target=self.bone_pose(s)?;
+        if let ClipKey::Named(name,_)=&s.key{
+            if let Some(mask)=self.masks.get(name){
+                let under=self.bone_pose(base).or_else(||self.rig.as_ref().map(|r|r.bind_pose()))?;
+                return xray_game::skeleton::evaluate_layers(&under,&[xray_game::skeleton::PoseLayer{pose:&target,weight:1.,mask:Some(mask)}]);
+            }
+        }
+        Some(target)
     }
     fn sample(&self,s:&Sample)->Pose<'_>{
         let clip=match &s.key{ClipKey::Rest=>None,ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)};
@@ -161,9 +171,12 @@ impl LivePreview{
             // Do not skip uploads during the short transition.
             let far=xray_alife::distance(a.position,observer)>55.;
             if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.,visual.elapsed,elapsed){continue;}
+            let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
+                key:ClipKey::Motion(i),frame:(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.len() as f32,wrap:true
+            })).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
             let palette=visual.model.rig.as_ref().and_then(|rig|{
-                let target=visual.model.bone_pose(&sample)?;
-                let mut pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
+                let target=if exiting.is_some(){visual.model.bone_pose(&sample)?}else{visual.model.layered_pose(&sample,&underlying)?};
+                let mut pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
                 if a.motion!=Motion::Run&&named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<18.{
                     ik::apply(rig,&mut pose,a.position,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
                 }else{visual.blend.ik=Default::default();}

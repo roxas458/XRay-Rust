@@ -58,7 +58,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 if let Ok(asset)=install.skeletal_model(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
                     frame_bytes+=asset.bytes;rig_bytes+=asset.rig.bytes();skeletal_models+=1;skeletal_clips+=asset.clips.len();
                     for (key,(bones,seconds)) in asset.clips{baked_clips+=1;let clip=Clip{frames:Vec::new(),bones:Some(bones),seconds};match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}}
-                    return Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:Some(asset.rig)})));
+                    return Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:Some(asset.rig),masks:asset.masks})));
                 }
                 for (i,name) in ["auto-idle","auto-walk","auto-run"].iter().enumerate(){
                     if frame_bytes>=32*1024*1024{break;}
@@ -78,7 +78,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     frame_bytes+=bytes;baked_clips+=1;named.insert(name,Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
                 }
                 legacy_models+=1;
-                Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:None})))
+                Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:None,masks:Default::default()})))
             })();
             models.insert(path.clone(),value);
         }

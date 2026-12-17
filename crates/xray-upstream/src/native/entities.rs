@@ -139,7 +139,8 @@ fn packed_meshes(p:&VisualPackage)->Result<Vec<PreviewMesh>,String>{
 pub struct SkeletalModel{
     pub rig:xray_game::skeleton::Rig,
     pub clips:std::collections::BTreeMap<String,(xray_game::skeleton::BoneClip,f32)>,
-    pub bytes:usize
+    pub bytes:usize,
+    pub masks:std::collections::BTreeMap<String,Vec<f32>>
 }
 impl Installation{
     pub fn skeletal_model(&self,path:&str,requested:&[String],budget:usize)->Result<SkeletalModel,String>{
@@ -169,7 +170,7 @@ impl Installation{
         let rig=Rig::new(parents,&binds,skins)?.with_names(bones.iter().map(|b|b.name.clone()).collect());
         let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
         let available=motions.list_names(&self.search,&deps);
-        let mut clips=std::collections::BTreeMap::new();
+        let mut clips=std::collections::BTreeMap::new();let mut sources=std::collections::BTreeMap::<String,String>::new();
         for key in requested.iter().take(35){
             let name=match key.as_str(){
                 "auto-idle"|"auto-walk"|"auto-run"=>{
@@ -192,9 +193,35 @@ impl Installation{
                 let Some(local)=rig.local_pose(&world)else{break;};frames.push(local);
             }
             if frames.len()!=samples{continue;}
-            let clip=BoneClip{frames};bytes+=clip.bytes();clips.insert(key.clone(),(clip,desc.duration));
+            let clip=BoneClip{frames};bytes+=clip.bytes();clips.insert(key.clone(),(clip,desc.duration));sources.insert(key.clone(),name.to_owned());
         }
         if clips.is_empty(){return Err("no supported skeletal clip".into());}
-        Ok(SkeletalModel{rig,clips,bytes})
+        // Match the source precedence of VisualMotions::bake_named:
+        // embedded first, then each resolved OMF. Retain only validated masks.
+        let mut masks=std::collections::BTreeMap::new();
+        let mut seen=std::collections::BTreeSet::new();
+        let banks=motions.embedded.iter().map(std::borrow::Cow::Borrowed).chain(
+            deps.motions.iter().flat_map(|d|d.resolution.get_assets()).take(16).filter_map(|asset|{
+                let raw=self.search.read_asset(asset).ok()?;
+                if raw.len()>MAX_RESOURCE{return None;}
+                Some(std::borrow::Cow::Owned(xrf_omf::OmfFile::read_from_bytes(raw).ok()?.bank))
+            }));
+        for bank in banks{
+            for (key,name) in &sources{
+                if seen.contains(key){continue;}
+                let Some(motion)=bank.find_motion(name)else{continue;};
+                seen.insert(key.clone());
+                // Fx targets a bone, not a partition; NoMix must not be layered.
+                // These bits are defined in the pinned XRF SkeletonMotionFlag.
+                if key.starts_with("auto-")||motion.definition.flags&0b101!=0{continue;}
+                let Some(part)=bank.parts.get(motion.definition.bone_or_part as usize)else{continue;};
+                if let Some(mask)=rig.partition_mask(part.list_bone_names()){
+                    let cost=mask.len()*std::mem::size_of::<f32>();
+                    if bytes.saturating_add(cost)<=budget{bytes+=cost;masks.insert(key.clone(),mask);}
+                }
+            }
+            if seen.len()==sources.len(){break;}
+        }
+        Ok(SkeletalModel{rig,clips,bytes,masks})
     }
 }
