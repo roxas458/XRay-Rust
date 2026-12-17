@@ -15,7 +15,8 @@ impl Panels{
     pub fn open_difficulty(&mut self){self.back=self.screen;self.screen=Screen::Difficulty;}
     pub fn open_settings(&mut self){self.saved_settings=Some((self.settings.clone(),self.graphics.clone()));self.back=self.screen;self.screen=Screen::Settings;}
     pub fn cancel_settings(&mut self){if let Some((s,g))=self.saved_settings.take(){self.settings=s;self.graphics=g;}self.screen=self.back;}
-    pub fn accept_settings(&mut self){self.saved_settings=None;self.screen=self.back;}
+    pub fn accept_settings(&mut self){self.screen=self.back;}
+    pub fn effective_settings(&self)->&Settings{self.saved_settings.as_ref().map_or(&self.settings,|(s,_)|s)}
     pub fn close_dialog(&mut self){self.overwrite=None;self.screen=self.back;}
     pub fn request_save(&mut self,occupied:bool)->Option<Action>{if occupied&&self.overwrite!=Some(self.slot){self.overwrite=Some(self.slot);return None;}self.overwrite=None;Some(Action::SaveNamed(self.slot,self.save_name.clone()))}
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
@@ -210,4 +211,11 @@ impl Panels{
             _=>{ui.add(egui::Slider::new(&mut self.settings.sensitivity,0.2..=3.).text(tr("Mouse sensitivity","Чувствительность мыши")));ui.label(tr("WASD / Shift / Ctrl / Space · RMB look · E door · F pickup · G drop · I inventory · Escape pause","WASD / Shift / Ctrl / Space · ПКМ обзор · E дверь · F подобрать · G бросить · I инвентарь · Esc пауза"));}
         }
     }
+}
+
+#[cfg(test)]
+mod settings_051_tests{
+    use super::*;
+    #[test]fn cancel_restores_preferences(){let mut p=Panels::default();p.open_settings();p.settings.volume=0.1;p.graphics.fullscreen=true;assert_eq!(p.effective_settings().volume,0.65);p.cancel_settings();assert_eq!(p.settings.volume,0.65);assert!(!p.graphics.fullscreen);assert_eq!(p.screen,Screen::Main);}
+    #[test]fn occupied_slot_requires_confirmation(){let mut p=Panels::default();p.open_save(false);p.save_name="Zaton".into();assert!(p.request_save(true).is_none());assert!(matches!(p.request_save(true),Some(Action::SaveNamed(0,n)) if n=="Zaton"));}
 }

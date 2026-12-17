@@ -165,7 +165,7 @@ impl GameUi{
             if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed);}
             else{
                 if !self.menu_audio_attempted&&active&&(menu.music.is_some()||menu.click.is_some()){self.menu_audio_attempted=true;self.menu_output=xray_audio::playback::Audio::new().ok();}
-                if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.settings.volume)*0.45);}
+                if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.effective_settings().volume)*0.45);}
             }
         }
         self.panels.menu_sound=false;
@@ -176,7 +176,7 @@ impl GameUi{
                 Action::ApplySettings=>{
                     let preferences=xray_ui::preferences::Preferences{settings:self.panels.settings.clone(),graphics:self.panels.graphics.clone()};
                     let result=xray_ui::preferences::write(&self.config.path,&preferences);
-                    if result.is_ok(){super::apply_window_preferences(window,&preferences.graphics);}
+                    if result.is_ok(){self.panels.saved_settings=None;super::apply_window_preferences(window,&preferences.graphics);}else{self.panels.cancel_settings();}
                     result
                 },
                 Action::SaveNamed(slot,name)=>{
@@ -206,8 +206,8 @@ impl GameUi{
         }
         if let Some(i)=s.inventory.as_mut(){for e in i.story.drain(){println!("XRAY_STORY: {e:?}");}}
         if self.panels.paused(){s.held.clear();s.looking=false;s.jump=false;}
-        if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.settings.volume);}
-        let mode=if self.panels.settings.vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};
+        if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.effective_settings().volume);}
+        let mode=if self.panels.effective_settings().vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};
         // Surface changes are applied after presentation by the event loop, not while a frame is acquired.
         s.pending_present=Some(mode);
         for (id,delta) in &out.textures_delta.set{self.renderer.update_texture(&s.device,&s.queue,*id,delta);}

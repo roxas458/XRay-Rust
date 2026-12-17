@@ -369,3 +369,8 @@ Next development milestone: [0.50.0 — original Call of Pripyat main menu and i
 ## 0.50.0 — Native Call of Pripyat Main Menu & Retail UI Reconstruction
 
 Retail menu now preserves authored page order, per-page button heights/fonts, spacing and moving selector artwork. Main/last-save, pause/death and difficulty pages are selected explicitly. Arrow keys, Enter, Space and mouse selection are supported. Last save uses the most recently modified valid XRay-Rust slot. Unknown or unsupported retail callbacks remain visible but disabled. Existing mounted DDS, OGM, font and menu audio paths are retained with menu asset priority and 4:3 fallback when widescreen XML is absent. See [runtime notes](docs/ui-0500.md). No proprietary game assets bundled. Windows validation remains manual-only.
+
+
+## 0.51.0 — Native Settings & Save Interface
+
+Settings and save/load windows use mounted retail XML backgrounds, dialog anchors, tab and button artwork where available. Four functional options tabs, independent JSON preferences, Forward/Deferred/HDR selection, window size/fullscreen and 16 experimental render switches. Named XRay-Rust save slots with overwrite confirmation and optional 128x128 pre-UI surface readback thumbnails. Original retail .sav files remain unsupported. See [runtime notes](docs/ui-0510.md). Windows validation remains manual-only.

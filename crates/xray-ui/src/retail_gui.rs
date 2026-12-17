@@ -166,7 +166,7 @@ impl Skin{
                 let area=place(canvas,l.dialog_anchor("tab_size").unwrap());
                 ui.allocate_ui_at_rect(area,|ui|{
                     ui.set_clip_rect(area);
-                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width(area.width()-16.);p.settings_tab(ui);});
+                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width((area.width()-16.).max(1.));p.settings_tab(ui);});
                 });
                 if self.dialog_button(ui,l,"btn_accept",place(canvas,l.dialog_anchor("btn_accept").unwrap()),&loc("ui_mm_apply",tr("Apply","Применить")),true,false){p.accept_settings();actions.push(Action::ApplySettings);}
                 if self.dialog_button(ui,l,"btn_cancel",place(canvas,l.dialog_anchor("btn_cancel").unwrap()),&loc("ui_mm_cancel",tr("Cancel","Отмена")),true,false){p.cancel_settings();}
