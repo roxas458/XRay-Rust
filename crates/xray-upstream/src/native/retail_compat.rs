@@ -80,8 +80,8 @@ impl Installation{
         println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles)
     }
 }
-fn class_names(value:&str)->impl Iterator<Item=String>+'_{
-    value.split(|c:char|c==','||c.is_ascii_whitespace()).map(str::trim).filter(|s|!s.is_empty()).take(64).map(str::to_owned)
+fn class_names(value:&str)->std::vec::IntoIter<String>{
+    value.split(|c:char|c==','||c.is_ascii_whitespace()).map(str::trim).filter(|s|!s.is_empty()).take(64).map(str::to_owned).collect::<Vec<_>>().into_iter()
 }
 /// Stable per-agent class selection, without replacing an explicit identity.
 pub(super) fn select_character(exact:&BTreeMap<String,String>,pools:&BTreeMap<String,Vec<(String,String)>>,aliases:&BTreeMap<String,String>,profile:&str,id:u32)->Option<(String,String)>{

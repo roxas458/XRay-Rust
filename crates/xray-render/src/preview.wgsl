@@ -371,14 +371,17 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
         let wet=wet_factor(normal,position)*(1.0-clamp(emission,0.0,1.0))*profile.z;
         let puddle=puddle_factor(position,normal,wet,profile.z);
         let shine=mix(gloss,max(gloss,0.7),wet);
-        let highlight=shine*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
-        let direct=atmosphere.sun.rgb*(sun+highlight)*sun_access*mix(0.18,1.0,visibility);
+        // A dielectric's highlight is reflected light, not diffuse
+        // albedo. Keep it separate so dark materials retain solar glints.
+        let highlight=shine*0.14*pow(max(dot(normal,half_dir),0.0),16.0)*sun;
+        let solar=atmosphere.sun.rgb*sun_access*mix(0.18,1.0,visibility);
+        let direct=solar*sun;
         // Two-sided leaf transmission approximation: light behind the
         // visible leaf, bounded by the authored sunlight and shadow map.
         let leaf_transmission=select(0.0,0.24*max(-ndl,0.0)*max(dot(-view_dir,sun_direction),0.0),foliage);
         let transmitted=albedo*atmosphere.sun.rgb*leaf_transmission*sun_access*mix(0.18,1.0,visibility)*vec3<f32>(0.95,1.0,0.70);
         let local=local_illumination(position,normal);
-        rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045));
+        rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045))+solar*highlight;
         // Low-cost analytic sky response, not a reflected scene or cubemap.
         let facing=abs(dot(normal,view_dir));
         let sky_reflection=reflect(-view_dir,select(-normal,normal,dot(normal,view_dir)>=0.0));
