@@ -426,8 +426,8 @@ impl State {
         let frustum=visibility::Frustum::new(vp);
         static PORTAL_DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
         let portal_work=self.portal_enabled||*PORTAL_DIAGNOSTICS.get_or_init(||std::env::var("XRAY_PORTAL_DIAGNOSTICS").as_deref()==Ok("1"));
-        let sector=self.topology.as_ref().filter(|_|portal_work).and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
         let visibility_started=Instant::now();
+        let sector=self.topology.as_ref().filter(|_|portal_work).and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector_near(camera_pos.to_array()));
         let reachable=self.topology.as_ref().filter(|_|portal_work).zip(sector).and_then(|(topology,sector)|{
             let seeds=topology.boundary_seeds(sector,|p|advanced_visibility::portal_near(p,camera_pos));
             topology.clipped(&seeds,|p|advanced_visibility::portal_window(p,vp,camera_pos))

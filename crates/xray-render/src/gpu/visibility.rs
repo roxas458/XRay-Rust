@@ -160,16 +160,27 @@ pub(super) fn ranges<'a>(frustum: &'a Frustum, bounds: Bounds, dynamic: bool,
     let whole = visible && (dynamic || chunks.is_empty() || frustum.contains(bounds));
     let partial = visible && !whole;
     let mut pending = whole.then_some(0..count);
+    let bridge=fast_profile()&&!dynamic;
     let candidates = if partial { chunks } else { &[] };
     let mut next = candidates.iter().filter(move |c| frustum.visible(c.bounds)).map(|c| c.range.clone());
     std::iter::from_fn(move || {
         let mut range = pending.take().or_else(|| next.next())?;
+        let mut extra=0u32;
         for other in next.by_ref() {
-            if range.end == other.start { range.end = other.end; }
+            if range.end == other.start || (bridge&&bridge_gap(&range,&other,extra)) {
+                extra+=other.start.saturating_sub(range.end);range.end = other.end;
+            }
             else { pending = Some(other); break; }
         }
         Some(range)
     })
+}
+// Bridging is limited to already-frustum-rejected spatial chunks. No
+// authored LOD ranges or impostor gaps may use this policy.
+fn bridge_gap(a:&Range<u32>,b:&Range<u32>,extra:u32)->bool{
+    let Some(gap)=b.start.checked_sub(a.end)else{return false;};
+    let kept=a.end.saturating_sub(a.start).saturating_sub(extra).saturating_add(b.end.saturating_sub(b.start));
+    gap%3==0&&extra.saturating_add(gap)<=96&&extra.saturating_add(gap)<=kept/8
 }
 #[cfg(test)]
 mod tests {
@@ -241,6 +252,13 @@ mod tests {
         let bounds=Bounds::from_vertices(&v);
         assert_eq!(ranges(&f,bounds,false,&c,i.len() as u32).collect::<Vec<_>>(),vec![0..768]);
         assert_eq!(ranges(&f,bounds,true,&c,i.len() as u32).collect::<Vec<_>>(),vec![0..1536]);
+    }
+    #[test] fn draw_gap_bridging_limits_extra_triangles(){
+        assert!(bridge_gap(&(0..300),&(312..612),0));
+        assert!(!bridge_gap(&(0..300),&(399..699),0));
+        assert!(!bridge_gap(&(0..3),&(6..9),0));
+        assert!(!bridge_gap(&(0..300),&(312..612),90));
+        assert!(!bridge_gap(&(0..300),&(299..612),0));
     }
     #[test] fn adjacent_ranges_merge_and_gaps_remain() {
         let f=Frustum::new(Mat4::IDENTITY);

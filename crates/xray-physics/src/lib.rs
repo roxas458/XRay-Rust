@@ -85,6 +85,25 @@ impl CollisionWorld {
             }
         }None
     }
+    /// Conservative portal seed: a distant floor or disagreeing nearby
+    /// ceiling must not select an arbitrary sector and hide the scene.
+    pub fn camera_sector_near(&self,origin:[f32;3])->Option<u16>{
+        if !finite(origin)||self.face_sectors.is_empty(){return None;}
+        let collider=self.colliders.get(self.static_mesh)?;
+        let mut sector=None;
+        for y in [-1.,1.]{
+            let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,y,0.]);
+            if let Some(hit)=collider.shape().cast_ray_and_get_normal(collider.position(),&ray,6.,false){
+                let rapier3d::parry::shape::FeatureId::Face(id)=hit.feature else{return None;};
+                let n=self.face_sectors.len();let id=id as usize;
+                if id>=n.saturating_mul(2){return None;}
+                let next=self.face_sectors.get(id%n).copied()?;
+                if sector.is_some_and(|s|s!=next){return None;}
+                sector=Some(next);
+            }
+        }
+        sector
+    }
     fn clear(&self,feet:[f32;3],height:f32)->bool{
         self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG)).is_none()
     }
@@ -373,6 +392,13 @@ impl CollisionWorld{
 
 #[cfg(test)]mod sector_tests{
     use super::*;
+    #[test]fn portal_seed_rejects_distant_or_conflicting_surfaces(){
+        let vertices=vec![[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[0.,3.,0.],[0.,3.,2.],[2.,3.,0.]];
+        let world=CollisionWorld::new_with_sectors(vertices,vec![[0,1,2],[3,5,4]],vec![7,9]).unwrap();
+        assert_eq!(world.camera_sector_near([0.3,1.,0.3]),None);
+        assert_eq!(world.camera_sector_near([0.3,30.,0.3]),None);
+        assert_eq!(world.camera_sector_near([0.3,4.,0.3]),Some(9));
+    }
     #[test]fn sector_ids_follow_valid_faces(){
         let vertices=vec![[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[4.,0.,0.],[4.,0.,2.],[6.,0.,0.]];
         let world=CollisionWorld::new_with_sectors(vertices,vec![[0,0,0],[0,1,2],[3,4,5]],vec![99,7,9]).unwrap();

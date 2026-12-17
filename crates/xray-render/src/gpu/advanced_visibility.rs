@@ -33,7 +33,7 @@ pub(super) fn portal_window(p:&Portal,vp:Mat4,eye:Vec3)->Option<Aperture>{
     }
     Aperture{min:(lo-Vec2::splat(EPS)).to_array(),max:(hi+Vec2::splat(EPS)).to_array()}.intersect(Aperture::FULL)
 }
-struct Occluder{p:[Vec2;3],depth:f32,area:f32,edges:[(Vec2,f32);3]}
+struct Occluder{p:[Vec2;3],depth:f32,area:f32,edges:[(Vec2,Vec2,f32);3]}
 fn cross(a:Vec2,b:Vec2)->f32{a.x*b.y-a.y*b.x}
 impl Occluder{
     fn new(vp:Mat4,triangle:[[f32;3];3])->Option<Self>{
@@ -45,11 +45,11 @@ impl Occluder{
         let area=cross(p[1]-p[0],p[2]-p[0]).abs();
         if !area.is_finite()||area<0.005{return None;}
         let sign=cross(p[1]-p[0],p[2]-p[0]).signum();
-        let edges=std::array::from_fn(|i|{let a=p[i];let d=p[(i+1)%3]-a;let n=Vec2::new(-d.y,d.x)*sign;let k=-n.dot(a)-EPS*d.length();(n,k)});
+        let edges=std::array::from_fn(|i|{let a=p[i];let d=p[(i+1)%3]-a;let n=Vec2::new(-d.y,d.x)*sign;let margin=EPS*d.length();(n,a,margin)});
         Some(Self{p,depth,area,edges})
     }
     fn covers(&self,q:Vec2)->bool{
-        self.edges.iter().all(|(n,k)|n.dot(q)+*k>0.000001)
+        self.edges.iter().all(|(n,a,margin)|n.dot(q-*a)>*margin+0.000001)
     }
 }
 pub(super) struct HomFrame{vp:Mat4,occluders:Vec<Occluder>,depth:Option<TileDepth>}
