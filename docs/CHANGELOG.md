@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.3 — Consolidated Loading & Runtime Stability
+
+- Reuse parsed OMF across models by resolved asset identity, bound legacy frame allocation before baking, share level chunk parsing and skip optional diagnostic reads during session startup. Harden DDS record integrity and save NPC roster checks. Two added regression fixtures and extended cache test; build and retail validation deferred for consolidated testing. [Notes](stability-0803.md).
+
 ## 0.80.2 — Critical Loading Optimization & Animation Cache
 
 - Bounded content-keyed DDS disk/RAM cache, shared OGF geometry and skeletal import, OMF banks parsed once per model, per-model loading progress, paired lightmap sampling and actor config parsing. Three regression fixtures; compilation and retail performance measurement pending. [Validation notes](loading-0802.md).

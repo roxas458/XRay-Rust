@@ -50,7 +50,10 @@ impl Save{
         !self.health.is_finite()||!(0.0..=1.).contains(&self.health)||!self.stamina.is_finite()||!(0.0..=1.).contains(&self.stamina)||
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
         if !self.campaign_timers.elapsed.is_finite()||!(0.0..0.25).contains(&self.campaign_timers.elapsed)||self.campaign_timers.states.len()>128||self.campaign_timers.states.iter().any(|(id,state,age)|id.is_empty()||state.is_empty()||id.len()>256||state.len()>256||!age.is_finite()||*age<0.||*age>1.0e9){return Err("invalid campaign timer data".into());}
-        if self.npc_logic.len()>128||self.npc_logic.iter().any(|(_,job,state,age)|job.is_empty()||job.len()>240||state.is_empty()||state.len()>128||!age.is_finite()||!(0.0..=1.0e9).contains(age)){return Err("invalid NPC logic save".into());}
+        let mut roster=std::collections::BTreeSet::new();
+        if self.npc_nodes.iter().any(|(id,_,yaw)|!roster.insert(*id)||!yaw.is_finite()){return Err("invalid or duplicate NPC anchor".into());}
+        let mut logic_ids=std::collections::BTreeSet::new();
+        if self.npc_logic.len()>128||self.npc_logic.iter().any(|(id,job,state,age)|!logic_ids.insert(*id)||!roster.contains(id)||job.is_empty()||job.len()>240||state.is_empty()||state.len()>128||!age.is_finite()||!(0.0..=1.0e9).contains(age)){return Err("invalid NPC logic save".into());}
         let mut timer_ids=std::collections::BTreeSet::new();
         if self.npc_game_timers.len()>128||self.npc_game_timers.iter().any(|(id,age)|!timer_ids.insert(*id)||!age.is_finite()||!(0.0..=1.0e9).contains(age)||!self.npc_logic.iter().any(|r|r.0==*id)){return Err("invalid NPC game timers".into());}
         let mut ids=std::collections::BTreeSet::new();
@@ -93,6 +96,12 @@ mod tests{
     use super::*;
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
         inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_game_timers:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
+    #[test]fn duplicate_or_unknown_npc_records_rejected(){
+        let mut s=sample();s.npc_nodes=vec![(7,0,0.),(7,1,0.)];assert!(s.validate().is_err());
+        s.npc_nodes.pop();s.npc_logic=vec![(8,"job".into(),"state".into(),0.)];assert!(s.validate().is_err());
+        s.npc_logic[0].0=7;assert!(s.validate().is_ok());
+        s.npc_logic.push(s.npc_logic[0].clone());assert!(s.validate().is_err());
+    }
     #[test]fn legacy_game_timer_field(){let mut value=serde_json::to_value(sample()).unwrap();value.as_object_mut().unwrap().remove("npc_game_timers");let s:Save=serde_json::from_value(value).unwrap();assert!(s.npc_game_timers.is_empty()&&s.validate().is_ok());}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
     #[test]fn disk_roundtrip(){

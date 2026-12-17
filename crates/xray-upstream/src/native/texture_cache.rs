@@ -6,17 +6,20 @@ use std::{collections::VecDeque,fs::{self,OpenOptions},io::{Read,Write},path::{P
 const RAM:usize=16*1024*1024;
 const SLOT:usize=4*1024*1024;
 const HEADER:usize=80;
-const MAGIC:&[u8;8]=b"XRRDDS02";
+const MAGIC:&[u8;8]=b"XRRDDS03";
 static TEMP:AtomicU64=AtomicU64::new(0);
 fn key(bytes:&[u8],mip:u32)->[u8;32]{
-    let mut h=Sha256::new();h.update(b"XRRDDS02:xrf-fdf3e918:rgba");h.update(mip.to_le_bytes());h.update(bytes);h.finalize().into()
+    let mut h=Sha256::new();h.update(b"XRRDDS03:xrf-fdf3e918:rgba");h.update(mip.to_le_bytes());h.update(bytes);h.finalize().into()
+}
+fn payload_digest(width:u32,height:u32,pixels:&[u8])->[u8;32]{
+    let mut h=Sha256::new();h.update(width.to_le_bytes());h.update(height.to_le_bytes());h.update(pixels);h.finalize().into()
 }
 fn decode_record(buf:&[u8],id:&[u8;32])->Option<RgbaTexture>{
     if buf.len()<HEADER||buf.len()>HEADER+SLOT||&buf[..8]!=MAGIC||&buf[8..40]!=id{return None;}
     let width=u32::from_le_bytes(buf[40..44].try_into().ok()?);let height=u32::from_le_bytes(buf[44..48].try_into().ok()?);
     let len=(width as usize).checked_mul(height as usize)?.checked_mul(4)?;
     if width==0||height==0||len!=buf.len()-HEADER||len>SLOT{return None;}
-    let digest:[u8;32]=Sha256::digest(&buf[HEADER..]).into();
+    let digest=payload_digest(width,height,&buf[HEADER..]);
     if buf[48..80]!=digest{return None;}
     Some(RgbaTexture{width,height,pixels:buf[HEADER..].to_vec()})
 }
@@ -29,10 +32,10 @@ fn read_slot(dir:&Path,id:&[u8;32])->Option<RgbaTexture>{
 fn write_slot(dir:&Path,id:&[u8;32],t:&RgbaTexture)->std::io::Result<()>{
     if t.pixels.len()>SLOT{return Ok(());}
     let temp=dir.join(format!("tmp-{}-{}",std::process::id(),TEMP.fetch_add(1,Ordering::Relaxed)));
+    let mut file=OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result=(||{
-        let mut file=OpenOptions::new().write(true).create_new(true).open(&temp)?;
         file.write_all(MAGIC)?;file.write_all(id)?;file.write_all(&t.width.to_le_bytes())?;file.write_all(&t.height.to_le_bytes())?;
-        file.write_all(&Sha256::digest(&t.pixels))?;file.write_all(&t.pixels)?;drop(file);
+        file.write_all(&payload_digest(t.width,t.height,&t.pixels))?;file.write_all(&t.pixels)?;drop(file);
         let target=slot(dir,id);
         // Windows rename does not replace existing files. Readers treat the
         // small replacement gap as a miss; never write into a live record.
@@ -74,8 +77,9 @@ impl Cache{
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn rejects_stale_and_corrupt_payload(){
-        let id=key(b"source",0);let mut b=Vec::new();b.extend(MAGIC);b.extend(id);b.extend(1u32.to_le_bytes());b.extend(1u32.to_le_bytes());b.extend(Sha256::digest([1,2,3,4]));b.extend([1,2,3,4]);
-        assert_eq!(decode_record(&b,&id).unwrap().pixels,vec![1,2,3,4]);
+        let id=key(b"source",0);let mut b=Vec::new();b.extend(MAGIC);b.extend(id);b.extend(2u32.to_le_bytes());b.extend(1u32.to_le_bytes());b.extend(payload_digest(2,1,&[1,2,3,4,5,6,7,8]));b.extend([1,2,3,4,5,6,7,8]);
+        assert_eq!(decode_record(&b,&id).unwrap().pixels,vec![1,2,3,4,5,6,7,8]);
+        let mut swapped=b.clone();swapped[40..44].copy_from_slice(&1u32.to_le_bytes());swapped[44..48].copy_from_slice(&2u32.to_le_bytes());assert!(decode_record(&swapped,&id).is_none());
         assert!(decode_record(&b,&key(b"source",1)).is_none());assert!(decode_record(&b,&key(b"changed",0)).is_none());
         b[80]=9;assert!(decode_record(&b,&id).is_none());
     }

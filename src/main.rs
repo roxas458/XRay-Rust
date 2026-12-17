@@ -476,7 +476,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 Some(session)
             }else{None};
             report(0.22,"world geometry");
-            let world=install.load_world(level)?;
+            let world=if physics{install.load_world_for_session(level)?}else{install.load_world(level)?};
             println!("World {level}: {:?}",world.stats);
             let read=|path:&str|->Result<Texture,String>{
                 let t=install.decoded_texture(path,0)?;

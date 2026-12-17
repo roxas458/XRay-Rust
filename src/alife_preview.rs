@@ -35,6 +35,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     }
     preferred.extend(duplicates);
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
+    let mut motion_cache=xray_rust::upstream::native::entities::MotionBankCache::default();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
     let mut missing_visual=0;let mut missing_model=0;let mut missing_idle=0usize;let mut baked_clips=0;let mut skeletal_models=0;let mut skeletal_clips=0;let mut legacy_models=0;let mut rig_bytes=0usize;
     let total=preferred.len().max(1);let mut model_count=0usize;
@@ -65,7 +66,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
                     }
                 }
                 let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(named_requests.iter().cloned()).collect::<Vec<_>>();
-                let (parts,asset)=match install.skeletal_model_with_meshes(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
+                let (parts,asset)=match install.skeletal_model_with_meshes_cached(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes),&mut motion_cache){
                     Ok((parts,asset))=>(parts,Some(asset)),Err(_)=>(install.object_meshes(&path).ok()?,None),
                 };
                 let count:usize=parts.iter().map(|p|p.positions.len()).sum();
@@ -78,7 +79,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
                 }
                 for (i,name) in ["auto-idle","auto-walk","auto-run"].iter().enumerate(){
                     if frame_bytes>=32*1024*1024{break;}
-                    let Ok(animation)=install.animate(&path,name) else{continue;};
+                    let Ok(animation)=install.animate_budgeted(&path,name,(32usize*1024*1024).saturating_sub(frame_bytes),&mut motion_cache) else{continue;};
                     if animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
                     let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
                     if frame_bytes+bytes>32*1024*1024{continue;}
@@ -87,7 +88,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
                 }
                 for name in named_requests{
                     if frame_bytes>=32*1024*1024{break;}
-                    let Ok(animation)=install.animate(&path,&name)else{continue;};
+                    let Ok(animation)=install.animate_budgeted(&path,&name,(32usize*1024*1024).saturating_sub(frame_bytes),&mut motion_cache)else{continue;};
                     if animation.name!=name||animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
                     let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
                     if frame_bytes+bytes>32*1024*1024{continue;}
@@ -108,6 +109,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
         visuals.push(ActorVisual{agent:index,actor_id:a.seed.id,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle,blend:Default::default()});
     }
+    motion_cache.report();drop(motion_cache);
     crate::objects::attach_model_normals(install,scene,first_model);
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.

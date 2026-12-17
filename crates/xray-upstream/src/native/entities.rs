@@ -5,6 +5,48 @@ use xrf_spawn::AlifeClass;
 use xrf_visual::{VisualPacker,VisualPackage,VisualSection,VisualTransform,VisualDependencies,VisualMotions,VisualRestPose,VisualPoser};
 use xrf_vfs::XrayAssetType;
 
+/// Session-local parsed OMF reuse. Cache identity includes the resolved
+/// physical container, not just the logical name. Source-size accounting
+/// and entry caps bound retention; decoded heap size is not measured here.
+#[derive(Default)]
+pub struct MotionBankCache{
+    rows:std::collections::VecDeque<(xrf_vfs::XrayAsset,usize,std::sync::Arc<xrf_omf::OmfFile>)>,
+    bytes:usize,hits:usize,reads:usize,
+}
+impl MotionBankCache{
+    fn load(&mut self,install:&Installation,asset:&xrf_vfs::XrayAsset)->Option<(usize,std::sync::Arc<xrf_omf::OmfFile>)>{
+        if let Some(i)=self.rows.iter().position(|(key,_,_)|key==asset){
+            let row=self.rows.remove(i)?;let result=(row.1,row.2.clone());self.rows.push_back(row);self.hits+=1;return Some(result);
+        }
+        let raw=install.search.read_asset(asset).ok()?;let size=raw.len();
+        if size>MAX_RESOURCE{return None;}
+        self.reads+=1;
+        let bank=std::sync::Arc::new(xrf_omf::OmfFile::read_from_bytes(raw).ok()?);
+        const LIMIT:usize=32*1024*1024;
+        if size<=LIMIT{
+            while self.rows.len()>=8||self.bytes.saturating_add(size)>LIMIT{
+                let Some((_,n,_))=self.rows.pop_front()else{break;};self.bytes-=n;
+            }
+            self.rows.push_back((asset.clone(),size,bank.clone()));self.bytes+=size;
+        }
+        Some((size,bank))
+    }
+    fn referenced(&mut self,install:&Installation,deps:&VisualDependencies)->Vec<std::sync::Arc<xrf_omf::OmfFile>>{
+        let mut seen=Vec::<xrf_vfs::XrayAsset>::new();let mut result=Vec::new();let mut total=0usize;
+        for asset in deps.motions.iter().flat_map(|d|d.resolution.get_assets()).take(16){
+            if seen.iter().any(|a|a==asset){continue;}seen.push(asset.clone());
+            let Some((size,bank))=self.load(install,asset)else{continue;};
+            if total.saturating_add(size)>MAX_RESOURCE{continue;}
+            total+=size;result.push(bank);
+        }
+        result
+    }
+    pub fn report(&self){println!("XRAY_OMF_CACHE: hits={}; reads={}; entries={}; retained_source_bytes={}",self.hits,self.reads,self.rows.len(),self.bytes);}
+}
+fn legacy_sample_count(frames:usize,vertices:usize,budget:usize)->usize{
+    let Some(stride)=vertices.checked_mul(12).filter(|n|*n>0)else{return 0;};
+    frames.min(90).min(budget/stride)
+}
 pub struct SpawnReport {pub registry:Registry,pub total:u32,pub skipped:usize,pub invalid:usize}
 impl Installation{
     pub fn load_entities(&self,level:&str)->Result<SpawnReport,String>{
@@ -59,31 +101,38 @@ impl Installation{
         Ok(motions.list_names(&self.search,&deps))
     }
     pub fn animate(&self,path:&str,name:&str)->Result<AnimatedModel,String>{
+        self.animate_budgeted(path,name,MAX_RESOURCE,&mut MotionBankCache::default())
+    }
+    pub fn animate_budgeted(&self,path:&str,name:&str,budget:usize,cache:&mut MotionBankCache)->Result<AnimatedModel,String>{
         let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
         let package=VisualPacker::pack(&ogf);
         let motions=VisualMotions::of(&ogf).ok_or("model has no complete skeleton")?;
         let deps=VisualDependencies::resolve(&package.description,&self.search);
+        let meshes=packed_meshes(&package)?;
+        let vertices:usize=meshes.iter().map(|m|m.positions.len()).sum();
+        if legacy_sample_count(1,vertices,budget)==0{return Err("animation frame budget exceeded".into());}
+        let referenced=cache.referenced(self,&deps);
+        let banks=motions.embedded.iter().chain(referenced.iter().map(|f|&f.bank)).collect::<Vec<_>>();
         let name=match name{
             "auto-idle"|"auto-walk"|"auto-run"=>{
-                let names=motions.list_names(&self.search,&deps);
+                let names=banks.iter().flat_map(|b|b.list_motion_names()).map(str::to_owned).collect::<Vec<_>>();
                 let mode=match name{"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
                 xray_game::select_clip(&names,mode).ok_or("no matching motion")?.to_owned()
             },_=>name.to_owned()
         };
-        let desc=motions.describe_named(&self.search,&deps,&name).map_err(err)?;
+        let (bank,motion)=banks.iter().find_map(|bank|bank.find_motion(&name).map(|m|(*bank,m))).ok_or("motion not found")?;
+        let desc=xrf_visual::VisualMotionBaker::describe(&motions.bones,&motions.binds,&bank.parts,motion).map_err(err)?;
         let bone_count=desc.bone_count as usize;let count=desc.frame_count as usize;
         if bone_count==0||bone_count>256||count==0||count>3600||!desc.duration.is_finite()||desc.duration<=0.||count.saturating_mul(bone_count)>500_000{return Err("motion exceeds pose budget".into());}
         if !package.description.submeshes.iter().any(|s|s.geometry().is_some_and(|g|g.skin.is_some())){return Err("model has no supported skin".into());}
         let names=motions.bones.iter().map(|b|b.name.clone()).collect::<Vec<_>>();
         let bind_ok=package.description.bones.len()==bone_count&&package.description.bones.iter().all(|b|b.bind_transform.is_some());
         if !bind_ok{return Err("incomplete model bind transforms".into());}
-        let baked=motions.bake_named(&self.search,&deps,&name).map_err(err)?;
+        let samples=legacy_sample_count(count,vertices,budget.min(MAX_RESOURCE));
+        if samples==0{return Err("animation frame budget exceeded".into());}
+        let baked=xrf_visual::VisualMotionBaker::bake(&motions.bones,&motions.binds,&bank.parts,motion).map_err(err)?;
         let stride=bone_count*VisualTransform::FLOATS;
         if baked.transforms.len()!=count*stride{return Err("motion transform count mismatch".into());}
-        let meshes=packed_meshes(&package)?;
-        let vertices:usize=meshes.iter().map(|m|m.positions.len()).sum();
-        let samples=count.min(90).min((64*1024*1024)/(vertices.max(1)*12));
-        if samples==0{return Err("animation frame budget exceeded".into());}
         let mut frames=Vec::with_capacity(samples);
         for i in 0..samples{
             let frame=i*count/samples;
@@ -141,12 +190,15 @@ pub struct SkeletalModel{
 }
 impl Installation{
     pub fn skeletal_model(&self,path:&str,requested:&[String],budget:usize)->Result<SkeletalModel,String>{
-        self.skeletal_model_inner(path,requested,budget,false).map(|(_,model)|model)
+        self.skeletal_model_inner(path,requested,budget,false,&mut MotionBankCache::default()).map(|(_,model)|model)
     }
     pub fn skeletal_model_with_meshes(&self,path:&str,requested:&[String],budget:usize)->Result<(Vec<PreviewMesh>,SkeletalModel),String>{
-        self.skeletal_model_inner(path,requested,budget,true)
+        self.skeletal_model_with_meshes_cached(path,requested,budget,&mut MotionBankCache::default())
     }
-    fn skeletal_model_inner(&self,path:&str,requested:&[String],budget:usize,with_meshes:bool)->Result<(Vec<PreviewMesh>,SkeletalModel),String>{
+    pub fn skeletal_model_with_meshes_cached(&self,path:&str,requested:&[String],budget:usize,cache:&mut MotionBankCache)->Result<(Vec<PreviewMesh>,SkeletalModel),String>{
+        self.skeletal_model_inner(path,requested,budget,true,cache)
+    }
+    fn skeletal_model_inner(&self,path:&str,requested:&[String],budget:usize,with_meshes:bool,cache:&mut MotionBankCache)->Result<(Vec<PreviewMesh>,SkeletalModel),String>{
         use xray_game::skeleton::{Rig,Influence,BoneClip};
         let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
         let package=VisualPacker::pack(&ogf);
@@ -192,17 +244,11 @@ impl Installation{
         let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
         // Resolve each OMF once per model, instead of re-reading it for
         // every list/describe/bake/metadata request. Keep embedded precedence.
-        let mut raw_bytes=0usize;let mut referenced=Vec::new();
-        for asset in deps.motions.iter().flat_map(|d|d.resolution.get_assets()).take(16){
-            let Ok(raw)=self.search.read_asset(asset)else{continue;};
-            if raw.len()>MAX_RESOURCE||raw_bytes.saturating_add(raw.len())>MAX_RESOURCE{continue;}
-            raw_bytes+=raw.len();
-            if let Ok(omf)=xrf_omf::OmfFile::read_from_bytes(raw){referenced.push(omf.bank);}
-        }
-        let banks=motions.embedded.iter().chain(referenced.iter()).collect::<Vec<_>>();
+        let referenced=cache.referenced(self,&deps);
+        let banks=motions.embedded.iter().chain(referenced.iter().map(|f|&f.bank)).collect::<Vec<_>>();
         let mut names_seen=std::collections::BTreeSet::new();
         let available=banks.iter().flat_map(|bank|bank.list_motion_names()).filter(|n|names_seen.insert(n.to_string())).map(str::to_owned).collect::<Vec<_>>();
-        println!("XRAY_OMF_BANKS: model={path}; referenced={}; source_bytes={raw_bytes}; unique_names={}",referenced.len(),available.len());
+        println!("XRAY_OMF_BANKS: model={path}; referenced={}; unique_names={}",referenced.len(),available.len());
         let mut clips=std::collections::BTreeMap::new();let mut sources=std::collections::BTreeMap::<String,String>::new();
         for key in requested.iter().take(35){
             let name=match key.as_str(){
@@ -292,5 +338,17 @@ impl Installation{
         }
         let parts=if with_meshes{packed_meshes(&package)?}else{Vec::new()};
         Ok((parts,SkeletalModel{rig,clips,bytes,masks,metadata}))
+    }
+}
+
+#[cfg(test)]
+mod loading_budget_tests{
+    use super::*;
+    #[test]fn legacy_frames_respect_remaining_budget(){
+        assert_eq!(legacy_sample_count(90,1000,12000),1);
+        assert_eq!(legacy_sample_count(90,1000,11999),0);
+        assert_eq!(legacy_sample_count(900,1,1000000),90);
+        assert_eq!(legacy_sample_count(90,usize::MAX,usize::MAX),0);
+        assert_eq!(legacy_sample_count(90,0,100),0);
     }
 }

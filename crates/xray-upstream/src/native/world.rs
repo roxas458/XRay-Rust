@@ -44,12 +44,17 @@ impl Installation {
         if data.len() as u64!=size {return Err("level resource size changed".into());}
         Ok(data)
     }
-    pub fn load_world(&self, name:&str)->Result<World,String>{
+    pub fn load_world(&self, name:&str)->Result<World,String>{self.load_world_inner(name,true)}
+    pub fn load_world_for_session(&self,name:&str)->Result<World,String>{self.load_world_inner(name,std::env::var("XRAY_WORLD_AUDIT").as_deref()==Ok("1"))}
+    fn load_world_inner(&self,name:&str,audit_optional:bool)->Result<World,String>{
         level_name(name)?;
         let base=format!("levels\\{name}");
         let bytes=self.level_bytes(&format!("{base}\\level"))?;
-        let level=LevelFile::read_from_bytes(bytes.clone()).map_err(err)?;
-        let visuals=LevelFile::read_visuals_from_bytes(bytes).map_err(err)?.ok_or("no level visuals")?;
+        let mut reader=xrf_chunk::ChunkReader::from_vec(bytes).map_err(err)?;
+        let chunks=reader.read_children().map_err(err)?;
+        let level=LevelFile::read_from_chunks(&chunks).map_err(err)?;
+        let visuals=LevelFile::read_visuals_from_chunks(&chunks).map_err(err)?.ok_or("no level visuals")?;
+        drop(chunks);drop(reader);
         let lights=level.lights.as_ref().map(|chunk|chunk.lights.iter().filter(|l|matches!(l.kind,1|2)).take(4096).map(|l|RetailLight{position:[l.position.x,l.position.y,l.position.z],color:[l.diffuse.r,l.diffuse.g,l.diffuse.b],range:l.range,direction:[l.direction.x,l.direction.y,l.direction.z],cone:(l.kind==2).then_some([l.theta,l.phi]),attenuation:[l.attenuation_0,l.attenuation_1,l.attenuation_2]}).collect::<Vec<_>>()).unwrap_or_default();
         let (sector_count,portal_count,invalid_portals,sector_drawables,unresolved_sector_links)=audit_topology(&level,&visuals);
         let mut visual_sectors=vec![Vec::<u16>::new();visuals.visuals.len()];
@@ -88,7 +93,7 @@ impl Installation {
         println!("XRAY_SECTORS: sectors={sector_count}; portals={portal_count}; invalid_portals={invalid_portals}; mapped_drawables={sector_drawables}; unresolved_links={unresolved_sector_links}; visibility=frustum_fallback");
         let mut lod_bytes=0usize;let authored_lod=std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0");
         let fast=format!("{base}\\level.geomx");
-        if self.search.read_size(&fast).is_some(){
+        if audit_optional&&self.search.read_size(&fast).is_some(){
             match self.level_bytes(&fast).and_then(|b|xrf_level::LevelGeomFile::read_from_bytes(b).map_err(err)){
                 Ok(g)=>stats.fastpath_buffers=Some((g.vertex_buffers.len(),g.index_buffers.len())),
                 Err(e)=>eprintln!("optional fastpath unavailable: {e}"),
@@ -99,12 +104,13 @@ impl Installation {
         let mut surfaces=Vec::<Surface>::new();
         let mut cache=BTreeMap::<(String,Vec<String>),usize>::new();
         let details=format!("{base}\\level.details");
-        if self.search.read_size(&details).is_some(){
+        if audit_optional&&self.search.read_size(&details).is_some(){
             match self.level_bytes(&details).and_then(|b|LevelDetailsFile::read_from_bytes(b).map_err(err)){
                 Ok(d)=>stats.details=Some((d.objects.len(),d.get_planted_slots_count())),
                 Err(e)=>eprintln!("detail library unavailable: {e}"),
             }
         }
+        println!("XRAY_WORLD_AUDIT: optional_fastpath_and_detail_scan={audit_optional}");
         let mut meshes=Vec::new();let mut used=0usize;
         let mut vertex_cache:BTreeMap<(u32,u32,u32),std::sync::Arc<Vec<xrf_level::LevelVertex>>>=BTreeMap::new();let mut vertex_cache_bytes=0usize;let mut vertex_cache_hits=0usize;
         for (id,v) in visuals.visuals.iter().enumerate(){
@@ -173,9 +179,10 @@ impl Installation {
                 let mut positions=Vec::with_capacity(vertices.len());
                 let mut uv=Vec::with_capacity(vertices.len());
                 let mut light_uv=Vec::with_capacity(vertices.len());let mut vertex_light=Vec::with_capacity(vertices.len());
+                let placement=v.get_placement();
                 for vertex in vertices.iter() {
                     let p=[vertex.position.x,vertex.position.y,vertex.position.z];
-                    let p=match v.get_placement(){Some(m)=>transform(p,&m.values),None=>p};
+                    let p=match placement.as_ref(){Some(m)=>transform(p,&m.values),None=>p};
                     let t=[vertex.texture_coordinate.x,vertex.texture_coordinate.y];
                     if p.iter().chain(t.iter()).any(|x|!x.is_finite()||x.abs()>1.0e12){return Err("invalid coordinates".into());}
                     positions.push(p);uv.push(t);vertex_light.push((vertex.hemi,vertex.color.as_ref().map(|c|c.sun)));
