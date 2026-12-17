@@ -44,6 +44,12 @@ impl Crossfade{
 }
 pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
 pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
+// Far stationary agents may retain their last pose between 10 Hz buckets.
+// Moving agents and freshly assigned or transitioning visuals never use this shortcut.
+fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
+    far&&idle&&stable&&clock.is_finite()&&dt.is_finite()&&dt>0.&&clock>dt&&
+        ((clock-dt)*10.).floor()==(clock*10.).floor()
+}
 impl LivePreview{
     pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
@@ -121,10 +127,11 @@ impl LivePreview{
                 let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
                 Sample{key:named_key.unwrap_or_else(||fallback.map(ClipKey::Motion).unwrap_or(ClipKey::Rest)),frame,wrap:phase.is_none()||looped}
             }).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
+            let fresh=visual.blend.last.is_none();
             let alpha=visual.blend.update(&sample,elapsed);
             // Do not skip uploads during the short transition.
             let far=xray_alife::distance(a.position,observer)>55.;
-            if alpha>=1.&&far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
+            if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.,visual.elapsed,elapsed){continue;}
             let palette=visual.model.rig.as_ref().and_then(|rig|{
                 let target=visual.model.bone_pose(&sample)?;
                 let pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
@@ -163,6 +170,13 @@ impl LivePreview{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn lod_preserves_first_pose_and_moving_agents(){
+        assert!(skip_far_pose(true,true,true,0.16,0.04));
+        assert!(!skip_far_pose(true,true,true,0.21,0.05));
+        assert!(!skip_far_pose(true,true,false,0.16,0.04));
+        assert!(!skip_far_pose(true,false,true,0.16,0.04));
+        assert!(!skip_far_pose(false,true,true,0.16,0.04));
+    }
     #[test]fn crossfade_changes_clip_without_vertex_storage(){
         let mut b=Crossfade::default();
         let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};

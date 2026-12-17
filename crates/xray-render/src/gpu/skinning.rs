@@ -74,6 +74,52 @@ impl Skinning{
 #[cfg(test)]
 mod tests{
     use super::*;
+    // Opt-in headless integration check: does not require game assets.
+    // Run with --ignored on a machine that has a supported GPU adapter.
+    #[test]
+    #[ignore = "requires a native wgpu compute adapter"]
+    fn compute_readback_matches_cpu_skin(){
+        pollster::block_on(async{
+            use xray_game::skeleton::{Rig,Influence};
+            use glam::{Mat4,Vec3};
+            let instance=wgpu::Instance::default();
+            let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.expect("GPU adapter");
+            let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{label:None,required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::default()},None).await.unwrap();
+            let weights=Influence{indices:[0,1,0,0],weights:[0.25,0.75,0.,0.]};
+            let rig=Rig::new(vec![None,None],&[Mat4::IDENTITY.to_cols_array();2],vec![Some(vec![weights])]).unwrap();
+            let pose=rig.local_pose(&[Mat4::from_translation(Vec3::X).to_cols_array(),Mat4::from_translation(Vec3::Z).to_cols_array()]).unwrap();
+            let palette=rig.palette(&pose).unwrap();
+            let point=[1.,2.,3.];let mut expected=rig.skin_vertex(0,0,point,&palette);
+            let origin=[4.,5.,6.];let (s,c)=(1.,0.);
+            expected=[origin[0]+c*expected[0]+s*expected[2],origin[1]+expected[1],origin[2]-s*expected[0]+c*expected[2]];
+            let data=[SkinVertex{position:[point[0],point[1],point[2],1.],indices:weights.indices.map(u32::from),weights:weights.weights,surface:[0.25,0.5,0.75,0.]}];
+            let matrices=palette.iter().map(|m|m.to_cols_array()).collect::<Vec<_>>();
+            let settings=Settings{origin:[origin[0],origin[1],origin[2],0.],rotation:[s,c,0.,0.]};
+            let init=|label,contents,usage|device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some(label),contents,usage});
+            let rest=init("rest",bytemuck::cast_slice(&data),wgpu::BufferUsages::STORAGE);
+            let joints=init("joints",bytemuck::cast_slice(&matrices),wgpu::BufferUsages::STORAGE);
+            let params=init("settings",bytemuck::bytes_of(&settings),wgpu::BufferUsages::UNIFORM);
+            let output=device.create_buffer(&wgpu::BufferDescriptor{label:None,size:24,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
+            let readback=device.create_buffer(&wgpu::BufferDescriptor{label:None,size:24,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
+            let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:None,source:wgpu::ShaderSource::Wgsl(include_str!("skinning.wgsl").into())});
+            let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:None,layout:None,module:&shader,entry_point:"skin"});
+            let group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[
+                wgpu::BindGroupEntry{binding:0,resource:rest.as_entire_binding()},
+                wgpu::BindGroupEntry{binding:1,resource:joints.as_entire_binding()},
+                wgpu::BindGroupEntry{binding:2,resource:output.as_entire_binding()},
+                wgpu::BindGroupEntry{binding:3,resource:params.as_entire_binding()},
+            ]});
+            let mut encoder=device.create_command_encoder(&Default::default());
+            {let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor{label:None,timestamp_writes:None});pass.set_pipeline(&pipeline);pass.set_bind_group(0,&group,&[]);pass.dispatch_workgroups(1,1,1);}
+            encoder.copy_buffer_to_buffer(&output,0,&readback,0,24);
+            queue.submit(std::iter::once(encoder.finish()));
+            let slice=readback.slice(..);let (tx,rx)=std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read,move |r|{let _=tx.send(r);});
+            device.poll(wgpu::Maintain::Wait);rx.recv().unwrap().unwrap();
+            {let bytes=slice.get_mapped_range();let actual=bytemuck::cast_slice::<u8,f32>(&bytes);for (a,b) in actual.iter().zip([expected[0],expected[1],expected[2],0.25,0.5,0.75]){assert!((*a-b).abs()<0.0001,"{a} != {b}");}}
+            readback.unmap();
+        });
+    }
     #[test]fn packed_shader_layout(){assert_eq!(std::mem::size_of::<SkinVertex>(),64);assert_eq!(std::mem::size_of::<Settings>(),32);assert_eq!(std::mem::size_of::<crate::Vertex>(),24);}
     #[test]fn dispatch_rounds_up(){assert_eq!(groups(1),1);assert_eq!(groups(64),1);assert_eq!(groups(65),2);assert_eq!(groups(100_000),1563);}
 }
