@@ -45,6 +45,12 @@ pub fn set_name(base:&Path,slot:usize,name:&str)->Result<(),String>{
     if !valid_name(n){return Err("invalid save name (1–64 characters)".into());}
     crate::preferences::write_bytes(&p,n.as_bytes())
 }
+/// Clear stale presentation metadata after a successful slot replacement.
+pub fn clear_metadata(base:&Path,slot:usize)->Result<(),String>{
+    let save=path(base,slot)?;let mut error=None;
+    for extension in ["xrname","xrthumb"]{if let Err(e)=std::fs::remove_file(save.with_extension(extension)){if e.kind()!=std::io::ErrorKind::NotFound{error=Some(e.to_string());}}}
+    error.map_or(Ok(()),Err)
+}
 pub const THUMB_SIDE:usize=128;
 pub fn thumbnail_path(base:&Path,slot:usize)->Result<PathBuf,String>{Ok(path(base,slot)?.with_extension("xrthumb"))}
 pub fn thumbnail(base:&Path,slot:usize)->Option<Vec<u8>>{
@@ -57,4 +63,4 @@ pub fn set_thumbnail(base:&Path,slot:usize,b:&[u8])->Result<(),String>{
     crate::preferences::write_bytes(&thumbnail_path(base,slot)?,b)
 }
 #[cfg(test)]
-mod metadata_tests{use super::*;#[test]fn valid_display_names(){assert!(valid_name("Затон — утро"));assert!(!valid_name("bad\nname"));assert!(!valid_name(&"a".repeat(65)));}}
+mod metadata_tests{use super::*;#[test]fn clearing_metadata_preserves_save_and_other_slot(){let dir=std::env::temp_dir().join(format!("xray-slot-metadata-{}-{:?}",std::process::id(),std::thread::current().id()));std::fs::create_dir_all(&dir).unwrap();let base=dir.join("session.xrsave");std::fs::write(&base,b"save").unwrap();set_name(&base,0,"old").unwrap();set_name(&base,1,"other").unwrap();set_thumbnail(&base,0,&vec![0;THUMB_SIDE*THUMB_SIDE*4]).unwrap();clear_metadata(&base,0).unwrap();assert_eq!(std::fs::read(&base).unwrap(),b"save");assert!(!base.with_extension("xrname").exists());assert!(!thumbnail_path(&base,0).unwrap().exists());assert!(path(&base,1).unwrap().with_extension("xrname").exists());clear_metadata(&base,0).unwrap();std::fs::remove_dir_all(dir).unwrap();}#[test]fn valid_display_names(){assert!(valid_name("Затон — утро"));assert!(!valid_name("bad\nname"));assert!(!valid_name(&"a".repeat(65)));}}

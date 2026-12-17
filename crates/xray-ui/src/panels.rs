@@ -23,7 +23,7 @@ impl Panels{
     pub fn accept_settings(&mut self){self.screen=self.back;}
     pub fn effective_settings(&self)->&Settings{self.saved_settings.as_ref().map_or(&self.settings,|(s,_)|s)}
     pub fn close_dialog(&mut self){self.overwrite=None;self.screen=self.back;}
-    pub fn request_save(&mut self,occupied:bool)->Option<Action>{if occupied&&self.overwrite!=Some(self.slot){self.overwrite=Some(self.slot);return None;}self.overwrite=None;Some(Action::SaveNamed(self.slot,self.save_name.clone()))}
+    pub fn request_save(&mut self,occupied:bool)->Option<Action>{if self.slot>=crate::slots::SLOTS{self.overwrite=None;return None;}if occupied&&self.overwrite!=Some(self.slot){self.overwrite=Some(self.slot);return None;}self.overwrite=None;Some(Action::SaveNamed(self.slot,self.save_name.clone()))}
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
@@ -179,7 +179,7 @@ impl Panels{
                 Screen::Save|Screen::Load=>{
                     let load=self.screen==Screen::Load;
                     ui.heading(if load{tr("Load game","Загрузка игры")}else{tr("Save game","Сохранение игры")});
-                    for (slot,label) in m.save_labels.iter().enumerate(){ui.selectable_value(&mut self.slot,slot,format!("{} · {}",slot+1,label.as_deref().unwrap_or(tr("Empty slot","Пустой слот"))));}
+                    for (slot,label) in m.save_labels.iter().enumerate(){if ui.selectable_value(&mut self.slot,slot,format!("{} · {}",slot+1,label.as_deref().unwrap_or(tr("Empty slot","Пустой слот")))).changed(){self.overwrite=None;}}
                     let occupied=m.save_labels.get(self.slot).is_some_and(Option::is_some);
                     if load{if let Some(t)=self.thumbnails.get(&self.slot){ui.image((t.id(),egui::vec2(128.,128.)));}}
                     if !load{ui.add(egui::TextEdit::singleline(&mut self.save_name).char_limit(64));}
@@ -228,6 +228,7 @@ impl Panels{
 mod settings_051_tests{
     use super::*;
     #[test]fn cancel_restores_preferences(){let mut p=Panels::default();p.open_settings();p.settings.volume=0.1;p.graphics.fullscreen=true;assert_eq!(p.effective_settings().volume,0.65);p.cancel_settings();assert_eq!(p.settings.volume,0.65);assert!(!p.graphics.fullscreen);assert_eq!(p.screen,Screen::Main);}
+    #[test]fn invalid_slot_never_emits_save_action(){let mut p=Panels::default();p.slot=crate::slots::SLOTS;assert!(p.request_save(false).is_none());assert!(p.request_save(true).is_none());}
     #[test]fn occupied_slot_requires_confirmation(){let mut p=Panels::default();p.open_save(false);p.save_name="Zaton".into();assert!(p.request_save(true).is_none());assert!(matches!(p.request_save(true),Some(Action::SaveNamed(0,n)) if n=="Zaton"));}
 }
 
@@ -267,6 +268,7 @@ impl Panels{
     pub(crate) fn task_journal(&mut self,ui:&mut egui::Ui,m:&Model){
         let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         ui.horizontal_wrapped(|ui|{for (id,en,ru) in [(0,"All","Все"),(1,"Active","Активные"),(2,"Completed","Выполненные"),(3,"Failed","Проваленные")]{ui.selectable_value(&mut self.task_filter,id,tr(en,ru));}});
+        if self.task_selected.as_ref().is_some_and(|id|!m.tasks.iter().any(|t|&t.id==id&&(self.task_filter==0||self.task_filter==t.state as u8+1))){self.task_selected=None;}
         for task in m.tasks.iter().filter(|t|self.task_filter==0||self.task_filter==t.state as u8+1){
             if ui.selectable_label(self.task_selected.as_deref()==Some(task.id.as_str()),format!("{} · {}",task.title,task.state.label(lang))).clicked(){self.task_selected=Some(task.id.clone());}
         }

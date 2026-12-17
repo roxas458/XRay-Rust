@@ -50,27 +50,31 @@ impl Save{
         !self.health.is_finite()||!(0.0..=1.).contains(&self.health)||!self.stamina.is_finite()||!(0.0..=1.).contains(&self.stamina)||
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
         if !self.campaign_timers.elapsed.is_finite()||!(0.0..0.25).contains(&self.campaign_timers.elapsed)||self.campaign_timers.states.len()>128||self.campaign_timers.states.iter().any(|(id,state,age)|id.is_empty()||state.is_empty()||id.len()>256||state.len()>256||!age.is_finite()||*age<0.||*age>1.0e9){return Err("invalid campaign timer data".into());}
+        // Reject corrupt story payloads before advertising a slot as loadable.
+        xray_script::Story::default().restore(&self.story)?;
+        let mut campaign_ids=std::collections::BTreeSet::new();
+        if self.campaign_timers.states.iter().any(|(id,_,_)|!campaign_ids.insert(id)){return Err("duplicate campaign timer".into());}
         let mut roster=std::collections::BTreeSet::new();
         if self.npc_nodes.iter().any(|(id,_,yaw)|!roster.insert(*id)||!yaw.is_finite()){return Err("invalid or duplicate NPC anchor".into());}
         let mut logic_ids=std::collections::BTreeSet::new();
         if self.npc_logic.len()>128||self.npc_logic.iter().any(|(id,job,state,age)|!logic_ids.insert(*id)||!roster.contains(id)||job.is_empty()||job.len()>240||state.is_empty()||state.len()>128||!age.is_finite()||!(0.0..=1.0e9).contains(age)){return Err("invalid NPC logic save".into());}
         let mut timer_ids=std::collections::BTreeSet::new();
-        if self.npc_game_timers.len()>128||self.npc_game_timers.iter().any(|(id,age)|!timer_ids.insert(*id)||!age.is_finite()||!(0.0..=1.0e9).contains(age)||!self.npc_logic.iter().any(|r|r.0==*id)){return Err("invalid NPC game timers".into());}
+        if self.npc_game_timers.len()>128||self.npc_game_timers.iter().any(|(id,age)|!timer_ids.insert(*id)||!age.is_finite()||!(0.0..=1.0e9).contains(age)||!logic_ids.contains(id)){return Err("invalid NPC game timers".into());}
         let mut ids=std::collections::BTreeSet::new();
-        if self.npc_animations.len()>128||self.npc_animations.iter().any(|(id,state,clip,phase,done)|!ids.insert(*id)||state.is_empty()||state.len()>128||clip.is_empty()||clip.len()>128||!phase.is_finite()||!(0.0..=1.).contains(phase)||(*done&&*phase!=1.)){return Err("invalid NPC animation save".into());}
+        if self.npc_animations.len()>128||self.npc_animations.iter().any(|(id,state,clip,phase,done)|!ids.insert(*id)||!logic_ids.contains(id)||!self.npc_logic.iter().any(|r|r.0==*id&&r.2==*state)||state.is_empty()||state.len()>128||clip.is_empty()||clip.len()>128||!phase.is_finite()||!(0.0..=1.).contains(phase)||(*done&&*phase!=1.)){return Err("invalid NPC animation save".into());}
         let mut cycle_ids=std::collections::BTreeSet::new();
         if self.npc_graph_cycles.len()>128||self.npc_graph_cycles.iter().any(|(id,_)|!cycle_ids.insert(*id)||!ids.contains(id)){return Err("invalid animation cycle save".into());}
         let mut exit_ids=std::collections::BTreeSet::new();
-        if self.npc_exits.len()>128||self.npc_exits.iter().any(|(id,source,target,clip,p)|!exit_ids.insert(*id)||ids.contains(id)||[source,target,clip].iter().any(|s|s.is_empty()||s.len()>128)||!p.is_finite()||!(0.0..=1.0).contains(p)){return Err("invalid NPC exit save".into());}
+        if self.npc_exits.len()>128||self.npc_exits.iter().any(|(id,source,target,clip,p)|!exit_ids.insert(*id)||!logic_ids.contains(id)||!self.npc_logic.iter().any(|r|r.0==*id&&r.2==*source)||ids.contains(id)||[source,target,clip].iter().any(|s|s.is_empty()||s.len()>128)||!p.is_finite()||!(0.0..=1.0).contains(p)){return Err("invalid NPC exit save".into());}
         let mut channel_counts=std::collections::BTreeMap::<u32,usize>::new();let mut incoming=std::collections::BTreeSet::new();
         if self.npc_channels.len()>96||self.npc_channels.iter().any(|(id,name,p,wrap,w,current)|{
             let count=channel_counts.entry(*id).or_default();*count+=1;
-            *count>4||!self.npc_nodes.iter().any(|r|r.0==*id)||exit_ids.contains(id)||name.is_empty()||name.len()>128||
+            *count>4||!roster.contains(id)||exit_ids.contains(id)||name.is_empty()||name.len()>128||
             !p.is_finite()||!(0.0..=1.0).contains(p)||(*wrap&&*p>=1.)||!w.is_finite()||*w<=0.||*w>1.||
             (*current&&(!incoming.insert(*id)||!self.npc_animations.iter().any(|r|r.0==*id&&r.2==*name)))
         }){return Err("invalid animation channel save".into());}
         let mut motion_ids=std::collections::BTreeSet::new();
-        if self.npc_motion.len()>128||self.npc_motion.iter().any(|(id,_,_,progress,root)|!motion_ids.insert(*id)||exit_ids.contains(id)||!self.npc_nodes.iter().any(|r|r.0==*id)||!progress.is_finite()||!(0.0..1.0).contains(progress)||root.is_some_and(|(_,d)|!d.is_finite()||d<0.)){
+        if self.npc_motion.len()>128||self.npc_motion.iter().any(|(id,_,_,progress,root)|!motion_ids.insert(*id)||exit_ids.contains(id)||!roster.contains(id)||!progress.is_finite()||!(0.0..1.0).contains(progress)||root.is_some_and(|(_,d)|!d.is_finite()||d<0.)){
             return Err("invalid NPC motion save".into());
         }
         validate_doors(&self.doors)?;
@@ -145,7 +149,7 @@ mod tests{
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.npc_channels.is_empty());
     }
     #[test]fn exit_rows_are_optional_and_bounded(){
-        let mut s=sample();s.npc_exits=vec![(7,"animpoint@a".into(),"walker@b".into(),"sit_out_0".into(),0.5)];
+        let mut s=sample();s.npc_nodes=vec![(7,0,0.)];s.npc_logic=vec![(7,"job".into(),"animpoint@a".into(),0.)];s.npc_exits=vec![(7,"animpoint@a".into(),"walker@b".into(),"sit_out_0".into(),0.5)];
         assert!(s.validate().is_ok());
         s.npc_exits[0].4=1.5;assert!(s.validate().is_err());s.npc_exits[0].4=0.5;
         let mut data=serde_json::to_value(s).unwrap();data.as_object_mut().unwrap().remove("npc_exits");
@@ -153,6 +157,7 @@ mod tests{
     }
     #[test]fn graph_cycles_validate_and_legacy_default(){
         let mut s=sample();s.npc_graph_cycles=vec![(7,3)];assert!(s.validate().is_err());
+        s.npc_nodes=vec![(7,0,0.)];s.npc_logic=vec![(7,"job".into(),"animpoint@a".into(),0.)];
         s.npc_animations=vec![(7,"animpoint@a".into(),"idle_0_idle_1".into(),0.5,false)];
         assert!(s.validate().is_ok());
         let mut data=serde_json::to_value(s).unwrap();data.as_object_mut().unwrap().remove("npc_graph_cycles");
@@ -162,6 +167,17 @@ mod tests{
     #[test]fn legacy_save_without_npc_logic(){
         let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("npc_logic");
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.npc_logic.is_empty());
+    }
+    #[test]fn invalid_story_and_duplicate_campaign_timers_rejected(){
+        let mut s=sample();s.story.info=vec!["ready".into(),"ready".into()];assert!(s.validate().is_err());
+        s.story.info.pop();s.campaign_timers.states=vec![("a".into(),"start".into(),0.),("a".into(),"end".into(),0.)];assert!(s.validate().is_err());
+    }
+    #[test]fn animation_and_exit_require_saved_logic_identity(){
+        let mut s=sample();s.npc_nodes=vec![(7,0,0.)];
+        s.npc_animations=vec![(7,"idle".into(),"clip".into(),0.5,false)];assert!(s.validate().is_err());
+        s.npc_logic=vec![(7,"job".into(),"other".into(),0.)];assert!(s.validate().is_err());
+        s.npc_logic[0].2="idle".into();assert!(s.validate().is_ok());
+        s.npc_animations.clear();s.npc_exits=vec![(8,"idle".into(),"next".into(),"clip".into(),0.5)];assert!(s.validate().is_err());
     }
     #[test]fn format_mismatch(){let mut s=sample();s.format=1;assert!(s.validate().is_err());}
     #[test]fn invalid_position(){let mut s=sample();s.feet[0]=f32::NAN;assert!(s.validate().is_err());}

@@ -176,7 +176,7 @@ impl Skin{
         let color=style.and_then(|s|s.color).map(|[r,g,b,a]|Color32::from_rgba_unmultiplied(r,g,b,a)).unwrap_or(fallback_color);
         let align=style.map(|s|s.align).unwrap_or(align);
         let font_name=style.and_then(|s|s.font.as_deref()).or(Some("letterica16"));
-        let font=font_name.and_then(|n|self.catalog.fonts.get(n)).into_iter().chain(self.catalog.menu_font.as_ref()).chain(self.catalog.fonts.values()).find(|f|self.images.get(&f.texture).is_some_and(|(_,w,h)|text.chars().all(|c|c.is_whitespace()||f.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_some())));
+        let font=font_name.and_then(|n|self.catalog.fonts.get(n)).into_iter().chain(self.catalog.menu_font.as_ref()).chain(self.catalog.fonts.values()).find(|f|self.images.get(&f.texture).is_some_and(|(_,w,h)|f.height.is_finite()&&f.height>0.&&text.chars().all(|c|c.is_whitespace()||f.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_some())));
         if let Some(f)=font{
             let advance=text.chars().map(|c|if c.is_whitespace(){0.4}else{f.glyphs[&c].w/f.height}).sum::<f32>();
             let h=crate::retail_draw::fit_glyph_height(size.min(rect.height()),rect.width(),advance);
@@ -312,7 +312,7 @@ impl Skin{
         let canvas=fitted_canvas(canvas,l);
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
         let mut actions=Vec::new();
-        let loc=|id:&str,default:&str|strings.get(id).cloned().unwrap_or_else(||default.to_owned());
+        let loc=|id:&str,default:&str|strings.get(id).filter(|v|!v.trim().is_empty()).cloned().unwrap_or_else(||default.to_owned());
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
             for pic in l.pictures.iter().filter(|pic|l.within(pic,"background")||if is_settings{l.within(pic,"dialog")}else{l.within(pic,"form")&&!pic.name.starts_with("btn_")}){
                 if let Some((tex,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(tex.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
@@ -374,7 +374,7 @@ impl Skin{
             _=>true,
         };
         let selectable=controls.iter().enumerate().filter(|(_,(_,k))|enabled(*k)).map(|(i,_)|i).collect::<Vec<_>>();
-        if p.menu_page!=page{
+        if p.menu_page!=page||p.menu_focus.is_none_or(|i|!selectable.contains(&i)){
             p.menu_page=page.to_owned();p.menu_focus=selectable.first().copied();
         }
         let old_focus=p.menu_focus;
@@ -757,7 +757,7 @@ impl Skin{
         let canvas=fitted_canvas(screen,l);
         if !l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&self.picture(pic).is_some()){return None;}
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
-        let loc=|key:&str,fallback:&str|strings.get(key).cloned().unwrap_or_else(||fallback.to_owned());
+        let loc=|key:&str,fallback:&str|strings.get(key).filter(|v|!v.trim().is_empty()).cloned().unwrap_or_else(||fallback.to_owned());
         let mut actions=Vec::new();
         if dialogue{
             let history=l.attached_anchor("answers_list","frame_top").or_else(||l.anchor("answers_list"))?;

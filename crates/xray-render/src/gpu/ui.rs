@@ -56,6 +56,12 @@ impl GameUi{
             health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),campaign_timers:i.campaign.timer_snapshot(&i.story),
             npc_nodes:live.sim.saved_nodes(),npc_logic:live.sim.logic_snapshot(),npc_game_timers:live.sim.game_timer_snapshot(),npc_animations:live.animation_snapshot(),npc_graph_cycles:live.graph_cycle_snapshot(),npc_exits:live.sim.exit_snapshot(),npc_channels:live.channel_snapshot(),npc_motion:live.sim.motion_snapshot(),settings:self.panels.settings.clone(),crouched:p.player.crouched,doors:s.doors.iter().map(|d|(d.id,d.open)).collect()}.write(&xray_ui::slots::path(&self.config.path,slot)?)
     }
+    fn refresh_saved_slot(&mut self,slot:usize,name:&str)->Result<(),String>{
+        self.panels.thumbnails.remove(&slot);self.capture_slot=Some(slot);
+        let result=xray_ui::slots::clear_metadata(&self.config.path,slot).and_then(|_|xray_ui::slots::set_name(&self.config.path,slot,name));
+        self.save_labels=slot_summaries(&self.config.path);
+        result
+    }
     pub(super) fn load(&mut self,s:&mut State,slot:usize)->Result<(),String>{
         let data=Save::read(&xray_ui::slots::path(&self.config.path,slot)?)?;
         if data.level!=self.config.level||s.environment.as_ref().is_none_or(|e|e.cycle_name()!=data.cycle){return Err("save level or weather does not match this session".into());}
@@ -65,7 +71,7 @@ impl GameUi{
         let i=s.inventory.as_ref().ok_or("no inventory")?;
         let mut inventory=i.inventory.clone();inventory.restore(&data.inventory)?;
         if !i.campaign.objects.is_empty(){i.campaign.objects.validate_inventory(&inventory)?;}
-        let mut story=i.story.clone();story.restore(&data.story)?;i.campaign.validate_timers(&story,&data.campaign_timers)?;
+        let mut story=i.story.clone();story.restore(&data.story)?;i.campaign.validate_timers(&story,&data.campaign_timers)?;i.campaign.validate_actor_sample(data.feet)?;
         let sim=&s.live.as_ref().ok_or("no A-Life")?.sim;sim.validate_nodes(&data.npc_nodes)?;sim.validate_motion_save(&data.npc_motion,&data.npc_nodes)?;sim.validate_logic_save(&data.npc_logic)?;sim.validate_game_timers(&data.npc_game_timers,&data.npc_logic)?;sim.validate_exit_save(&data.npc_exits,&data.npc_logic,&data.npc_nodes)?;s.live.as_ref().unwrap().validate_animation_save(&data.npc_animations,&data.npc_logic)?;s.live.as_ref().unwrap().validate_channels(&data.npc_channels)?;
         // Validate the target pose with target door colliders, rolling back if invalid.
         let previous=s.doors.iter().map(|d|d.open).collect::<Vec<_>>();
@@ -183,7 +189,7 @@ impl GameUi{
         let dialogue_history=self.dialogue_history.iter().map(|key|text(key)).collect();
         let lang=self.panels.settings.language;
         let hint=if let Some(item)=i.pick_candidate(p.player.feet){let name=i.inventory.definition(&item.section).map(|d|text(&d.name)).unwrap_or_else(||item.section.clone());format!("[F] {} {name}",lang.text("Pick up","Подобрать"))}else if s.doors.iter().any(|d|super::Vec3::from_array(p.player.feet).distance_squared(super::Vec3::from_array(d.center()))<=6.25){format!("[E] {}",lang.text("Door","Дверь"))}else{String::new()};
-        let markers=i.inventory.holders().filter(|h|xray_ui::hud::marker_offset(p.player.feet,h.position,s.yaw,65.).is_some()).take(32).map(|h|h.position).collect();
+        let markers=i.inventory.holders().filter_map(|h|holder_position(s,h)).filter(|&pos|xray_ui::hud::marker_offset(p.player.feet,pos,s.yaw,65.).is_some()).take(32).collect();
         let notices=self.notices.iter().filter(|(at,_)|at.elapsed().as_secs_f32()<5.).map(|(_,n)|n.clone()).collect();
         Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
             money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,speaker,dialogue_history,choices,can_talk:self.dialogue_candidate(s).is_some(),markers,hint,notices,partners}
@@ -223,7 +229,7 @@ impl GameUi{
         for action in actions{
             let effect=match &action{Action::Equip(..)=>Some("snd_item_to_slot"),Action::Unequip(..)|Action::Exchange{..}=>Some("snd_item_to_ruck"),Action::Drop(..)=>Some("snd_drop_item"),_=>None};
             let result=match action{
-                Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
+                Action::Save(slot)=>self.save(s,slot).and_then(|_|self.refresh_saved_slot(slot,"")),Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
                 Action::ApplySettings=>{
                     let preferences=xray_ui::preferences::Preferences{settings:self.panels.settings.clone(),graphics:self.panels.graphics.clone()};
                     let result=xray_ui::preferences::write(&self.config.path,&preferences);
@@ -234,12 +240,8 @@ impl GameUi{
                     let name=name.trim();
                     if !name.is_empty()&&!xray_ui::slots::valid_name(name){Err("Invalid save name (1–64 characters)".into())}
                     else{self.save(s,slot).and_then(|_|{
-                        self.panels.thumbnails.remove(&slot);
-                        if let Ok(path)=xray_ui::slots::thumbnail_path(&self.config.path,slot){let _=std::fs::remove_file(path);}
-                        self.capture_slot=Some(slot);
-                        let result=xray_ui::slots::set_name(&self.config.path,slot,name);
+                        let result=self.refresh_saved_slot(slot,name);
                         if let Err(e)=&result{eprintln!("XRAY_SAVE_METADATA: saved game but name write failed: {e}");}
-                        self.save_labels=slot_summaries(&self.config.path);
                         result
                     })}
                 },
@@ -283,6 +285,7 @@ impl GameUi{
         }
         self.notices.retain(|(at,_)|at.elapsed().as_secs_f32()<5.);
         if (before==xray_ui::panels::Screen::Dialogue||previous_screen==xray_ui::panels::Screen::Dialogue)&&self.panels.screen!=xray_ui::panels::Screen::Dialogue{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;}
+        self.panels.finish_transition(self.last_screen);
         if self.panels.paused(){s.held.clear();s.looking=false;s.jump=false;}
         if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.effective_settings().volume);}
         let mode=if self.panels.effective_settings().vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};

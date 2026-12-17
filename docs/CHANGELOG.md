@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.9 — Advanced Original UI, Save System & Runtime Stability
+
+- Validate saved story and NPC cross-references, preflight actor zone restoration, share animation restore rules, invalidate overwritten slot metadata, repair menu focus, PDA filtering and live HUD holder positions. Six new regression fixtures; consolidated validation pending. [Notes](stability-0809.md).
+
 ## 0.80.8 — Advanced Lua, Quest & Dialogue Stability
 
 - Reconcile changed binder factories, release initialized Lua source buffers, protect internal story markers from Lua writes, validate dialogue links and task grants, and retire terminal campaign timers. Seven new regression fixtures; consolidated validation pending. [Notes](stability-0808.md).

@@ -122,6 +122,7 @@ impl Runtime{
         }
         self.inside=Some(current);Ok(())
     }
+    pub fn validate_actor_sample(&self,point:[f32;3])->Result<(),String>{self.membership(point).map(|_|())}
     pub fn rebase_actor(&mut self,point:[f32;3])->Result<(),String>{
         self.inside=Some(self.membership(point)?);Ok(())
     }
@@ -325,6 +326,10 @@ mod campaign_event_tests{
         let b=Volume::Box{center:[4.,0.,0.],axes:[[0.,0.,2.],[0.,2.,0.],[-4.,0.,0.]]};
         assert!(b.contains([5.9,0.,0.9]));assert!(!b.contains([4.,0.,1.1]));
         assert!(!Volume::Box{center:[0.;3],axes:[[1.,0.,0.];3]}.valid());
+    }
+    #[test]fn invalid_actor_sample_does_not_change_zone_state(){
+        let mut r=Runtime::default();r.zones.insert("test".into(),zone());r.rebase_actor([2.,0.,0.]).unwrap();
+        assert!(r.validate_actor_sample([f32::NAN,0.,0.]).is_err());assert_eq!(r.zone_status("test"),Some(true));
     }
     #[test]fn zone_edges_and_rebase(){
         let mut r=Runtime::default();r.zones.insert("test".into(),zone());let mut s=Story::default();

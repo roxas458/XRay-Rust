@@ -137,7 +137,7 @@ impl LivePreview{
         self.validate_animation_save(rows,&self.sim.logic_snapshot())?;self.reset_animations();
         for (id,state,clip,phase,done) in rows{
             let (base,looped)=self.sim.animation_for_state(*id,state).ok_or("animation state unavailable")?;
-            let clip_loop=looped&&base==clip.as_str();
+            let clip_loop=if looped{xray_alife::animation::variant(base,clip)==Some(xray_alife::animation::Variant::Idle)}else{false};
             let duration=self.named_clip(*id,clip).ok_or("saved clip unavailable")?.seconds;
             let mut clock=xray_alife::animation::Playback::default();
             if !clock.restore(*id,clip,0,*phase,*done,duration,clip_loop){return Err("invalid animation phase".into());}
