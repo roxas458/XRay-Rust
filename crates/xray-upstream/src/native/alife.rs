@@ -6,7 +6,7 @@ use xrf_chunk::ChunkReader;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 
 pub struct AlifeData{
-    pub game:GameGraph,pub simulation:Simulation,pub level_id:u8,pub objects:xray_game::objects::Catalog,
+    pub game:std::sync::Arc<GameGraph>,pub simulation:Simulation,pub level_id:u8,pub objects:xray_game::objects::Catalog,
     pub squads:usize,pub generated:usize,pub unresolved_squads:usize,pub skipped_objects:usize,
     pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
     pub zones:std::collections::BTreeMap<String,xray_script::campaign::Zone>,
@@ -50,10 +50,11 @@ impl Installation{
             let mut links=[NONE;4];for (dst,src) in links.iter_mut().zip(n.get_neighbours(ai.header.count)){*dst=src;}
             Node{position:[p.x,p.y,p.z],links}
         }).collect())?;
-        let game=GameGraph::new(graph.vertices.iter().map(|v|->Result<GameVertex,String>{
+        let game=std::sync::Arc::new(GameGraph::new(graph.vertices.iter().map(|v|->Result<GameVertex,String>{
             let edges=graph.get_edges(v).ok_or("invalid game vertex edge range")?;
             Ok(GameVertex{level:v.level_id,position:[v.level_point.x,v.level_point.y,v.level_point.z],level_node:v.level_vertex_id,edges:edges.iter().map(|e|(e.game_vertex_id,e.distance)).collect()})
-        }).collect::<Result<Vec<_>,_>>()?)?;
+        }).collect::<Result<Vec<_>,_>>()?)?);
+        let world_graph=xray_alife::population::WorldGraph::new(game.clone(),level_id,nav.len(),cross.cells.iter().map(|c|(c.game_vertex_id,c.distance)))?;
         let mut patrols=Vec::new();
         for p in level_view.patrols.into_iter().take(8192){
             if p.points.is_empty()||p.points.len()>4096{continue;}
@@ -109,6 +110,7 @@ impl Installation{
         let mut zones=std::collections::BTreeMap::new();let mut ambiguous=std::collections::BTreeSet::new();
         let mut npc_profiles=std::collections::BTreeMap::new();
         let mut assignments=Vec::new();
+        let mut squad_origins=Vec::new();
         // Member references are server object IDs, not synthetic preview IDs.
         let mut packet_counts=std::collections::BTreeMap::<u16,usize>::new();
         for o in &placed.objects{*packet_counts.entry(o.header.id).or_default()+=1;}
@@ -219,12 +221,13 @@ impl Installation{
                 if h.spawn_id==u16::MAX||group_counts.get(&h.spawn_id)!=Some(&1){
                     if squad.base.members.is_empty(){unresolved_squads+=1;}continue;
                 }
+                squad_origins.push(xray_alife::population::SquadOrigin{key:u32::from(h.spawn_id),section:h.section.clone(),placed:Some(xray_game::objects::ObjectId::Placed(i as u32)),initial_home:group_terrain.get(&h.spawn_id).and_then(|id|terrain_packets.get(id)).copied()});
                 // Existing member ids are not regenerated. Scripted population is intentionally not guessed.
                 if !squad.base.members.is_empty(){continue;}
                 let members=field(&h.section,"npc").map(|s|list(&s)).unwrap_or_default();
                 let members=if members.is_empty(){
                     let choices=field(&h.section,"npc_random").map(|s|list(&s)).unwrap_or_default();
-                    let count=field(&h.section,"npc_in_squad").and_then(|s|s.split(',').next()?.trim().parse::<usize>().ok()).unwrap_or(0).min(8);
+                    let count=field(&h.section,"npc_in_squad").and_then(|s|xray_alife::population::population_count(&s,i as u32)).unwrap_or(0);
                     if choices.is_empty(){Vec::new()}else{(0..count).map(|j|choices[(i+j)%choices.len()].clone()).collect()}
                 }else{members};
                 if members.is_empty(){unresolved_squads+=1;continue;}
@@ -266,10 +269,11 @@ impl Installation{
                     let mut members=field(section,"npc").map(|v|list(&v)).unwrap_or_default();
                     if members.is_empty(){
                         let choices=field(section,"npc_random").map(|v|list(&v)).unwrap_or_default();
-                        let count=field(section,"npc_in_squad").and_then(|s|s.split(',').next()?.trim().parse::<usize>().ok()).unwrap_or(0).min(8);
+                        let count=field(section,"npc_in_squad").and_then(|s|xray_alife::population::population_count(&s,idx as u32)).unwrap_or(0);
                         if !choices.is_empty(){members=(0..count).map(|j|choices[(idx+j)%choices.len()].clone()).collect();}
                     }
                     if members.is_empty(){startup_missing+=1;continue;}
+                    squad_origins.push(xray_alife::population::SquadOrigin{key:0x8000_0000|(idx as u32*16),section:section.to_owned(),placed:None,initial_home:Some(terrain.node)});
                     // Place each generated member on a reachable node with
                     // horizontal capsule clearance, including earlier squads.
                     for (j,member) in members.into_iter().take(8).enumerate(){
@@ -307,7 +311,7 @@ impl Installation{
             stationary_paths.entry(t.node).or_insert_with(||{let i=patrols.len();patrols.push(Patrol{name:format!("xrr.stationary.{}",t.name),nodes:vec![t.node],links:vec![]});i});
         }
         let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers,&stationary_paths);
-        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;
+        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;simulation.world_graph=Some(world_graph);
         for a in &simulation.agents{spawn_yaws.entry(a.seed.id).or_insert_with(||xray_alife::animation::individual_phase(a.seed.id)*std::f32::consts::TAU);}
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
         println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
@@ -343,6 +347,15 @@ impl Installation{
         let nearby=nearby.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         println!("XRAY_SMART_HOME: exclusive={named_homes}; nearby_preview={nearby}");
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
+        // The entire terrain roster is available now, independent of packet order.
+        for origin in &mut squad_origins{
+            origin.initial_home=origin.initial_home.filter(|n|simulation.terrains.iter().any(|t|t.node==*n));
+        }
+        simulation.population=xray_alife::population::Population::from_catalog(&simulation,&objects,squad_origins)?;
+        let groups=simulation.population.squads(&simulation);let terrain_state=simulation.population.terrain_states(&simulation);
+        let missing=simulation.agents.iter().filter(|a|simulation.population.canonical(a.seed.id).is_none()).count();
+        let graph_mapped=simulation.agents.iter().filter(|a|simulation.npc_game_vertex(a.seed.id).is_some()).count();
+        println!("XRAY_ALIFE_POPULATION: groups={}; mixed_homes={}; registered_npcs={}; missing_registry={missing}; graph_mapped_npcs={graph_mapped}; terrain_residents={}; vacant_jobs={}",groups.len(),groups.iter().filter(|g|g.mixed_homes).count(),simulation.agents.len()-missing,terrain_state.iter().map(|t|t.residents).sum::<usize>(),terrain_state.iter().map(|t|t.available_jobs).sum::<usize>());
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
         Ok(AlifeData{game,simulation,level_id,objects,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
     }

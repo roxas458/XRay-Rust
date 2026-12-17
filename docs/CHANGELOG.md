@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.65.0 — Native A-Life Simulator & Smart Terrain Architecture (population foundation)
+
+- Link population to canonical object identities, retain squad origins, match vacant jobs without displacing existing valid assignments, support bounded deterministic squad count ranges, integrate the original level cross table and global graph route queries. Five new tests; not run. [A-Life notes](alife-0650.md).
+
 ## 0.64.0 — Native Object Registry, Factory & Spawn Architecture (identity foundation)
 
 - Introduce typed level-local identities and authored attachment validation, use the same parent resolver for inventory import, bind NPCs, expose read-only Lua record lookup and validate restored inventory against the catalog. Five tests added; not run. [Object migration notes](objects-0640.md).
