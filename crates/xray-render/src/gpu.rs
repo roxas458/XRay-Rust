@@ -18,6 +18,7 @@ mod rain;
 mod skinning;
 mod camera_basis;
 mod deferred;
+mod post;
 
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
@@ -163,7 +164,7 @@ impl State {
         let sky=environment.as_mut().and_then(|e|e.take_sky()).and_then(|s|sky::SkyRenderer::new(&device,&queue,config.format,s));
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
-        let deferred=if player.is_some()&&std::env::var("XRAY_DEFERRED").as_deref()==Ok("1"){
+        let deferred=if player.is_some()&&(std::env::var("XRAY_DEFERRED").as_deref()==Ok("1")||std::env::var("XRAY_HDR").as_deref()==Ok("1")){
             device.push_error_scope(wgpu::ErrorFilter::Validation);
             let candidate=deferred::Deferred::new(&device,&camera_layout,&material_layout,&shadow.layout,&shader,config.format,config.width,config.height,&d);
             if let Some(e)=device.pop_error_scope().await{eprintln!("XRAY_DEFERRED: forward fallback: {e}");None}else{candidate}
@@ -309,7 +310,7 @@ impl State {
                 let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred background"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(clear),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
                 if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass);}
             }
-            d.resolve(&mut enc,&view,&self.camera_group,&self.shadow.group);
+            d.resolve(&mut enc,&view,&self.camera_group,&self.shadow.group,&self.queue);
         }
         {
             let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("model preview"),

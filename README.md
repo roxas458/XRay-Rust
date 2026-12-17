@@ -336,3 +336,7 @@ Opt-in experimental deferred opaque rendering with a bounded G-buffer and shared
 Optional XRAY_LOCAL_SHADOWS=1 adds one bounded spotlight shadow map to either lighting path.
 
 Optional XRAY_PARALLAX=1 enables declared material height offsets; detail sampling fades with projected footprint.
+
+## 0.45.0 — Native HDR Rendering & Advanced Post-Processing
+
+Optional XRAY_HDR=1 enables deferred opaque HDR lighting, GPU exposure adaptation, quarter-resolution bloom and tone mapping. Forward remains default. See [runtime notes](docs/render-0450.md). Manual Windows validation only.

@@ -2,12 +2,14 @@
 use super::{GpuMesh,Mat4,Vertex};
 const FORMATS:[wgpu::TextureFormat;3]=[wgpu::TextureFormat::Rgba16Float,wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureFormat::Rgba8Unorm];
 const BUDGET:u64=64*1024*1024;
+const HDR_BUDGET:u64=96*1024*1024;
 fn bytes(w:u32,h:u32)->u64{u64::from(w).saturating_mul(u64::from(h)).saturating_mul(16)}
 fn fits(w:u32,h:u32,limit:u32)->bool{w>0&&h>0&&w<=limit&&h<=limit&&bytes(w,h)<=BUDGET}
+fn fits_hdr(w:u32,h:u32)->bool{bytes(w,h).saturating_add(super::post::bytes(w,h))<=HDR_BUDGET}
 struct Targets{_textures:[wgpu::Texture;3],views:[wgpu::TextureView;3],group:wgpu::BindGroup}
 pub(super) struct Deferred{
     geometry:wgpu::RenderPipeline,resolve:wgpu::RenderPipeline,layout:wgpu::BindGroupLayout,
-    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,
+    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,last:std::cell::Cell<std::time::Instant>,
 }
 impl Targets{
     fn new(device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView,layout:&wgpu::BindGroupLayout,uniform:&wgpu::Buffer)->Self{
@@ -40,16 +42,21 @@ impl Deferred{
         let empty_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:None,entries:&[]});
         let empty=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&empty_layout,entries:&[]});
         let resolve_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("deferred resolve layout"),bind_group_layouts:&[camera,&empty_layout,shadow,&layout],push_constant_ranges:&[]});
+        let post=if std::env::var("XRAY_HDR").as_deref()==Ok("1")&&fits_hdr(w,h){Some(super::post::Post::new(device,format,w,h))}else{None};
+        let output=if post.is_some(){wgpu::TextureFormat::Rgba16Float}else{format};
         let resolve=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("deferred light resolve"),layout:Some(&resolve_layout),
-            vertex:wgpu::VertexState{module:shader,entry_point:"vs_resolve",buffers:&[]},fragment:Some(wgpu::FragmentState{module:shader,entry_point:"fs_resolve",targets:&[Some(wgpu::ColorTargetState{format,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
+            vertex:wgpu::VertexState{module:shader,entry_point:"vs_resolve",buffers:&[]},fragment:Some(wgpu::FragmentState{module:shader,entry_point:if post.is_some(){"fs_resolve_hdr"}else{"fs_resolve"},targets:&[Some(wgpu::ColorTargetState{format:output,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
         let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:128,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
-        Some(Self{geometry,resolve,layout,empty,uniform,targets})
+        println!("XRAY_HDR: enabled={}",post.is_some());
+        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,last:std::cell::Cell::new(std::time::Instant::now())})
     }
     pub fn resize(&mut self,device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView)->bool{
         if !fits(w,h,device.limits().max_texture_dimension_2d){return false;}
-        self.targets=Targets::new(device,w,h,depth,&self.layout,&self.uniform);true
+        if self.post.is_some()&&!fits_hdr(w,h){return false;}
+        self.targets=Targets::new(device,w,h,depth,&self.layout,&self.uniform);
+        if let Some(p)=self.post.as_mut(){p.resize(device,w,h);}true
     }
     pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4){
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&[vp.inverse().to_cols_array(),vp.to_cols_array()]));
@@ -62,9 +69,13 @@ impl Deferred{
         for m in meshes{pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);count+=1;triangles+=u64::from(m.count)/3;}
         (count,triangles)
     }
-    pub fn resolve(&self,encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup){
-        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred resolve"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
+    pub fn resolve(&self,encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup,queue:&wgpu::Queue){
+        let target=self.post.as_ref().map_or(view,|p|p.view());
+        {
+        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred resolve"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:target,resolve_target:None,ops:wgpu::Operations{load:if self.post.is_some(){wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load},store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
         pass.set_pipeline(&self.resolve);pass.set_bind_group(0,camera,&[]);pass.set_bind_group(1,&self.empty,&[]);pass.set_bind_group(2,shadow,&[]);pass.set_bind_group(3,&self.targets.group,&[]);pass.draw(0..3,0..1);
+        }
+        if let Some(p)=&self.post{let now=std::time::Instant::now();let dt=now.duration_since(self.last.replace(now)).as_secs_f32();p.draw(encoder,queue,view,dt);}
     }
 }
 #[cfg(test)]

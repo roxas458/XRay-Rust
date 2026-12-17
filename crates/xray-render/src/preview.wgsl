@@ -194,7 +194,7 @@ struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
     let p=vec2<f32>(f32((id<<1u)&2u),f32(id&2u));
     return vec4<f32>(p*2.0-vec2<f32>(1.0),0.0,1.0);
 }
-@fragment fn fs_resolve(@builtin(position) pixel:vec4<f32>)->@location(0) vec4<f32>{
+fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     let coord=vec2<i32>(pixel.xy);
     let z=textureLoad(g_depth,coord,0);
     if z>=1.0 {discard;}
@@ -211,7 +211,7 @@ struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
     var rgb=shade_surface(a.rgb,normal,n.w,a.a,flags.x*2.0,world);
     // Initial bounded highlight shoulder on opaque geometry only. This is
     // not a full scene HDR target, exposure or post-processing chain.
-    rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));
+    if !hdr {rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));}
     if flags.y>0.5 {
         let depth=(resolve_camera.vp*vec4<f32>(world,1.0)).w;
         let fog=smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(depth,0.0))*atmosphere.fog.w;
@@ -219,3 +219,6 @@ struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
     }
     return vec4<f32>(rgb,1.0);
 }
+
+@fragment fn fs_resolve(@builtin(position) pixel:vec4<f32>)->@location(0) vec4<f32>{return resolve_surface(pixel,false);}
+@fragment fn fs_resolve_hdr(@builtin(position) pixel:vec4<f32>)->@location(0) vec4<f32>{return resolve_surface(pixel,true);}
