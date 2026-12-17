@@ -17,9 +17,11 @@ impl Video{
         if self.failed{return;}
         match &mut self.source{
             crate::video::MenuVideo::Native(v)=>{
-                let target=(elapsed*v.fps).floor() as usize;
-                if target<=self.last{return;}
-                self.last+=1;
+                let now=std::time::Instant::now();
+                if now<self.next{return;}
+                let period=std::time::Duration::from_secs_f64(1./v.fps.clamp(1.,120.));
+                self.next=now+period;
+                self.last=self.last.saturating_add(1);
                 match v.next_frame(){Ok(p)=>self.texture.set(egui::ColorImage::from_rgba_unmultiplied([v.width as usize,v.height as usize],&p),egui::TextureOptions::LINEAR),Err(e)=>{eprintln!("XRAY_MENU_VIDEO: {e}");self.failed=true;}}
             },
             crate::video::MenuVideo::Preview(c)=>{
@@ -132,12 +134,17 @@ impl Skin{
     pub fn menu(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let canvas=ctx.screen_rect();
         let layout=self.layout("ui_mm_main",canvas)?;
+        let canvas=if layout.source.contains("ui_mm_main_16")||canvas.width()/canvas.height().max(1.)<=1.45{canvas}else{
+            // Avoid stretching the 4:3 layout when a widescreen XML is absent.
+            let width=(canvas.height()*4./3.).min(canvas.width());
+            egui::Rect::from_center_size(canvas.center(),Vec2::new(width,canvas.height()))
+        };
         let main=p.screen==Screen::Main;
         let difficulty=p.screen==Screen::Difficulty;
         let has_save=m.save_labels.iter().any(Option::is_some);
         let (page,entries)=layout.page(main,difficulty,has_save,m.health<=0.)?;
         let controls=entries.iter().map(|e|(e,if difficulty{difficulty_kind(&e.name)}else{kind(&e.name)})).collect::<Vec<_>>();
-        let has_art=layout.pictures.iter().any(|p|self.picture(p).is_some());
+        let has_art=layout.pictures.iter().any(|p|!layout.moving_art(p)&&self.picture(p).is_some());
         if controls.is_empty()||!has_art{return None;}
         let enabled=|k:Option<&str>|match k{
             Some("resume"|"save")=>!main&&!difficulty,
@@ -166,7 +173,9 @@ impl Skin{
         let mut actions=Vec::new();
         let mut activate=None;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
-            let _=self.backgrounds(ui,"ui_mm_main",canvas);
+            for pic in layout.pictures.iter().filter(|pic|!layout.moving_art(pic)){
+                if let Some((tex,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(tex.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+            }
             let mut responses=Vec::new();
             for (index,((entry,k),row)) in controls.iter().zip(&rows).enumerate(){
                 let rect=place(canvas,*row);

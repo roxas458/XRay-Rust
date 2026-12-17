@@ -51,7 +51,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_UI_MOUNT: textures={}; ui_dds={}",mounted.iter().filter(|p|norm(p).ends_with(".dds")).count(),mounted.iter().filter(|p|norm(p).starts_with("textures\\ui\\")&&norm(p).ends_with(".dds")).count());
     println!("XRAY_UI_STAGE: bitmap_font");
     // Resolve only the declared menu font, no fabricated glyphs.
-    let font_names=catalog.layouts.values().filter_map(|l|l.font.clone()).collect::<std::collections::BTreeSet<_>>();
+    let font_names=catalog.layouts.values().flat_map(|l|l.font.iter().chain(l.page_styles.values().filter_map(|s|s.font.as_ref()))).cloned().collect::<std::collections::BTreeSet<_>>();
     for font in font_names.iter().take(8){
         let alias=install.font_texture(font).unwrap_or_else(|_|font.clone());
         let alias=norm(&alias);
@@ -115,7 +115,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     let mut images=BTreeMap::new();let mut bytes=0usize;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
     // Menu first, then the remaining HUD and panel resources.
-    let menu=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
+    let mut menu=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
+    menu.extend(catalog.fonts.values().map(|f|f.texture.clone()));
+    if let Some(cursor)=catalog.sprites.get("retail_cursor"){menu.insert(cursor.texture.clone());}
     if catalog.sprites.values().any(|s|s.texture==icon_path)&&!wanted.iter().any(|s|s==icon_path){wanted.push(icon_path.to_owned());}
     for extra in [catalog.menu_font.as_ref().map(|f|f.texture.clone()),catalog.map.as_ref().map(|m|m.texture.clone()),catalog.sprites.get("retail_cursor").map(|s|s.texture.clone())].into_iter().flatten(){
         if !wanted.contains(&extra){wanted.push(extra);}
@@ -129,7 +131,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         let parsed=install.read(actual,128*1024).and_then(|b|String::from_utf8(b).map_err(|e|e.to_string())).and_then(|s|xray_rust::ui::retail::Sequence::parse(&s));
         match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
     }
-    for frame in seq_frames{if !wanted.contains(&frame){wanted.push(frame);}}
+    for frame in seq_frames{menu.insert(frame.clone());if !wanted.contains(&frame){wanted.push(frame);}}
+    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path{1}else{2});
     for path in wanted.into_iter().take(128){
         let actual=index.ui_texture(&path).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{

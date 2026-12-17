@@ -150,8 +150,8 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if tag=="shniaga_wnd"{l.menu=r;}
             if tag=="buttons_region"{l.menu=r;l.row_gap=attr(n,"vert_interval").unwrap_or(0.).clamp(0.,40.);}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
-                if let Some(reference)=t.text().or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
-                    if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity});}
+                if let Some(reference)=t.text().filter(|s|!s.trim().is_empty()).or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
+                    if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity:(u16::from(opacity)*u16::from(attr(t,"a").or_else(||attr(t,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8)/255) as u8});}
                 }
             }
         }
@@ -254,7 +254,7 @@ pub fn menu_audio(text:&str)->Result<(Vec<String>,Option<String>),String>{
     let s=wrapped(text)?;let doc=Document::parse(&s).map_err(|e|e.to_string())?;
     let Some(n)=doc.descendants().find(|n|n.has_tag_name("menu_sound"))else{return Ok((vec![],None));};
     let read=|n:Node<'_, '_>|n.text().or_else(||n.attribute("name")).or_else(||n.attribute("file")).map(str::trim).filter(|s|!s.is_empty()&&s.len()<256&&!s.contains(':')&&!s.contains("..")).map(str::to_owned);
-    Ok((n.children().filter(|n|n.has_tag_name("menu_music")).filter_map(read).take(16).collect(),n.children().find(|n|n.has_tag_name("whell_click")).and_then(read)))
+    Ok((n.children().filter(|n|n.has_tag_name("menu_music")).filter_map(read).take(16).collect(),n.children().find(|n|matches!(n.tag_name().name(),"whell_click"|"wheel_click"|"menu_click")).and_then(read)))
 }
 #[cfg(test)]
 mod fidelity_tests{

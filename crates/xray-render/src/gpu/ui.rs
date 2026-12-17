@@ -156,17 +156,24 @@ impl GameUi{
         }
         if let Some(menu)=&self.menu_audio{
             let active=self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Loading;
-            let changed=before!=self.panels.screen||!actions.is_empty();
+            let changed=before!=self.panels.screen||!actions.is_empty()||self.panels.menu_sound;
             if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed);}
             else{
                 if !self.menu_audio_attempted&&active&&(menu.music.is_some()||menu.click.is_some()){self.menu_audio_attempted=true;self.menu_output=xray_audio::playback::Audio::new().ok();}
                 if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.settings.volume)*0.45);}
             }
         }
+        self.panels.menu_sound=false;
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
             let result=match action{
                 Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
+                Action::LoadLatest=>{
+                    match xray_ui::slots::latest(&self.config.path,|slot|self.save_labels.get(slot).is_some_and(Option::is_some)){
+                        Some(slot)=>if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)},
+                        None=>Err("No valid XRay-Rust save".into()),
+                    }
+                },
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
                 Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
