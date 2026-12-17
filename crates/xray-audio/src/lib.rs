@@ -45,13 +45,18 @@ fn decode_bounded(bytes:Vec<u8>,max_frames:usize)->Result<StaticSoundData,String
     if sound.sample_rate==0||sound.sample_rate>192_000||sound.frames.is_empty()||sound.frames.len()>max_frames{return Err("decoded sound exceeds budget".into());}
     Ok(sound)
 }
+/// Cheap range rejection before allocating a spatial emitter. Unknown listener
+/// position preserves playback during initialization.
+pub(crate) fn in_listener_range(listener:Option<[f32;3]>,source:[f32;3],range:f32)->bool{
+    listener.is_none_or(|p|p.iter().zip(source).map(|(a,b)|(*a-b).powi(2)).sum::<f32>()<range*range)
+}
 pub struct Bank{clips:BTreeMap<String,StaticSoundData>,bytes:usize,budget:usize}
 impl Bank{
     pub fn new(budget:usize)->Self{Self{clips:BTreeMap::new(),bytes:0,budget:budget.min(64*1024*1024)}}
     pub fn insert(&mut self,key:String,data:StaticSoundData)->Result<(),String>{
         if self.clips.contains_key(&key){return Ok(());}
         let cost=std::mem::size_of_val(data.frames.as_ref());
-        if self.clips.len()>=256||self.bytes+cost>self.budget{return Err("audio cache budget exceeded".into());}
+        if cost==0||data.sample_rate==0||data.sample_rate>192_000||self.clips.len()>=256||cost>self.budget.saturating_sub(self.bytes){return Err("audio cache budget exceeded".into());}
         self.bytes+=cost;self.clips.insert(key,data);Ok(())
     }
     pub fn get(&self,key:&str)->Option<&StaticSoundData>{self.clips.get(key)}
@@ -74,6 +79,11 @@ impl Footsteps{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn spatial_range_rejects_only_known_inaudible_sources(){
+        assert!(in_listener_range(None,[100.,0.,0.],5.));
+        assert!(in_listener_range(Some([0.;3]),[3.,0.,4.],6.));
+        assert!(!in_listener_range(Some([0.;3]),[3.,0.,4.],5.));
+    }
     #[test]fn menu_decode_still_rejects_bad_ogg(){assert!(decode_menu(vec![0;30]).is_err());}
     #[test]fn rejects_bad_ogg(){assert!(decode(vec![0;30]).is_err());assert!(decode(b"OggS".to_vec()).is_err());}
     #[test]fn footsteps_ground_only(){let mut f=Footsteps::default();assert!(!f.update([0.;3],true));assert!(!f.update([0.5,0.,0.],true));assert!(f.update([1.,0.,0.],true));assert!(!f.update([2.,0.,0.],false));}

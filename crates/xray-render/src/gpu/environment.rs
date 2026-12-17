@@ -55,7 +55,8 @@ impl EnvironmentView{
         self.advance_with_surface(dt,eye,yaw,feet,grounded,||None);
     }
     pub fn advance_with_surface(&mut self,dt:f32,eye:[f32;3],yaw:f32,feet:[f32;3],grounded:bool,material:impl FnOnce()->Option<u16>){
-        if !dt.is_finite()||dt<0.{return;}
+        if !dt.is_finite()||dt<0.||eye.iter().any(|v|!v.is_finite())||!yaw.is_finite(){return;}
+        let dt=dt.min(0.25);
         self.observer=eye;self.clock.advance(dt);
         let sample=self.sample();
         if let Some(audio)=self.audio.as_mut(){
@@ -99,7 +100,7 @@ impl EnvironmentView{
     pub(super) fn seconds(&self)->f32{self.clock.seconds()}
     pub(super) fn cycle_name(&self)->&str{&self.cycle.name}
     pub(super) fn restore_time(&mut self,time:f32)->Result<(),String>{self.clock.restore_seconds(time)?;self.ambient.reset();self.steps=Footsteps::default();self.surface_steps.reset();self.timer=0.;Ok(())}
-    pub(super) fn set_volume(&mut self,volume:f32){self.volume=volume.clamp(0.,1.);}
+    pub(super) fn set_volume(&mut self,volume:f32){if volume.is_finite(){self.volume=volume.clamp(0.,1.);}}
 }
 
 impl EnvironmentView{

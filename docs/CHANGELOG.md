@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.7 — Advanced Physics, Collision & Audio Stability
+
+- Reject obstructed NPC capsule updates, validate crowd and overlap inputs, synchronize restored player proxies, remove obsolete object colliders, bound weather interpolation and ambient scheduling, and skip inaudible spatial voices. Eight new regression fixtures; consolidated validation pending. [Notes](stability-0807.md).
+
 ## 0.80.6 — Advanced Rendering, Lighting & Graphics Stability
 
 - Depth-coherent opaque snapshots, conservative visibility fallback, consistent local-light ranking, safer shadow and atmosphere inputs, sky blending and bounded water reflection work. Five new regression fixtures; compilation, shader validation and retail GPU measurements deferred. [Notes](stability-0806.md).

@@ -36,8 +36,8 @@ impl Cycle{
         if norm>0.0001{for x in &mut direction{*x/=norm;}}else{direction=[0.,-1.,0.];}
         let color=|a,b|vec_lerp(a,b,f).map(|x|x.clamp(0.,2.));
         Sample{sky:color(a.sky,b.sky),fog:color(a.fog,b.fog),ambient:color(a.ambient,b.ambient),hemi:color(a.hemi,b.hemi),sun:color(a.sun,b.sun),direction,
-            fog_density:lerp(a.fog_density,b.fog_density,f).clamp(0.,1.),
-            fog_distance:lerp(a.fog_distance,b.fog_distance,f).clamp(10.,10000.),rain:lerp(a.rain,b.rain,f).clamp(0.,1.),sun_shafts:lerp(a.sun_shafts.clamp(0.,4.),b.sun_shafts.clamp(0.,4.),f),key:if f<0.5{prev}else{next},previous:prev,next,blend:f,clouds:std::array::from_fn(|i|lerp(a.clouds[i],b.clouds[i],f).clamp(0.,2.))}
+            fog_density:lerp(a.fog_density.clamp(0.,1.),b.fog_density.clamp(0.,1.),f),
+            fog_distance:lerp(a.fog_distance.clamp(10.,10000.),b.fog_distance.clamp(10.,10000.),f),rain:lerp(a.rain.clamp(0.,1.),b.rain.clamp(0.,1.),f),sun_shafts:lerp(a.sun_shafts.clamp(0.,4.),b.sun_shafts.clamp(0.,4.),f),key:if f<0.5{prev}else{next},previous:prev,next,blend:f,clouds:std::array::from_fn(|i|lerp(a.clouds[i],b.clouds[i],f).clamp(0.,2.))}
     }
 }
 pub struct Clock{seconds:f32,rate:f32}
@@ -64,6 +64,15 @@ mod tests{
         assert_eq!(c.sample(3600.).sun_shafts,0.);
         let mut invalid=key(0.,0.);invalid.sun_shafts=f32::NAN;
         assert!(Cycle::new("x".into(),vec![invalid,key(3600.,1.)]).is_err());
+    }
+    #[test]fn extreme_finite_weather_inputs_do_not_overflow(){
+        let mut a=key(0.,0.);let mut b=key(43200.,1.);
+        a.fog_distance=-f32::MAX;b.fog_distance=f32::MAX;
+        a.rain=-f32::MAX;b.rain=f32::MAX;
+        let c=Cycle::new("x".into(),vec![a,b]).unwrap();
+        assert_eq!(c.sample(0.).fog_distance,10.);
+        assert_eq!(c.sample(21600.).fog_distance,5005.);
+        assert_eq!(c.sample(21600.).rain,0.5);
     }
     #[test]fn midpoint(){let c=Cycle::new("x".into(),vec![key(0.,0.),key(43200.,1.)]).unwrap();assert_eq!(c.sample(21600.).sky,[0.5;3]);}
     #[test]fn midnight(){let c=Cycle::new("x".into(),vec![key(3600.,1.),key(82800.,0.)]).unwrap();assert_eq!(c.sample(0.).rain,0.5);}
@@ -105,7 +114,7 @@ pub fn local_sample(mut s:Sample,p:[f32;3],mods:&[LocalEnvironment])->Sample{
     let mut colors=[s.fog,s.sky,s.ambient,s.hemi];
     for m in mods.iter().take(4096){
         let w=m.weight(p);if w<=0.{continue;}
-        for (i,(flag,value)) in [(1,m.distance),(4,m.density)].into_iter().enumerate(){
+        for (i,(flag,value)) in [(1,m.distance.clamp(10.,10000.)),(4,m.density.clamp(0.,1.))].into_iter().enumerate(){
             if m.flags&flag!=0{sums[i]+=value*w;weights[i]+=w;}
         }
         for (i,(flag,value)) in [(2,m.fog),(16,m.sky),(8,m.ambient),(32,m.hemi)].into_iter().enumerate(){

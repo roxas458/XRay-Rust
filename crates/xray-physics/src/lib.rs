@@ -25,6 +25,7 @@ pub struct CollisionWorld {
     pub rejected:usize,
 }
 fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
+fn valid_box(min:[f32;3],max:[f32;3])->bool{finite(min)&&finite(max)&&(0..3).all(|i|min[i]<=max[i])}
 impl CollisionWorld {
     pub fn new(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>)->Result<Self,String>{Self::new_with_sectors(vertices,faces,Vec::new())}
     pub fn new_with_sectors(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>,sectors:Vec<u16>)->Result<Self,String>{
@@ -119,7 +120,7 @@ impl CollisionWorld {
         let fraction=fraction.clamp(0.,1.);
         let error=moved-delta*fraction;
         if vector![error.x,0.,error.z].norm()>0.05||error.y.abs()>(if grounded{0.25}else{0.05}){return 0.;}
-        if fraction>0.999{1.}else{fraction}
+        fraction
     }
     /// Local foot contact ray without player capsule-clearance requirement.
     /// No long-range floor snapping or steep surface contacts.
@@ -168,6 +169,8 @@ impl Player{
         let shape=capsule(height);let position=pose(self.feet,height);
         let mut horizontal=vector![input.move_x,0.,input.move_z];
         if !horizontal.iter().all(|v|v.is_finite()){horizontal=Vector::zeros();}
+        let peak=horizontal.x.abs().max(horizontal.z.abs());
+        if peak>1.{horizontal/=peak;}
         if horizontal.norm_squared()>1.{horizontal=horizontal.normalize();}
         if let Some(p)=self.condition{self.condition_flags.update(p,self.vitals.stamina());if self.condition_flags.cant_walk{horizontal=Vector::zeros();}}
         let moving=horizontal.norm_squared()>0.01&&self.vitals.health()>0.;
@@ -282,7 +285,14 @@ impl CollisionWorld{
             true
         }else{false}
     }
+    /// Remove an obsolete object proxy and invalidate cached NPC support.
+    pub fn remove_object(&mut self,h:ObjectCollider)->bool{
+        let mut islands=IslandManager::new();
+        if self.colliders.remove(h.0,&mut islands,&mut self.bodies,false).is_none(){return false;}
+        self.static_revision=self.static_revision.wrapping_add(1);self.queries.update(&self.colliders);true
+    }
     pub fn player_overlaps_box(&self,p:&Player,min:[f32;3],max:[f32;3])->bool{
+        if !valid_box(min,max)||!finite(p.feet){return false;}
         let height=if p.crouched{CROUCH}else{STAND};
         let lo=[p.feet[0]-RADIUS-GAP,p.feet[1]-GAP,p.feet[2]-RADIUS-GAP];
         let hi=[p.feet[0]+RADIUS+GAP,p.feet[1]+height+GAP,p.feet[2]+RADIUS+GAP];
@@ -295,6 +305,17 @@ mod object_tests{
     #[test]fn invalid_box(){
         let mut w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
         assert!(w.add_object_box([0.;3],[0.;3]).is_err());
+    }
+    #[test]fn removed_object_invalidates_queries_and_handle(){
+        let mut w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
+        let h=w.add_object_box([0.,1.,0.],[1.,2.,1.]).unwrap();
+        let rev=w.static_revision;assert!(w.remove_object(h));assert_ne!(w.static_revision,rev);
+        assert!(!w.set_object_enabled(h,true));assert!(!w.remove_object(h));
+    }
+    #[test]fn reversed_overlap_bounds_are_rejected(){
+        let w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
+        let p=Player::new([0.;3]);
+        assert!(!w.player_overlaps_box(&p,[0.1,0.,0.],[-0.1,1.,0.]));
     }
     #[test]fn box_toggle(){
         let mut w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
@@ -313,7 +334,7 @@ impl Session{
     pub fn restore(&mut self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
         self.validate_restore(feet,health,stamina)?;
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.vertical=0.;self.player.grounded=false;self.player.crouched=false;
-        self.accumulator=0.;self.pending_jump=false;Ok(())
+        self.accumulator=0.;self.pending_jump=false;self.world.sync_player(feet,false);Ok(())
     }
 }
 
@@ -329,7 +350,7 @@ impl Session{
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;
         self.player.vertical=0.;self.player.grounded=false;self.player.crouched=crouched;
         self.player.condition_flags=Default::default();if let Some(p)=self.player.condition{self.player.condition_flags.update(p,stamina);}
-        self.accumulator=0.;self.pending_jump=false;Ok(())
+        self.accumulator=0.;self.pending_jump=false;self.world.sync_player(feet,crouched);Ok(())
     }
 }
 #[cfg(test)]

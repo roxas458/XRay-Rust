@@ -12,7 +12,7 @@ impl CollisionWorld{
     pub fn npc_count(&self)->usize{self.npc.actors.len()}
     pub fn npc_body_count(&self)->usize{self.npc.actors.values().filter(|b|self.bodies.get(b.body).is_some_and(|r|r.is_kinematic())).count()}
     pub fn npc_overlaps_box(&self,min:[f32;3],max:[f32;3])->bool{
-        if !finite(min)||!finite(max){return false;}
+        if !valid_box(min,max){return false;}
         self.npc.actors.values().any(|b|{
             let p=b.state.feet;let lo=[p[0]-RADIUS-GAP,p[1]-GAP,p[2]-RADIUS-GAP];
             let hi=[p[0]+RADIUS+GAP,p[1]+STAND+GAP,p[2]+RADIUS+GAP];
@@ -47,7 +47,8 @@ impl CollisionWorld{
             if !finite(anchor)||!seen.insert(id){continue;}
             // Reuse a stationary grounded contact until non-character geometry changes.
             if self.npc.actors.get(&id).is_some_and(|b|b.static_revision==self.static_revision&&b.state.grounded&&b.state.vertical==0.&&b.state.anchor==anchor){continue;}
-            let mut state=self.npc_contact(id).unwrap_or(NpcContact{anchor,feet:[anchor[0],anchor[1]+GAP*2.,anchor[2]],vertical:0.,grounded:false});
+            let previous=self.npc_contact(id);
+            let mut state=previous.unwrap_or(NpcContact{anchor,feet:[anchor[0],anchor[1]+GAP*2.,anchor[2]],vertical:0.,grounded:false});
             if (state.anchor[1]-anchor[1]).abs()>0.35||(state.anchor[0]-anchor[0]).hypot(state.anchor[2]-anchor[2])>2.{
                 state.feet=anchor;state.feet[1]+=GAP*2.;state.vertical=0.;state.grounded=false;
             }
@@ -74,7 +75,13 @@ impl CollisionWorld{
                 next=state.feet[1]+moved;
             }
             let candidate=[anchor[0],next,anchor[2]];
-            if self.clear_static(candidate,STAND){state.feet[1]=next;}else{state.vertical=0.;state.grounded=false;}
+            if self.clear_static(candidate,STAND){state.feet[1]=next;}else if let Some(old)=previous.filter(|p|self.clear_static(p.feet,STAND)){
+                // Keep the last collision-free contact; retry the graph anchor next sync.
+                state.feet=old.feet;state.vertical=0.;state.grounded=false;
+            }else{
+                // Do not register a capsule embedded in solid geometry.
+                seen.remove(&id);continue;
+            }
             if let Some(body)=self.npc.actors.get_mut(&id){
                 if body.state.feet!=state.feet{if let Some(rb)=self.bodies.get_mut(body.body){rb.set_position(pose(state.feet,STAND),false);dirty=true;}}
                 body.state=state;body.static_revision=self.static_revision;
@@ -106,6 +113,19 @@ mod tests{
         assert_eq!(w.npc.actors[&7].static_revision,w.static_revision);
         let rev=w.static_revision;assert!(w.set_object_enabled(h,true));assert_eq!(w.static_revision,rev);
         assert!(w.set_object_enabled(h,false));assert_ne!(w.static_revision,rev);
+    }
+    #[test]fn obstructed_anchor_keeps_clear_contact_and_rejects_new_capsule(){
+        let mut w=floor();w.sync_npcs([(7,[0.,0.,0.])],0.1);
+        let before=w.npc_contact(7).unwrap().feet;
+        w.add_object_box([1.,0.,-1.],[3.,3.,1.]).unwrap();
+        w.sync_npcs([(7,[2.,0.,0.]),(8,[2.,0.,0.])],0.1);
+        assert_eq!(w.npc_contact(7).unwrap().feet,before);
+        assert!(w.npc_contact(8).is_none());assert_eq!(w.npc_body_count(),1);
+    }
+    #[test]fn restored_player_proxy_is_available_immediately(){
+        let mut s=Session::new(floor(),&[[0.,0.,0.]]).unwrap();
+        s.restore_pose([2.,0.05,0.],1.,1.,false).unwrap();
+        assert!(s.world.npc_edge_fraction([1.,0.,0.],[2.,0.,0.])<0.6);
     }
     #[test]fn registry_keeps_handle_and_removes_offline(){
         let mut w=floor();w.sync_npcs([(7,[1.,0.,0.])],0.1);

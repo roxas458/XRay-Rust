@@ -20,7 +20,7 @@ impl Scheduler{
     fn between(&mut self,r:[f32;2])->f32{r[0]+(r[1]-r[0])*self.unit()}
     pub fn reset(&mut self){self.channels.clear();}
     pub fn advance(&mut self,dt:f32,eye:[f32;3],desired:&[Channel],mut cached:impl FnMut(&str)->bool)->Vec<Event>{
-        if !dt.is_finite()||dt<0.||eye.iter().any(|v|!v.is_finite()){return vec![];}
+        if !dt.is_finite()||dt<0.||eye.iter().any(|v|!v.is_finite()||v.abs()>1.0e6){return vec![];}
         let mut keep=BTreeSet::new();
         for c in desired.iter().filter(|c|c.valid()).take(32){
             if !keep.insert(c.name.clone()){continue;}
@@ -29,17 +29,18 @@ impl Scheduler{
         }
         self.channels.retain(|name,_|keep.contains(name));
         let mut ready=Vec::new();
-        for (name,(_,wait)) in &mut self.channels{*wait-=dt.min(0.25);if *wait<=0.{ready.push((name.clone(),*wait));}}
+        for (name,(_,wait)) in &mut self.channels{*wait=(*wait-dt.min(0.25)).max(-3600.);if *wait<=0.{ready.push((name.clone(),*wait));}}
         let mut out=Vec::new();
         ready.sort_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         for (name,_) in ready.into_iter().take(4){
             let Some((c,_))=self.channels.remove(&name)else{continue;};
             let wait=self.between(c.repeat).max(0.25);
-            let available=c.sounds.iter().filter(|s|cached(s)).collect::<Vec<_>>();
-            if !available.is_empty(){
-                let pick=(self.unit()*available.len() as f32) as usize;
+            let mut available=[0usize;64];let mut count=0;
+            for (i,s) in c.sounds.iter().enumerate(){if cached(s){available[count]=i;count+=1;}}
+            if count>0{
+                let pick=(self.unit()*count as f32) as usize;
                 let angle=self.unit()*std::f32::consts::TAU;let radius=self.between(c.distance);
-                out.push(Event{sound:available[pick.min(available.len()-1)].to_string(),position:[eye[0]+radius*angle.cos(),eye[1],eye[2]+radius*angle.sin()],max_distance:(c.distance[1]*2.).clamp(2.,600.)});
+                out.push(Event{sound:c.sounds[available[pick.min(count-1)]].clone(),position:[eye[0]+radius*angle.cos(),eye[1],eye[2]+radius*angle.sin()],max_distance:(c.distance[1]*2.).clamp(2.,600.)});
             }
             self.channels.insert(name,(c,wait));
         }
@@ -61,6 +62,12 @@ impl Scheduler{
         let b=s.advance(0.25,[0.;3],&channels,|_|true);
         assert_eq!(a.len(),4);assert_eq!(b.len(),4);
         assert!(a.iter().all(|e|b.iter().all(|f|f.sound!=e.sound)));
+    }
+    #[test]fn only_cached_variants_are_chosen(){
+        let mut s=Scheduler::default();let mut c=channel("a",0.);
+        c.sounds=vec!["missing".into(),"cached".into(),"absent".into()];
+        let events=s.advance(0.25,[0.;3],&[c],|k|k=="cached");
+        assert_eq!(events.len(),1);assert_eq!(events[0].sound,"cached");
     }
     #[test]fn removed_channels_and_missing_clips_do_not_emit(){
         let mut s=Scheduler::default();assert!(s.advance(0.1,[0.;3],&[channel("a",0.)],|_|false).is_empty());
