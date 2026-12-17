@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.56.2-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.56.3-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.56.2:** 0.56.0 compiled and ran on retail CoP 1.6.02, including Zaton, NPCs and GPU timestamp queries (24.0–34.1 FPS interval reports on GeForce 920MX, Deferred + HDR, 1920×1027). The accumulated 0.56.1–0.56.2 source changes target terrain, NPC identity/dialogues, UI and unnecessary CPU/GPU work without reducing graphics quality ([notes](docs/retail-0562.md)). These newer revisions have not been compiled or retail-tested.
+> **Development status — 0.56.3:** 0.56.0 compiled and ran on retail CoP 1.6.02, including Zaton and GPU timestamp queries (24.0–34.1 FPS interval reports on GeForce 920MX, Deferred + HDR, 1920×1027). Accumulated 0.56.1–0.56.3 changes improve material fidelity, HDR, water, NPC identity/dialogues and CPU/GPU efficiency without lowering default quality ([notes](docs/retail-0563.md)). New revisions have not been compiled or retail-tested.
 
 ## Features
 
@@ -65,7 +65,7 @@ The UI uses resources from the user's installation. Some controls are still nati
 
 Open [Windows x64 validation](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and select a **successful** run for the version you want. Download its experimental Windows x64 artifact and extract it to a writable folder.
 
-The 0.56.2 artifact is available only after that revision successfully compiles and passes CI.
+The 0.56.3 artifact is available only after that revision successfully compiles and passes CI.
 
 ### 2. Provide the original game
 
@@ -89,7 +89,7 @@ $Cycle = "<weather-cycle-from-list>"
 .\xray-rust.exe play-session $Game zaton low $Cycle 18 session.xrsave
 ```
 
-The session startup code presents the main menu before loading the level. This is the intended launch procedure, not a verified 0.56.2 playthrough. Start with low quality and the default Forward renderer; switch to experimental graphics modes after checking stability.
+The session startup code presents the main menu before loading the level. This is the intended launch procedure, not a verified 0.56.3 playthrough. Start with low quality and the default Forward renderer; switch to experimental graphics modes after checking stability.
 
 ### Controls
 

@@ -446,10 +446,10 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
                 let n=h.xyz/h.w;
                 let u=vec2<f32>(n.x*0.5+0.5,0.5-n.y*0.5);
                 if any(u<=vec2<f32>(0.0))||any(u>=vec2<f32>(1.0))||n.z<0.0||n.z>1.0{break;}
-                let sample=textureLoad(opaque_snapshot,clamp(vec2<i32>(u*vec2<f32>(size)),vec2<i32>(0),size-vec2<i32>(1)),0);
-                if sample.a>65000.0{break;}
-                let error=h.w-sample.a;
-                if error<0.0{lo=mid;}else if error<0.35+mid*0.06{hi=mid;refined=sample;refined_uv=u;}else{break;}
+                let hit_sample=textureLoad(opaque_snapshot,clamp(vec2<i32>(u*vec2<f32>(size)),vec2<i32>(0),size-vec2<i32>(1)),0);
+                if hit_sample.a>65000.0{break;}
+                let error=h.w-hit_sample.a;
+                if error<0.0{lo=mid;}else if error<0.35+mid*0.06{hi=mid;refined=hit_sample;refined_uv=u;}else{break;}
             }
             let edge=min(min(refined_uv.x,1.0-refined_uv.x),min(refined_uv.y,1.0-refined_uv.y));
             let confidence=smoothstep(0.0,0.08,edge)*(1.0-smoothstep(12.0,25.0,hi));

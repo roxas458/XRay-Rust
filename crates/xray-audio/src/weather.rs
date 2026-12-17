@@ -104,11 +104,17 @@ pub fn local_sample(mut s:Sample,p:[f32;3],mods:&[LocalEnvironment])->Sample{
     s.fog_distance=(sums[0]/weights[0]).clamp(10.,10000.);
     s.fog_density=(sums[1]/weights[1]).clamp(0.,1.);
     for (i,c) in colors.iter_mut().enumerate(){for v in c{*v=(*v/weights[i+2]).clamp(0.,2.);}}
-    [s.fog,s.sky,s.ambient,s.hemi]=colors;
+    s.fog=colors[0];s.sky=colors[1];s.ambient=colors[2];s.hemi=colors[3];
     s
 }
 #[cfg(test)]
 mod local_tests{
     use super::*;
+    #[test]fn local_blend_respects_independent_flags(){
+        let s=Sample{sky:[0.5;3],fog:[0.4;3],fog_density:0.2,fog_distance:200.,ambient:[0.2;3],hemi:[0.3;3],sun:[1.;3],direction:[0.,-1.,0.],rain:0.,key:0,previous:0,next:1,blend:0.,clouds:[1.;4]};
+        let m=LocalEnvironment{position:[0.;3],radius:10.,power:1.,distance:100.,fog:[0.;3],density:0.8,ambient:[0.6;3],sky:[1.;3],hemi:[0.;3],flags:1|8};
+        let r=local_sample(s,[0.;3],&[m]);
+        assert_eq!(r.fog_distance,150.);assert_eq!(r.ambient,[0.4;3]);assert_eq!(r.fog,s.fog);assert_eq!(r.fog_density,s.fog_density);assert_eq!(r.hemi,s.hemi);assert_eq!(r.sky,s.sky);
+    }
     #[test]fn distance_weight(){let m=LocalEnvironment{position:[0.;3],radius:10.,power:1.,distance:100.,fog:[0.;3],density:0.,ambient:[0.;3],sky:[0.;3],hemi:[0.;3],flags:1};assert_eq!(m.weight([5.,0.,0.]),0.5);assert_eq!(m.weight([11.,0.,0.]),0.);}
 }

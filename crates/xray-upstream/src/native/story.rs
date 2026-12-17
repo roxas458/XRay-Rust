@@ -139,10 +139,13 @@ mod dialogue_include_tests{
 }
 
 fn character_id(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'.'||b==b'@')}
-fn insert_unique<T>(map:&mut BTreeMap<String,T>,ambiguous:&mut std::collections::BTreeSet<String>,id:&str,value:T){
+fn insert_unique<T:PartialEq>(map:&mut BTreeMap<String,T>,ambiguous:&mut std::collections::BTreeSet<String>,id:&str,value:T){
     if !character_id(id)||ambiguous.contains(id){return;}
-    if map.contains_key(id){map.remove(id);ambiguous.insert(id.to_owned());}
-    else{map.insert(id.to_owned(),value);}
+    // Identical declarations can occur in mounted/expanded resources.
+    // Only conflicting authored values are ambiguous.
+    if let Some(old)=map.get(id){
+        if old!=&value{map.remove(id);ambiguous.insert(id.to_owned());}
+    }else{map.insert(id.to_owned(),value);}
 }
 impl Installation{
     /// Resolve explicit or previously selected authored character IDs.
@@ -202,6 +205,12 @@ impl Installation{
 #[cfg(test)]
 mod binding_import_tests{
     use super::*;
+    #[test]fn identical_character_records_keep_binding(){
+        let mut m=BTreeMap::new();let mut a=std::collections::BTreeSet::new();
+        insert_unique(&mut m,&mut a,"npc",vec!["intro","trade"]);
+        insert_unique(&mut m,&mut a,"npc",vec!["intro","trade"]);
+        assert_eq!(m.get("npc"),Some(&vec!["intro","trade"]));assert!(a.is_empty());
+    }
     #[test]fn ambiguous_character_is_removed(){
         let mut m=BTreeMap::new();let mut a=std::collections::BTreeSet::new();
         insert_unique(&mut m,&mut a,"npc","first");insert_unique(&mut m,&mut a,"npc","second");insert_unique(&mut m,&mut a,"npc","third");
