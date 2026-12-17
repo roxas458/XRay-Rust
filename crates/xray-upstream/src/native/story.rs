@@ -165,43 +165,18 @@ impl Installation{
     /// Import start_dialog then actor_dialog, never guessed dialogue names.
     pub fn npc_dialogue_bindings(&self,profiles:&BTreeMap<u32,(String,String)>)->xray_script::dialogue::Bindings{
         use std::collections::BTreeSet;
-        let mut characters=BTreeMap::<String,Vec<String>>::new();let mut aliases=BTreeMap::<String,String>::new();
-        let mut ambiguous_chars=BTreeSet::new();let mut ambiguous_profiles=BTreeSet::new();let mut bytes=0usize;
-        let mut paths=self.mounted_paths().into_iter().filter(|p|{let n=norm(p);n.starts_with("configs\\gameplay\\")&&n.ends_with(".xml")&&(leaf(&n).starts_with("character_desc")||leaf(&n).starts_with("npc_profile"))}).collect::<Vec<_>>();
-        paths.sort();paths.dedup();
-        for path in paths.into_iter().take(128){
-            let Ok(data)=self.read(&path,8*1024*1024)else{continue;};
-            bytes+=data.len();if bytes>32*1024*1024{break;}
-            let doc=match self.character_document(&path,&data){Ok(v)=>v,Err(e)=>{eprintln!("XRAY_NPC_DIALOGUE_XML_SKIP: {path}: {e}");continue;}};
-            for c in doc.elements_named("specific_character"){
-                let Some(id)=c.find_attribute("id")else{continue;};
-                let mut seen=BTreeSet::new();
-                let ids=c.children_named("start_dialog").chain(c.children_named("actor_dialog")).map(|v|v.get_text().trim()).filter(|v|character_id(v)&&seen.insert((*v).to_owned())).take(64).map(str::to_owned).collect();
-                insert_unique(&mut characters,&mut ambiguous_chars,id,ids);
-            }
-            for c in doc.elements_named("character"){
-                let Some(id)=c.find_attribute("id")else{continue;};
-                let choices=c.children_named("specific_character").map(|v|v.get_text().trim()).collect::<Vec<_>>();
-                if choices.len()==1&&character_id(choices[0]){insert_unique(&mut aliases,&mut ambiguous_profiles,id,choices[0].to_owned());}
-            }
-        }
+        let catalog=self.character_catalog();
         let mut out=xray_script::dialogue::Bindings::default();let mut needed=BTreeSet::new();
         let mut missing=0;let mut empty=0;let mut alias_hits=0;
         for (npc,(specific,profile)) in profiles.iter().take(128){
             let specific=specific.trim().trim_matches('"');let profile=profile.trim().trim_matches('"');
-            let ids=characters.get(specific).or_else(||{
-                if !specific.is_empty(){return None;}
-                // Only fall back to an exact authored profile alias when the
-                // specific identifier is absent, never when it has no dialogs.
-                let ids=aliases.get(profile).and_then(|id|characters.get(id)).or_else(||characters.get(profile));
-                if ids.is_some(){alias_hits+=1;}ids
-            });
-            let Some(ids)=ids else{missing+=1;continue;};
+            let Some(ids)=catalog.dialogues(specific,profile)else{missing+=1;continue;};
+            if specific.is_empty(){alias_hits+=1;}
             if ids.is_empty(){empty+=1;continue;}
             needed.extend(ids.iter().cloned());out.by_npc.insert(*npc,ids.clone());
         }
-        println!("XRAY_NPC_DIALOGUE_ID_AUDIT: unmatched={missing}; empty={empty}; exact_profile_fallbacks={alias_hits}; ambiguous={}",ambiguous_chars.len());
-        println!("XRAY_NPC_DIALOGUE_RESOLUTION: profiles={}; matched_npcs={}; requested_dialogs={}; character_records={}",profiles.len(),out.by_npc.len(),needed.len(),characters.len());
+        println!("XRAY_NPC_DIALOGUE_ID_AUDIT: unmatched={missing}; empty={empty}; exact_profile_fallbacks={alias_hits}; ambiguous={}",catalog.conflicts);
+        println!("XRAY_NPC_DIALOGUE_RESOLUTION: profiles={}; matched_npcs={}; requested_dialogs={}; character_records={}",profiles.len(),out.by_npc.len(),needed.len(),catalog.len());
         if needed.is_empty(){return out;}
         // Parse each candidate once; retain only required IDs. Conflicting
         // definitions from different files are removed rather than selected.

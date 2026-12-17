@@ -38,15 +38,17 @@ impl Installation{
         use xray_game::objects::{ObjectId,Parent};
         let mut owners=BTreeMap::<ObjectId,Owner>::new();
         let mut actor_position=None;
+        let actor=objects.unique_root_actor();println!("XRAY_INVENTORY_ACTOR: root={actor:?}");
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let class=o.inherited.get_class();
             let key=ObjectId::Placed(i as u32);
-            if objects.parent(key)!=Some(Parent::Root)||objects.packet(h.id)!=Some(key){continue;}
+            if objects.parent(key)!=Some(Parent::Root){continue;}
             let pos=[h.position.x,h.position.y,h.position.z];
             if class==AlifeClass::SeActor{
-                if actor_position.is_none(){actor_position=Some(pos);owners.insert(key,Owner::Player);inventory.set_actor_object(i as u32);if let Some(t)=o.inherited.get_trader(){inventory.set_initial_money(u64::from(t.money).min(1_000_000_000))?;}}
+                if actor==Some(key){actor_position=Some(pos);owners.insert(key,Owner::Player);inventory.set_actor_object(i as u32);if let Some(t)=o.inherited.get_trader(){inventory.set_initial_money(u64::from(t.money).min(1_000_000_000))?;}}
                 continue;
             }
+            if objects.packet(h.id)!=Some(key){continue;}
             let kind=match class{AlifeClass::CseAlifeInventoryBox=>HolderKind::Container,AlifeClass::CseAlifeTrader=>HolderKind::Trader,_=>continue};
             let id=i as u32;
             let owner=if kind==HolderKind::Container{Owner::Container(id)}else{Owner::Trader(id)};
@@ -75,7 +77,7 @@ impl Installation{
         use xray_game::inventory::retail::{supplies,Factors,TradePolicy};
         let mut supplied=0usize;let mut unsupported=0usize;let mut policies=0usize;
         // Exact character supplies (no random profile inference). Scan mounted XML once.
-        let character_supplies=self.explicit_supply_catalog();
+        let characters=self.character_catalog();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let Some(owner)=owners.get(&ObjectId::Placed(i as u32)).copied()else{continue;};
             let pos=[h.position.x,h.position.y,h.position.z];
@@ -86,8 +88,7 @@ impl Installation{
                 if let Some(t)=o.inherited.get_trader(){
                     let explicit=t.specific_character.trim().trim_matches('"');
                     let profile=t.character_profile.trim().trim_matches('"');
-                    let specific=if explicit.is_empty(){character_supplies.1.get(profile).map(String::as_str).unwrap_or("")}else{explicit};
-                    if let Some(text)=character_supplies.0.get(specific){
+                    if let Some(text)=characters.supplies(explicit,profile){
                         let (rows,n)=supplies(text);unsupported+=n;
                         for (section,count) in rows{let v=wanted.entry(section).or_default();*v=(*v+count).min(64);}
                     }
@@ -139,29 +140,6 @@ mod tests{
 }
 
 impl Installation{
-    fn explicit_supply_catalog(&self)->(BTreeMap<String,String>,BTreeMap<String,String>){
-        fn add(map:&mut BTreeMap<String,String>,bad:&mut BTreeSet<String>,key:&str,value:String){
-            if bad.contains(key){return;}
-            if map.get(key).is_some_and(|v|v!=&value){map.remove(key);bad.insert(key.to_owned());}else{map.insert(key.to_owned(),value);}
-        }
-        let mut supplies=BTreeMap::new();let mut aliases=BTreeMap::new();let mut bad=BTreeSet::new();let mut bad_alias=BTreeSet::new();let mut total=0usize;
-        let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
-            let p=p.replace('/',"\\").to_ascii_lowercase();p.starts_with("configs\\gameplay\\")&&p.ends_with(".xml")&&(p.contains("character_desc")||p.contains("npc_profile"))
-        }).collect::<Vec<_>>();paths.sort();
-        for path in paths.into_iter().take(128){
-            let Ok(bytes)=self.read(&path,8*1024*1024)else{continue;};total+=bytes.len();if total>32*1024*1024{break;}
-            let Ok(doc)=self.character_document(&path,&bytes)else{continue;};
-            for c in doc.elements_named("specific_character"){
-                if let (Some(id),Some(s))=(c.find_attribute("id"),c.children_named("supplies").next()){
-                    add(&mut supplies,&mut bad,id,s.get_text().to_owned());
-                }
-            }
-            for c in doc.elements_named("character"){
-                let Some(id)=c.find_attribute("id")else{continue;};let mut rows=c.children_named("specific_character");
-                if let Some(s)=rows.next(){if rows.next().is_none(){add(&mut aliases,&mut bad_alias,id,s.get_text().trim().to_owned());}}
-            }
-        }(supplies,aliases)
-    }
     /// Original UI atlas coordinates only; independent of gameplay definitions.
     pub fn item_icon_cells(&self,sections:&[String])->Result<BTreeMap<String,[u32;4]>,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;

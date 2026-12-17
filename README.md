@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.70.1-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.71.0-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.70.1:** Compilation hotfix for the native trader-rule import (E0308). Windows compilation, tests and interactive retail validation remain pending. [Validation notes](docs/validation-0700.md).
+> **Development status — 0.71.0:** Shared native character catalog, legacy XML compatibility and actor identity recovery. 0.70.1 compiled and loaded Zaton in a user test, but original campaign behavior remains incomplete. This revision requires a new build and retail validation. [Migration notes](docs/characters-0710.md).
 
 ## Features
 
@@ -65,7 +65,7 @@ The UI uses resources from the user's installation. Some controls are still nati
 
 Open [Windows x64 validation](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and select a **successful** run for the version you want. Download its experimental Windows x64 artifact and extract it to a writable folder.
 
-The 0.62.0 artifact is available only after a successful manual validation run for that revision.
+Download the artifact only from a successful manual validation run for the desired revision.
 
 ### 2. Provide the original game
 
@@ -89,7 +89,7 @@ $Cycle = "<weather-cycle-from-list>"
 .\xray-rust.exe play-session $Game zaton low $Cycle 18 session.xrsave
 ```
 
-The session startup code presents the main menu before loading the level. This is the intended launch procedure, not a verified 0.62.0 playthrough. Start with low quality and the default Forward renderer; switch to experimental graphics modes after checking stability.
+The session startup code presents the main menu before loading the level. This is the intended launch procedure, not a verified full campaign playthrough. Start with low quality and the default Forward renderer; switch to experimental graphics modes after checking stability.
 
 ### Controls
 
@@ -138,7 +138,7 @@ Built with Rust, wgpu/WGSL, Rapier, Lua bindings, Kira and egui. The optional na
 | Core resource and gameplay architecture | Experimental implementation |
 | Modern rendering & lighting (0.42–0.49) | Experimental implementation |
 | Retail UI reconstruction (0.50–0.55) | Integrated in source |
-| Windows 0.62.0 compilation & retail testing | Next priority |
+| Windows 0.71.0 compilation & retail testing | Next priority |
 | Full campaign compatibility and remaining gameplay mechanics | In development |
 | Additional games and platforms | Planned |
 

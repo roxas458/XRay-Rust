@@ -37,23 +37,76 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
         }
     }
 }
+/// Strip complete comments before expanding includes. Decorative double
+/// dashes are common in retail data; comments never carry authored fields.
+/// Preserve protected tokens and reject unterminated XML tokens.
+fn strip_character_comments(mut text:&str)->Result<(String,usize),String>{
+    let mut out=String::with_capacity(text.len());let mut repaired=0;
+    while let Some(at)=text.find('<'){
+        out.push_str(&text[..at]);text=&text[at..];
+        if let Some(body)=text.strip_prefix("<!--"){
+            let end=body.find("-->").ok_or("unclosed character XML comment")?;
+            let comment=&body[..end];if comment.contains("--")||comment.ends_with('-'){repaired+=1;}
+            out.push(' ');for c in comment.chars(){if c=='\n'{out.push(c);}}
+            text=&body[end+3..];
+        }else if text.starts_with("<![CDATA[")||text.starts_with("<?"){
+            let (prefix,end)=if text.starts_with("<![CDATA["){(9,"]]>")}else{(2,"?>")};
+            let stop=text[prefix..].find(end).ok_or("unclosed character XML token")?+prefix+end.len();
+            out.push_str(&text[..stop]);text=&text[stop..];
+        }else{out.push('<');text=&text[1..];}
+    }
+    out.push_str(text);Ok((out,repaired))
+}
 impl Installation{
+    fn character_source(&self,path:&str,data:&[u8])->Result<String,String>{
+        let source=XmlEngineSource::decode(data).map_err(err)?;
+        let (source,n)=strip_character_comments(&source)?;
+        if n>0{println!("XRAY_CHARACTER_XML_RECOVERY: {path}; invalid_comments={n}");}
+        Ok(source)
+    }
     /// Apply the same bounded gameplay include resolution for character
     /// definitions and dialogue binding. Do not silently drop malformed files.
     pub(super) fn character_document(&self,path:&str,data:&[u8])->Result<XmlDocument,String>{
-        let source=XmlEngineSource::decode(data).map_err(err)?;
+        let source=self.character_source(path,data)?;
         if !source.lines().any(|l|l.trim_start().starts_with("#include")){return parse_xml(&source).map(|(d,_)|d);}
         let logical=path.replace('/',"\\").to_ascii_lowercase();
         let expanded=super::story::expand_dialog(&logical,&mut |p|{
-            if p==logical{Ok(source.clone())}else{XmlEngineSource::decode(&self.read(p,8*1024*1024)?).map_err(err)}
+            if p==logical{Ok(source.clone())}else{self.character_source(p,&self.read(p,8*1024*1024)?)}
         },&mut Default::default(),&mut 0,0)?;
         parse_xml(&expanded).map(|(d,_)|d)
     }
 }
+type VisualCatalog=(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>,BTreeMap<String,xray_alife::character::Identity>,BTreeMap<String,xray_alife::character::Requirements>);
+#[derive(Clone,Debug,PartialEq,Eq,Default)]
+struct CharacterExtras{supplies:Option<String>,dialogues:Vec<String>}
+/// One immutable source of authored identities and their associated data.
+pub(super) struct CharacterCatalog{
+    visuals:VisualCatalog,
+    extras:BTreeMap<String,CharacterExtras>,
+    conflicting_profiles:std::collections::BTreeSet<String>,
+    pub conflicts:usize,
+}
+impl CharacterCatalog{
+    fn exact(&self,specific:&str,profile:&str)->Option<&CharacterExtras>{
+        let specific=specific.trim().trim_matches('"');let profile=profile.trim().trim_matches('"');
+        if !specific.is_empty(){return self.extras.get(specific);}
+        if self.conflicting_profiles.contains(profile){return None;}
+        let id=self.visuals.2.get(profile).map_or(profile,String::as_str);
+        self.extras.get(id)
+    }
+    pub fn supplies(&self,specific:&str,profile:&str)->Option<&str>{self.exact(specific,profile)?.supplies.as_deref()}
+    pub fn dialogues(&self,specific:&str,profile:&str)->Option<&Vec<String>>{Some(&self.exact(specific,profile)?.dialogues)}
+    pub fn len(&self)->usize{self.extras.len()}
+}
 /// Profiles can refer to a specific-character ID instead of containing a
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
+    pub(super) fn character_catalog(&self)->&CharacterCatalog{self.characters.get_or_init(||self.build_character_catalog())}
     pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>,BTreeMap<String,xray_alife::character::Identity>,BTreeMap<String,xray_alife::character::Requirements>){
+        self.character_catalog().visuals.clone()
+    }
+    fn build_character_catalog(&self)->CharacterCatalog{
+        let mut extras=BTreeMap::<String,CharacterExtras>::new();let mut loaded=0usize;let mut skipped=0usize;
         let mut requirements=BTreeMap::new();let mut records=BTreeMap::new();let mut conflicting=std::collections::BTreeSet::new();
         let mut record_classes=BTreeMap::<String,Vec<String>>::new();
         let mut profile_records=BTreeMap::<String,(Vec<String>,xray_alife::character::Requirements,Option<String>)>::new();
@@ -61,15 +114,16 @@ impl Installation{
         let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::<String,Vec<String>>::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
-            p.starts_with("configs\\gameplay\\")&&p.ends_with(".xml")&&(p.contains("character_desc")||p.contains("npc_profile"))
+            let leaf=p.rsplit('\\').next().unwrap_or("");p.starts_with("configs\\gameplay\\")&&leaf.ends_with(".xml")&&(leaf.starts_with("character_desc")||leaf.starts_with("npc_profile"))
         }).collect::<Vec<_>>();
-        paths.sort();
+        paths.sort();paths.dedup();
         for path in paths.into_iter().take(128){
-            let Ok(bytes)=self.read(&path,8*1024*1024) else{continue;};
-            used+=bytes.len();if used>32*1024*1024{break;}
+            let bytes=match self.read(&path,8*1024*1024){Ok(v)=>v,Err(e)=>{eprintln!("XRAY_CHARACTER_XML_SKIP: {path}: {e}");skipped+=1;continue;}};
+            used+=bytes.len();if used>32*1024*1024{eprintln!("XRAY_CHARACTER_XML_BUDGET: {path}");break;}
             let doc=match self.character_document(&path,&bytes){
-                Ok(doc)=>doc,Err(e)=>{eprintln!("XRAY_CHARACTER_XML_SKIP: {path}: {e}");continue;}
+                Ok(doc)=>doc,Err(e)=>{eprintln!("XRAY_CHARACTER_XML_SKIP: {path}: {e}");skipped+=1;continue;}
             };
+            loaded+=1;
             println!("XRAY_CHARACTER_XML: {path}; specific={}; profiles={}",doc.elements_named("specific_character").count(),doc.elements_named("character").count());
             for c in doc.elements_named("specific_character"){
                 let Some(id)=c.find_attribute("id").filter(|s|!s.trim().is_empty())else{continue;};
@@ -84,12 +138,15 @@ impl Installation{
                     visual:field("visual"),mechanic:field("mechanic_mode").is_some_and(|v|v=="1"),npc_config:field("npc_config"),
                 };
                 let mut names=c.children_named("class").flat_map(|c|class_names(c.get_text())).collect::<Vec<_>>();names.sort();names.dedup();
-                if records.get(id).is_some_and(|old|old!=&record)||record_classes.get(id).is_some_and(|old|old!=&names){
-                    records.remove(id);visuals.remove(id);record_classes.remove(id);conflicting.insert(id.to_owned());continue;
+                let mut seen=std::collections::BTreeSet::new();
+                let dialogues=c.children_named("start_dialog").chain(c.children_named("actor_dialog")).map(|v|v.get_text().trim()).filter(|v|!v.is_empty()&&v.len()<=256&&v.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'.'|b'@'))&&seen.insert((*v).to_owned())).take(64).map(str::to_owned).collect();
+                let extra=CharacterExtras{supplies:field("supplies"),dialogues};
+                if records.get(id).is_some_and(|old|old!=&record)||record_classes.get(id).is_some_and(|old|old!=&names)||extras.get(id).is_some_and(|old|old!=&extra){
+                    records.remove(id);visuals.remove(id);record_classes.remove(id);extras.remove(id);conflicting.insert(id.to_owned());continue;
                 }
                 if let Some(v)=&record.visual{visuals.insert(id.to_owned(),v.clone());}
                 record_classes.insert(id.to_owned(),names);
-                records.insert(id.to_owned(),record);
+                records.insert(id.to_owned(),record);extras.insert(id.to_owned(),extra);
             }
             for c in doc.elements_named("character"){
                 let Some(id)=c.find_attribute("id").filter(|v|!v.trim().is_empty())else{continue;};
@@ -126,7 +183,9 @@ impl Installation{
             pool.sort();pool.dedup();
             if !pool.is_empty(){pools.insert(profile,pool);}
         }
-        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles,records,requirements)
+        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());
+        println!("XRAY_CHARACTER_CATALOG: files={loaded}; skipped={skipped}; specific={}; conflicts={}; profile_conflicts={}",extras.len(),conflicting.len(),conflicting_profiles.len());
+        CharacterCatalog{visuals:(visuals,pools,profiles,records,requirements),extras,conflicting_profiles,conflicts:conflicting.len()}
     }
 }
 fn insert_profile_record<T:PartialEq>(records:&mut BTreeMap<String,T>,conflicts:&mut std::collections::BTreeSet<String>,id:&str,record:T){
@@ -163,6 +222,23 @@ mod tests{
         let selected=(0..32).filter_map(|id|select("class",id)).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(selected.len(),3);assert_eq!(select("class",17),select("class",17));
         assert!(select("missing",0).is_none());
+    }
+    #[test]fn retail_character_comment_recovery(){
+        let input="<root><!-- -----\n#include \"ignored.xml\"\n----- --><specific_character id='named'><visual>model</visual><supplies>[spawn]\nfood=1</supplies></specific_character></root>";
+        let (clean,n)=strip_character_comments(input).unwrap();assert_eq!(n,1);assert!(!clean.contains("#include"));
+        let (doc,_)=parse_xml(&clean).unwrap();let c=doc.elements_named("specific_character").next().unwrap();assert_eq!(c.find_attribute("id"),Some("named"));assert_eq!(c.children_named("visual").next().unwrap().get_text(),"model");
+    }
+    #[test]fn character_comment_protected_tokens(){
+        let (clean,n)=strip_character_comments("<root><![CDATA[<!-- -- >]]><?x test?><!-- valid --><x/></root>").unwrap();
+        assert_eq!(n,0);assert!(clean.contains("<![CDATA[<!-- -- >]]>"));assert!(clean.contains("<?x test?>"));assert!(!clean.contains("valid"));
+        assert!(strip_character_comments("<root><!-- not closed").is_err());assert!(parse_xml("<root><broken></root>").is_err());
+    }
+    #[test]fn catalog_exact_identity_shared_by_supplies_and_dialogues(){
+        let mut c=CharacterCatalog{visuals:Default::default(),extras:Default::default(),conflicting_profiles:Default::default(),conflicts:0};
+        c.visuals.2.insert("profile".into(),"named".into());
+        c.extras.insert("named".into(),CharacterExtras{supplies:Some("[spawn]\nfood=1".into()),dialogues:vec!["hello".into()]});
+        assert_eq!(c.supplies("","profile"),Some("[spawn]\nfood=1"));assert_eq!(c.dialogues("named","profile").unwrap(),&vec!["hello".to_owned()]);
+        assert!(c.supplies("missing","profile").is_none());c.conflicting_profiles.insert("profile".into());assert!(c.dialogues("","profile").is_none());assert!(c.dialogues("named","profile").is_some());
     }
     #[test]fn ampersands(){assert_eq!(repair_xml("A & B &amp; &#65; &#x41;"),("A &amp; B &amp; &#65; &#x41;".into(),1));}
     #[test]fn protected(){let s="<!-- & --> <![CDATA[A & B]]> <?x & ?>";assert_eq!(repair_xml(s),(s.into(),0));}

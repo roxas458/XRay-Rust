@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.71.0 — Native Character Catalog & Original XML Compatibility
+
+- Shared per-installation Rust catalog for identities, visuals, dialogue lists and authored supplies. Normalize complete comments before character XML includes; recover unique root actor independently of its packet ID. Four regression fixtures added; build and retail validation pending. [Migration notes](characters-0710.md).
+
 ## 0.70.1 — Windows compilation hotfix
 
 - Fix both E0308 errors in native trader LTX rule import: convert borrowed section keys to owned `String` keys and explicitly type the map. Retain the existing trade-factor parsing and disabled-rule behavior. Based on [failed Windows validation](https://github.com/roxas458/XRay-Rust/actions/runs/50071590286); retry and tests pending.

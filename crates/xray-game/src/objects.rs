@@ -81,6 +81,11 @@ impl Catalog{
     pub fn unresolved_parents(&self)->usize{self.records.values().filter(|r|r.authored_parent==Parent::Unresolved).count()}
     pub fn record(&self,id:ObjectId)->Option<&Record>{self.records.get(&id)}
     pub fn packet(&self,id:u16)->Option<ObjectId>{self.packets.get(&id).copied()}
+    /// Identify a unique authored root actor independently of packet aliases.
+    pub fn unique_root_actor(&self)->Option<ObjectId>{
+        let mut rows=self.records.iter().filter(|(id,r)|matches!(id,ObjectId::Placed(_))&&r.class==Class::Actor&&r.authored_parent==Parent::Root).map(|(id,_)|*id);
+        let id=rows.next()?;if rows.next().is_some(){None}else{Some(id)}
+    }
     pub fn story(&self,id:u32)->Option<ObjectId>{self.stories.get(&id).copied()}
     pub fn npc(&self,id:u32)->Option<ObjectId>{self.npcs.get(&id).copied()}
     pub fn parent(&self,id:ObjectId)->Option<Parent>{self.record(id).map(|r|r.authored_parent)}
@@ -136,6 +141,10 @@ impl Catalog{
 mod tests{
     use super::*;
     fn row(i:u32,packet:u16,parent:Option<u16>,class:Class)->SpawnRow{SpawnRow{index:i,packet_id:packet,spawn_id:0,parent_packet:parent,story_id:None,section:"test".into(),name:"test".into(),class}}
+    #[test]fn root_actor_does_not_require_packet_identity(){
+        let c=Catalog::from_rows([row(2,u16::MAX,None,Class::Actor),row(3,u16::MAX,None,Class::Npc)]).unwrap();assert_eq!(c.unique_root_actor(),Some(ObjectId::Placed(2)));assert_eq!(c.packet(u16::MAX),None);
+        let c=Catalog::from_rows([row(2,7,None,Class::Actor),row(3,8,None,Class::Actor)]).unwrap();assert_eq!(c.unique_root_actor(),None);
+    }
     #[test]fn identity_namespaces_and_binding(){
         let mut c=Catalog::from_rows([row(2,7,None,Class::Npc),row(3,8,None,Class::Squad)]).unwrap();
         assert_eq!(c.bind_npc(32,"test",Some(2),None).unwrap(),ObjectId::Placed(2));
