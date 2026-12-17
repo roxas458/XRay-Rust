@@ -351,7 +351,7 @@ impl ResourceIndex{
             if !key.starts_with("textures\\")||!key.ends_with(".ini"){return None;}
             let stem=key.rsplit('\\').next()?.trim_end_matches(".ini");let stem=canonical(stem);
             let mut rank=None;
-            for (i,a) in aliases.iter().enumerate(){let a=canonical(a);if a.is_empty(){continue;}if stem==a{rank=Some(rank.map_or(i,|r:usize|r.min(i)));}else if let Some(suffix)=stem.strip_prefix(&a).and_then(|v|v.strip_prefix('_')){if !suffix.is_empty()&&suffix.split('_').all(|v|matches!(v,"rus"|"ru"|"eng"|"en"|"cyr"|"cent"|"west"|"800"|"1024"|"1600"|"1920")){let r=2+i;rank=Some(rank.map_or(r,|v|v.min(r)));}}}
+            for (i,a) in aliases.iter().enumerate(){let a=canonical(a);if a.is_empty(){continue;}if stem==a{rank=Some(rank.map_or(i,|r:usize|r.min(i)));}else if let Some(suffix)=stem.strip_prefix(a.as_str()).and_then(|v|v.strip_prefix('_')){if !suffix.is_empty()&&suffix.split('_').all(|v|matches!(v,"rus"|"ru"|"eng"|"en"|"cyr"|"cent"|"west"|"800"|"1024"|"1600"|"1920")){let r=2+i;rank=Some(rank.map_or(r,|v|v.min(r)));}}}
             let rank=rank?;let dds=key.trim_end_matches(".ini").to_owned()+".dds";self.exact(&dds)?;Some((rank,path.clone()))
         }).collect::<Vec<_>>();candidates.sort();candidates.into_iter().take(24).map(|(_,p)|p).collect()
     }

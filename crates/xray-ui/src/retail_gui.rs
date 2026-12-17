@@ -136,16 +136,60 @@ impl Skin{
             }
         }
     }
+    fn sprite_image(&self,reference:&str)->Option<(&TextureHandle,egui::Rect)>{
+        let sprite=self.catalog.sprite(reference,None)?;
+        let (tex,w,h)=self.images.get(&sprite.texture)?;
+        let u=uv(sprite.rect,*w,*h)?;
+        Some((tex,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3]))))
+    }
+    fn button_image(&self,l:&Layout,name:&str,state:&str)->Option<(&TextureHandle,egui::Rect)>{
+        if let Some((tex,uv))=l.states.get(name).and_then(|s|s.get(state)).and_then(|r|self.sprite_image(r)){return Some((tex,uv));}
+        let p=l.pictures.iter().find(|p|p.name==name)?;
+        let suffix=state.strip_prefix("texture").unwrap_or("");
+        let key=format!("{}{suffix}",p.reference);
+        if self.catalog.sprites.contains_key(&key){if let Some(v)=self.sprite_image(&key){return Some(v);}}
+        self.picture(p)
+    }
     fn dialog_button(&self,ui:&mut egui::Ui,l:&Layout,name:&str,rect:egui::Rect,caption:&str,enabled:bool,selected:bool)->bool{
         let response=ui.interact(rect,ui.id().with(("retail_dialog",name)),Sense::click());
         let hot=enabled&&(response.hovered()||selected||response.has_focus());
-        let tint=if !enabled{Color32::from_gray(100)}else if response.is_pointer_button_down_on(){Color32::from_gray(170)}else if hot{Color32::WHITE}else{Color32::from_gray(210)};
-        if let Some((tex,uv))=l.pictures.iter().find(|p|p.name==name).and_then(|p|self.picture(p)){ui.painter().image(tex.id(),rect,uv,tint);}
+        let state=if !enabled{"texture_d"}else if response.is_pointer_button_down_on()||selected{"texture_t"}else if hot{"texture_h"}else{"texture_e"};
+        if let Some((tex,uv))=self.button_image(l,name,state){ui.painter().image(tex.id(),rect,uv,Color32::WHITE);}
         else{ui.painter().rect_filled(rect,1.,if hot{Color32::from_rgb(63,66,50)}else{Color32::from_rgb(36,39,33)});ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(90)));}
         let color=if enabled{Color32::LIGHT_GRAY}else{Color32::GRAY};
-        let size=(rect.height()*0.72).clamp(10.,28.);
+        let size=(rect.height()*0.68).min(rect.width()/(caption.chars().count().max(1) as f32*0.52)).clamp(8.,28.);
         if !self.bitmap_caption_for(ui.painter(),rect.center(),caption,size,color,Some("letterica18")){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,FontId::proportional(size),color);}
         enabled&&response.clicked()
+    }
+    // egui provides input/scrolling, while a resolved retail atlas supplies the visual.
+    fn retail_toggle(&self,ui:&mut egui::Ui,id:&str,label:&str,value:&mut bool){
+        let size=ui.available_width().max(32.);
+        let h=ui.text_style_height(&egui::TextStyle::Body).max(22.)+5.;
+        let (rect,response)=ui.allocate_exact_size(Vec2::new(size,h),Sense::click());
+        if response.clicked(){*value=!*value;}
+        let key=if *value{"ui_checker_t"}else if response.hovered(){"ui_checker_h"}else{"ui_checker_e"};
+        let icon=egui::Rect::from_center_size(rect.left_center()+Vec2::new(h*0.5,0.),Vec2::splat(h*0.72));
+        if let Some((tex,uv))=self.sprite_image(key){ui.painter().image(tex.id(),icon,uv,Color32::WHITE);}
+        else{ui.painter().rect_stroke(icon,1.,egui::Stroke::new(1.,Color32::from_gray(145)));if *value{ui.painter().text(icon.center(),Align2::CENTER_CENTER,"✓",FontId::proportional(h*0.7),Color32::WHITE);}}
+        ui.painter().text(rect.left_center()+Vec2::new(h+5.,0.),Align2::LEFT_CENTER,label,FontId::proportional(h*0.63),if response.hovered(){Color32::WHITE}else{Color32::from_rgb(211,210,194)});
+        let _=id;
+    }
+    fn retail_video_options(&self,ui:&mut egui::Ui,p:&mut Panels){
+        use crate::preferences::{Resolution,Renderer,EFFECTS};
+        let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
+        self.retail_toggle(ui,"vsync",tr("Vertical synchronization","Вертикальная синхронизация"),&mut p.settings.vsync);
+        ui.horizontal(|ui|{
+            ui.label(tr("Resolution","Разрешение"));
+            egui::ComboBox::from_id_source("retail_resolution").selected_text(p.graphics.resolution.label()).show_ui(ui,|ui|{for r in Resolution::ALL{ui.selectable_value(&mut p.graphics.resolution,r,r.label());}});
+        });
+        self.retail_toggle(ui,"fullscreen",tr("Fullscreen","Полноэкранный режим"),&mut p.graphics.fullscreen);
+        ui.horizontal(|ui|{
+            ui.label(tr("Renderer","Режим рендера"));
+            egui::ComboBox::from_id_source("retail_renderer").selected_text(p.graphics.renderer.label()).show_ui(ui,|ui|{for r in Renderer::ALL{ui.selectable_value(&mut p.graphics.renderer,r,r.label());}});
+        });
+        if p.graphics.renderer==Renderer::Forward{ui.label(tr("Additional effects require Deferred.","Для дополнительных эффектов выберите Deferred."));}
+        else{for (i,(_,en,ru)) in EFFECTS.iter().enumerate(){self.retail_toggle(ui,en,tr(en,ru),&mut p.graphics.effects[i]);}}
+        ui.separator();ui.label(tr("Renderer changes apply after restart or next scene.","Графический режим применяется при перезапуске или загрузке сцены."));
     }
     pub fn dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let screen=p.screen;
@@ -170,7 +214,7 @@ impl Skin{
                 let area=place(canvas,l.dialog_anchor("tab_size").unwrap());
                 ui.allocate_ui_at_rect(area,|ui|{
                     ui.set_clip_rect(area);
-                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width((area.width()-16.).max(1.));p.settings_tab(ui);});
+                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width((area.width()-16.).max(1.));let mut style=(*ui.style()).clone();style.text_styles.insert(egui::TextStyle::Body,FontId::proportional((canvas.height()/768.*16.).clamp(12.,24.)));style.visuals.override_text_color=Some(Color32::from_rgb(218,216,199));ui.set_style(style);if p.options_tab==0{self.retail_video_options(ui,p);}else{p.settings_tab(ui);}});
                 });
                 if self.dialog_button(ui,l,"btn_accept",place(canvas,l.dialog_anchor("btn_accept").unwrap()),&loc("ui_mm_apply",tr("Apply","Применить")),true,false){p.accept_settings();actions.push(Action::ApplySettings);}
                 if self.dialog_button(ui,l,"btn_cancel",place(canvas,l.dialog_anchor("btn_cancel").unwrap()),&loc("ui_mm_cancel",tr("Cancel","Отмена")),true,false){p.cancel_settings();}
@@ -349,7 +393,8 @@ impl Skin{
         let radar_rect=radar.map(|r|place(canvas,r)).unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
         let radar_size=radar_rect.width().min(radar_rect.height());
         let radar_rect=egui::Rect::from_center_size(radar_rect.center(),Vec2::splat(radar_size));
-        if self.hud_radar(&painter,radar_rect,m,language){
+        let radar_ready=self.hud_radar(&painter,radar_rect,m,language);
+        if radar_ready{
             if let Some(z)=zone{
                 if let Some(pic)=z.hud_picture(&["background"]).filter(|p|p.rect.w>=16.&&p.rect.h>=16.){
                     if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
@@ -387,13 +432,15 @@ impl Skin{
             let Some(r)=layout.hud_anchor(&[&name])else{continue;};
             let rect=place(canvas,r);
             if let Some((t,uv))=layout.hud_picture(&[&name]).and_then(|p|self.picture(p)){painter.image(t.id(),rect,uv,Color32::WHITE);}
-            else{painter.rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(110)));}
+            else if let Some(pic)=layout.pictures.iter().find(|pic|layout.within(pic,&name)&&pic.name!="counter").and_then(|pic|self.picture(pic)){painter.image(pic.0.id(),rect,pic.1,Color32::WHITE);}
             if let Some(section)=quick.0[slot].as_deref(){
                 let count=m.rows.iter().filter(|r|r.section==section).count();
                 if count>0{if let Some(sprite)=self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())){if let Some((t,w,h))=self.images.get(&sprite.texture){if let Some(u)=uv(sprite.rect,*w,*h){painter.image(t.id(),rect.shrink(2.),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);}}}}
                 painter.text(rect.right_bottom(),Align2::RIGHT_BOTTOM,count.to_string(),FontId::proportional(12.),Color32::WHITE);
             }
-            painter.text(rect.left_top(),Align2::LEFT_TOP,format!("F{}",slot+1),FontId::proportional(11.),Color32::LIGHT_GRAY);
+            let label=format!("F{}",slot+1);let label_name=format!("quick_slot{slot}_text");
+            if let Some(r)=find(&[&label_name]){self.hud_text(&painter,place(canvas,r),&label,Color32::LIGHT_GRAY,"letterica16");}
+            else{painter.text(rect.left_top(),Align2::LEFT_TOP,label,FontId::proportional(11.),Color32::LIGHT_GRAY);}
         }
         if !m.hint.is_empty(){let r=find(&["quick_info","pick_up_item"]).unwrap_or(Rect{x:250.,y:430.,w:524.,h:32.});self.hud_text(&painter,place(canvas,r),&m.hint,Color32::LIGHT_GRAY,"graffiti22");}
         let notice=find(&["messages","messages_wnd","message_log"]).unwrap_or(Rect{x:18.,y:195.,w:360.,h:24.});
