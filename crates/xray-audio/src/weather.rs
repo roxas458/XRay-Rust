@@ -10,7 +10,7 @@ pub struct Sample{
     pub sky:[f32;3],pub fog:[f32;3],pub fog_density:f32,pub fog_distance:f32,
     pub ambient:[f32;3],pub hemi:[f32;3],pub sun:[f32;3],pub direction:[f32;3],pub rain:f32,pub sun_shafts:f32,pub key:usize,pub previous:usize,pub next:usize,pub blend:f32,pub clouds:[f32;4],
 }
-pub struct Cycle{pub name:String,keys:Vec<Keyframe>}
+pub struct Cycle{pub name:String,keys:Vec<Keyframe>,channels:std::collections::BTreeMap<u32,Vec<crate::ambient::Channel>>}
 fn lerp(a:f32,b:f32,t:f32)->f32{a+(b-a)*t}
 fn vec_lerp(a:[f32;3],b:[f32;3],t:f32)->[f32;3]{std::array::from_fn(|i|lerp(a[i],b[i],t))}
 impl Cycle{
@@ -20,9 +20,11 @@ impl Cycle{
             !k.fog_density.is_finite()||!k.fog_distance.is_finite()||!k.rain.is_finite()||!k.sun_shafts.is_finite()||k.sounds.len()>64){return Err("invalid weather cycle".into());}
         keys.sort_by(|a,b|a.time.total_cmp(&b.time));
         if keys.windows(2).any(|w|w[0].time==w[1].time){return Err("duplicate weather time".into());}
-        Ok(Self{name,keys})
+        Ok(Self{name,keys,channels:Default::default()})
     }
     pub fn keys(&self)->&[Keyframe]{&self.keys}
+    pub fn set_channels(&mut self,time:f32,channels:Vec<crate::ambient::Channel>){if self.keys.iter().any(|k|k.time==time){self.channels.insert(time.to_bits(),channels);}}
+    pub fn channels(&self,key:usize)->&[crate::ambient::Channel]{self.keys.get(key).and_then(|k|self.channels.get(&k.time.to_bits())).map_or(&[],Vec::as_slice)}
     pub fn sample(&self,time:f32)->Sample{
         let t=if time.is_finite(){time.rem_euclid(DAY)}else{0.};
         let next=self.keys.partition_point(|k|k.time<=t)%self.keys.len();

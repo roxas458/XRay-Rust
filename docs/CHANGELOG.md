@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.79.0 — Native xrPhysics & xrSound Architecture (materials and ambient scheduling)
+
+- Preserve CFORM material IDs, import validated gamemtl.xr coefficients, apply grounded flotation to kinematic player movement, schedule authored ambient channels independently and improve ranged/menu playback lifecycle. Four regression fixtures; compilation and retail validation pending. [Migration notes](physics-sound-0790.md).
+
 ## 0.78.0 — Native Rendering Architecture & Original Graphics Restoration (visibility and materials)
 
 - Lazy portal projection and coalesced sector traversal, conservative behind-eye rejection, tighter full-detail LOD gap bounds, sector-aware optional texture residency, opt-in alpha-coverage mips for static cutouts, normalized packed local light inputs. Six added regression fixtures; compilation and retail validation pending. [Migration notes](render-0780.md).

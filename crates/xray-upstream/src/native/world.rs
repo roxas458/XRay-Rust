@@ -299,10 +299,18 @@ mod tests{
 
 pub struct CollisionData {
     pub vertices:Vec<[f32;3]>,
-    pub faces:Vec<[u32;3]>,pub sectors:Vec<u16>,
+    pub faces:Vec<[u32;3]>,pub sectors:Vec<u16>,pub materials:Vec<u16>,
     pub candidates:Vec<[f32;3]>,
 }
 impl Installation {
+    pub fn game_materials(&self)->Result<Vec<(u16,[f32;6])>,String>{
+        let file=xrf_gamemtl::GameMtlFile::read_from_bytes(self.read("gamemtl.xr",8*1024*1024)?).map_err(err)?;
+        if file.materials.len()>16384{return Err("game material budget".into());}
+        Ok(file.materials.into_iter().filter_map(|m|{
+            let id=u16::try_from(m.id).ok().filter(|v|*v<16384)?;
+            Some((id,[m.ph_friction,m.ph_damping,m.ph_spring,m.ph_bouncing,m.flotation_factor.unwrap_or(1.),m.sound_occlusion_factor]))
+        }).collect())
+    }
     pub fn load_collision(&self,name:&str)->Result<CollisionData,String>{
         level_name(name)?;
         let base=format!("levels\\{name}");
@@ -316,6 +324,7 @@ impl Installation {
         let vertices=geometry.get_vertices().iter().map(|v|[v.x,v.y,v.z]).collect();
         let faces=geometry.get_faces().iter().map(|f|f.vertices).collect();
         let sectors=geometry.get_faces().iter().map(|f|f.sector).collect();
+        let materials=geometry.get_faces().iter().map(|f|f.material).collect();
         drop(geometry);
         let game=format!("{base}\\level.game");
         let candidates=if self.search.read_size(&game).is_some(){
@@ -324,7 +333,7 @@ impl Installation {
                 Err(e)=>{eprintln!("optional respawn candidates unavailable: {e}");Vec::new()}
             }
         }else{Vec::new()};
-        Ok(CollisionData{vertices,faces,sectors,candidates})
+        Ok(CollisionData{vertices,faces,sectors,materials,candidates})
     }
 }
 

@@ -1,0 +1,12 @@
+# 0.79.0 — Native xrPhysics & xrSound Architecture
+
+Independent Rust implementation. Architecture reference: OpenXRay e973013044fd9afcfa4eb214a811988d14b71a0d, src/xrPhysics/PHCharacter.cpp, src/xrGame/step_manager.cpp; XRF Tools pinned fdf3e918bf42819250881fe12a6335ae63340d9b CFORM, gamemtl and environment readers. Keep Rapier3D and Kira. No original DLLs.
+
+- Preserve authored material IDs through degenerate triangle filtering and resolve the actual nearby ground contact. Add xrf-gamemtl from the existing pinned revision. Import friction, damping, spring, bounce, flotation and sound transmission by library ID; invalid coefficients skipped, duplicate IDs reject library. Grounded player movement uses flotation as a bounded speed multiplier (approximation, not original ODE contact solver). Unknown contacts retain previous speed. No changes to NPC dynamics or passable face filtering; metadata for other coefficients is not yet applied.
+- Schedule validated explicit CoP sound-channel distances and four millisecond periods independently, using bounded deterministic pseudorandom selection and spatial emitters. Keep timers for unchanged channels, cap 32 channels and four events/update; missing cache entries are skipped. Older vector-style configs retain previous flat preview when no valid explicit channel is present. If a mixture of supported and unsupported channels is present, only supported channels play. Distances for attenuation are a preview approximation, not original OGG metadata. Existing weather key selection remains.
+- Reject nonfinite playback coordinates/volume/ranges, stop old menu music on track changes, reset ambient/footstep state on time restore. Existing mounted menu music resolver retained; no new music assets.
+- Four new regression tests: material ID validation, contact material after degenerate filtering, independent timers, missing/removed channels. Not executed.
+
+Remaining: original contact material pairs, dynamic bodies and joints, NPC physical parity, per-material footsteps, sound occlusion and reverb, authored rain/ambient effects, full xrSound emitter priorities and original music sequence, actual campaign validation. No measured performance improvement claimed.
+
+Validation: manual Windows workflow and workspace tests, fresh Zaton session. Inspect XRAY_GAME_MATERIALS and XRAY_AMBIENT_CHANNELS; verify ground contact and movement, audible weather channels, menu transitions and save/load. Last verified build 0.70.1; 0.71–0.79 uncompiled. No automatic dispatch.

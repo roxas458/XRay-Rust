@@ -2,6 +2,7 @@
 use std::{collections::BTreeMap,io::Cursor};
 use kira::sound::static_sound::StaticSoundData;
 pub mod weather;
+pub mod ambient;
 #[cfg(feature="output")]
 pub mod playback;
 

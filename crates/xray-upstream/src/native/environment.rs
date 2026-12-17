@@ -47,13 +47,26 @@ impl Installation{
             matches!(name,"default"|"[default]").then(||catalog.find_cycle("default_clear").filter(valid)).flatten()
         }).ok_or("weather cycle not found; use list-weather")?;
         if cycle.name!=name{println!("XRAY_WEATHER_ALIAS: {name} -> {}",cycle.name);}
-        let mut keys=Vec::new();
+        let mut keys=Vec::new();let mut authored_channels=Vec::new();
         for k in cycle.keyframes.iter().filter(|k|k.time.is_some()){
             let d=WeatherDescriptor::new(k,engine);
-            let mut sounds=Vec::new();
+            let mut sounds=Vec::new();let mut channels=Vec::new();
             if let Some(a)=d.ambient.as_deref().and_then(|n|catalog.find_level_ambient(level,n)){
                 for channel in AmbientKey::list_channels(a,engine){
                     if let Some(c)=catalog.find_sound_channel(channel){
+                        // CoP's explicit millisecond periods. Legacy vector
+                        // forms remain in the existing flat fallback.
+                        use SoundChannelKey as K;
+                        let mut channel_sounds=Vec::new();
+                        for s in c.get_list(K::Sounds){
+                            let s=XrayAssetType::sound_reference_name(s.trim().trim_matches('"'));
+                            if !s.is_empty()&&!channel_sounds.contains(&s)&&channel_sounds.len()<64{channel_sounds.push(s);}
+                        }
+                        if [K::Period0,K::Period1,K::Period2,K::Period3,K::MinDistance,K::MaxDistance].into_iter().all(|k|c.has(k)){
+                            let period=|k|c.get_integer(k,engine) as f32/1000.;
+                            let profile=xray_audio::ambient::Channel{name:c.name.clone(),sounds:channel_sounds,distance:[c.get_number(K::MinDistance,engine),c.get_number(K::MaxDistance,engine)],initial:[period(K::Period0),period(K::Period1)],repeat:[period(K::Period2),period(K::Period3)]};
+                            if profile.valid()&&channels.len()<32{channels.push(profile);}
+                        }
                         for s in c.get_list(SoundChannelKey::Sounds){
                             let s=XrayAssetType::sound_reference_name(s.trim().trim_matches('"'));
                             if !s.is_empty()&&sounds.len()<64&&!sounds.contains(&s){sounds.push(s);}
@@ -61,10 +74,14 @@ impl Installation{
                     }
                 }
             }
+            authored_channels.push((d.time as f32,channels));
             keys.push(Keyframe{time:d.time as f32,sky_texture:d.sky_texture,clouds_texture:d.clouds_texture,clouds:d.clouds_color,sky:d.sky_color,fog:d.fog_color,fog_density:d.fog_density,fog_distance:d.fog_distance,
                 ambient:[d.ambient_color[0],d.ambient_color[1],d.ambient_color[2]],hemi:[d.hemi_color[0],d.hemi_color[1],d.hemi_color[2]],sun:d.sun_color,direction:d.sun_direction.unwrap_or([0.,-1.,0.]),rain:d.rain_density,sun_shafts:d.sun_shafts_intensity,sounds});
         }
-        Cycle::new(cycle.name.clone(),keys)
+        let mut result=Cycle::new(cycle.name.clone(),keys)?;
+        let total=authored_channels.iter().map(|(_,c)|c.len()).sum::<usize>();
+        for (time,channels) in authored_channels{result.set_channels(time,channels);}
+        println!("XRAY_AMBIENT_CHANNELS: authored_keyframe_channels={total}");Ok(result)
     }
 }
 

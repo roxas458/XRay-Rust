@@ -10,13 +10,14 @@ const GAP:f32=0.025;
 const NPC_TAG:u128=0x5852524e5043;
 const PLAYER_TAG:u128=0x585252504c52;
 mod npc;
+pub mod material;
 pub use npc::NpcContact;
 
 pub struct CollisionWorld {
     bodies:RigidBodySet,
     colliders:ColliderSet,
     queries:QueryPipeline,
-    static_mesh:ColliderHandle,face_sectors:Vec<u16>,
+    static_mesh:ColliderHandle,face_sectors:Vec<u16>,face_materials:Vec<u16>,materials:material::Library,
     npc:npc::Registry,static_revision:u64,
     min:[f32;3],
     max:[f32;3],
@@ -27,7 +28,11 @@ fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 impl CollisionWorld {
     pub fn new(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>)->Result<Self,String>{Self::new_with_sectors(vertices,faces,Vec::new())}
     pub fn new_with_sectors(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>,sectors:Vec<u16>)->Result<Self,String>{
+        Self::new_with_materials(vertices,faces,sectors,Vec::new())
+    }
+    pub fn new_with_materials(vertices:Vec<[f32;3]>,faces:Vec<[u32;3]>,sectors:Vec<u16>,materials:Vec<u16>)->Result<Self,String>{
         if !sectors.is_empty()&&sectors.len()!=faces.len(){return Err("collision sector count mismatch".into());}
+        if !materials.is_empty()&&materials.len()!=faces.len(){return Err("collision material count mismatch".into());}
         if vertices.is_empty()||faces.is_empty()||vertices.len()>4_000_000||faces.len()>6_000_000{return Err("collision mesh count outside budget".into());}
         if vertices.iter().any(|&v|!finite(v)){return Err("invalid collision coordinates".into());}
         let mut min=[f32::INFINITY;3];let mut max=[f32::NEG_INFINITY;3];
@@ -37,18 +42,33 @@ impl CollisionWorld {
         }).collect();
         let count=faces.len();
         let mut valid=Vec::with_capacity(count);
-        let mut face_sectors=Vec::new();
+        let mut face_sectors=Vec::new();let mut face_materials=Vec::new();
         for (index,f) in faces.into_iter().enumerate() {
             if f.iter().any(|&i|i as usize>=points.len()){return Err("collision index out of bounds".into());}
             let a=points[f[0] as usize];let b=points[f[1] as usize];let c=points[f[2] as usize];
-            if (b-a).cross(&(c-a)).norm_squared()>1.0e-12{valid.push(f);if let Some(&sector)=sectors.get(index){face_sectors.push(sector);}}
+            if (b-a).cross(&(c-a)).norm_squared()>1.0e-12{valid.push(f);if let Some(&sector)=sectors.get(index){face_sectors.push(sector);}if let Some(&m)=materials.get(index){face_materials.push(m);}}
         }
         let triangles=valid.len();if triangles==0{return Err("no nondegenerate collision faces".into());}
         let bodies=RigidBodySet::new();
         let mut colliders=ColliderSet::new();
         let static_mesh=colliders.insert(ColliderBuilder::trimesh(points,valid).build());
         let mut queries=QueryPipeline::new();queries.update(&colliders);
-        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,npc:Default::default(),static_revision:0,min,max,triangles,rejected:count-triangles})
+        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,face_materials,materials:Default::default(),npc:Default::default(),static_revision:0,min,max,triangles,rejected:count-triangles})
+    }
+    pub fn install_materials(&mut self,library:material::Library){self.materials=library;}
+    /// Short ground query against the real collider, never a texture name.
+    /// Dynamic/door contacts have no CFORM material and return None.
+    pub fn ground_material(&self,feet:[f32;3])->Option<u16>{
+        if !finite(feet)||self.face_materials.is_empty(){return None;}
+        let ray=Ray::new(point![feet[0],feet[1]+0.15,feet[2]],vector![0.,-1.,0.]);
+        let (handle,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.5,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))?;
+        if handle!=self.static_mesh||hit.normal.y<0.65{return None;}
+        let rapier3d::parry::shape::FeatureId::Face(id)=hit.feature else{return None;};
+        let n=self.face_materials.len();let id=id as usize;
+        if id<n.saturating_mul(2){self.face_materials.get(id%n).copied()}else{None}
+    }
+    pub fn ground_speed_factor(&self,feet:[f32;3])->f32{
+        self.ground_material(feet).and_then(|id|self.materials.get(id)).map_or(1.,|m|m.flotation)
     }
     /// Authored CFORM sector at the nearest downward (then upward) hit.
     pub fn camera_sector(&self,origin:[f32;3])->Option<u16>{
@@ -162,7 +182,8 @@ impl Player{
             if jumped{self.vertical=self.condition.map_or(4.5,|p|p.jump_speed);self.grounded=false;}
         }
         self.vertical=(self.vertical-9.81*DT).max(-35.);
-        let desired=horizontal*(speed*DT)+vector![0.,self.vertical*DT,0.];
+        let surface=if self.grounded&&moving{world.ground_speed_factor(self.feet)}else{1.};
+        let desired=horizontal*(speed*DT*surface)+vector![0.,self.vertical*DT,0.];
         let controller=KinematicCharacterController{
             offset:CharacterLength::Absolute(GAP),
             slide:true,
@@ -208,6 +229,14 @@ mod tests{
     fn settled(w:&CollisionWorld)->Player{
         let mut p=Player::new(w.spawn(&[[0.,1.,0.]]).unwrap());
         for _ in 0..120{p.step(w,Input::default());}p
+    }
+    #[test]fn face_material_survives_degenerate_filter(){
+        let mut w=CollisionWorld::new_with_materials(vec![[0.,0.,0.],[0.,0.,2.],[2.,0.,0.]],vec![[0,0,0],[0,1,2]],vec![99,7],vec![123,5]).unwrap();
+        let m=material::Surface{friction:1.,damping:1.,spring:1.,bounce:0.1,flotation:0.5,sound_transmission:0.};
+        w.install_materials(material::Library::new([(5,m)]).unwrap());
+        assert_eq!(w.ground_material([0.3,0.05,0.3]),Some(5));
+        assert_eq!(w.ground_speed_factor([0.3,0.05,0.3]),0.5);
+        assert_eq!(w.ground_speed_factor([100.,0.,100.]),1.);
     }
     #[test]fn rejects_bad_index(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,1,0]]).is_err());}
     #[test]fn rejects_degenerate(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,0,0]]).is_err());}

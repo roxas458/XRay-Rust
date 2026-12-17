@@ -351,7 +351,8 @@ fn run() -> Result<(), String> {
             let install=Installation::open(Path::new(&root))?;
             let data=install.load_collision(level)?;
             println!("CFORM: vertices={}; faces={}; spawn_candidates={}",data.vertices.len(),data.faces.len(),data.candidates.len());
-            let world=CollisionWorld::new_with_sectors(data.vertices,data.faces,data.sectors)?;
+            let mut world=CollisionWorld::new_with_materials(data.vertices,data.faces,data.sectors,data.materials)?;
+            install_material_library(&install,&mut world);
             println!("Collision: triangles={}; degenerate_removed={}",world.triangles,world.rejected);
             let mut session=Session::new(world,&data.candidates)?;
             for _ in 0..180{session.advance(DT,Input::default());}
@@ -455,7 +456,8 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             report(0.08,"collision");
     let session=if physics{
                 let data=install.load_collision(level)?;
-                let collision=xray_rust::physics::CollisionWorld::new_with_sectors(data.vertices,data.faces,data.sectors)?;
+                let mut collision=xray_rust::physics::CollisionWorld::new_with_materials(data.vertices,data.faces,data.sectors,data.materials)?;
+                install_material_library(install,&mut collision);
                 let mut candidates=data.candidates;
                 if authored{
                     match install.load_entities(level){
@@ -677,4 +679,18 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
 
     Ok((scene,session))
+}
+
+#[cfg(feature="native-xrf")]
+fn install_material_library(install:&xray_rust::upstream::native::Installation,world:&mut xray_rust::physics::CollisionWorld){
+    use xray_rust::physics::material::{Library,Surface};
+    let result=install.game_materials().and_then(|rows|{
+        let mut skipped=0usize;
+        let rows=rows.into_iter().filter_map(|(id,[friction,damping,spring,bounce,flotation,sound_transmission])|{
+            let m=Surface{friction,damping,spring,bounce,flotation,sound_transmission};
+            if m.valid(){Some((id,m))}else{skipped+=1;None}
+        }).collect::<Vec<_>>();
+        let lib=Library::new(rows)?;println!("XRAY_GAME_MATERIALS: resolved={}; invalid={skipped}; player_flotation=true",lib.len());Ok(lib)
+    });
+    match result{Ok(lib)=>world.install_materials(lib),Err(e)=>eprintln!("XRAY_GAME_MATERIALS_FALLBACK: {e}")}
 }
