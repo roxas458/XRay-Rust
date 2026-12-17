@@ -40,9 +40,14 @@ pub(super) fn select_probes(mods:&[LocalEnvironment],p:[f32;3])->[[[f32;4];2];8]
     let mut out=[[[0.;4];2];8];
     let eye=Vec3::from_array(p);
     if !eye.is_finite(){return out;}
-    let mut ranked=mods.iter().take(4096).filter(|m|m.valid()&&m.flags&8!=0&&m.power>0.).map(|m|((Vec3::from_array(m.position).distance(eye)-m.radius).max(0.),m)).collect::<Vec<_>>();
-    ranked.sort_by(|a,b|a.0.total_cmp(&b.0));
-    for (dst,(_,m)) in out.iter_mut().zip(ranked){
+    // Prioritize influential overlapping authored ambient volumes rather
+    // than treating all containing volumes as a distance-zero tie.
+    let mut ranked=mods.iter().take(4096).enumerate().filter(|(_,m)|m.valid()&&m.flags&8!=0&&m.power>0.).map(|(i,m)|{
+        let outside=(Vec3::from_array(m.position).distance(eye)-m.radius).max(0.);
+        (m.weight(p),outside,i,m)
+    }).collect::<Vec<_>>();
+    ranked.sort_unstable_by(|a,b|b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    for (dst,(_,_,_,m)) in out.iter_mut().zip(ranked){
         dst[0]=[m.position[0],m.position[1],m.position[2],m.radius];
         dst[1]=[m.ambient[0].clamp(0.,2.),m.ambient[1].clamp(0.,2.),m.ambient[2].clamp(0.,2.),m.power.min(32.)];
     }out
@@ -60,6 +65,12 @@ mod tests{
         assert_eq!(out[0][1],[0.2,0.3,0.4,1.]);
         assert_eq!(out[1][0][0],100.);
         assert_eq!(out[2],[[0.;4];2]);
+    }
+    #[test]fn overlapping_ambient_prefers_influence(){
+        let m=LocalEnvironment{position:[0.;3],radius:10.,power:1.,distance:100.,fog:[0.;3],density:0.,ambient:[0.2;3],sky:[0.;3],hemi:[0.;3],flags:8};
+        let mut strong=m.clone();strong.power=3.;strong.ambient=[0.6;3];
+        let out=select_probes(&[m,strong],[0.;3]);
+        assert_eq!(out[0][1],[0.6,0.6,0.6,3.]);
     }
     #[test]fn empty_probes_are_disabled(){assert_eq!(select_probes(&[],[0.;3]),[[[0.;4];2];8]);}
 }

@@ -88,19 +88,23 @@ impl LocalEnvironment{
 }
 /// Bounded weighted preview blend, not a byte-for-byte retail mixer.
 pub fn local_sample(mut s:Sample,p:[f32;3],mods:&[LocalEnvironment])->Sample{
-    let mix=|flag:u16,base:f32,get:&dyn Fn(&LocalEnvironment)->f32|{
-        let mut total=1.;let mut sum=base;
-        for m in mods.iter().take(4096){if m.flags&flag==0{continue;}let w=m.weight(p);if w<=0.{continue;}sum+=get(m)*w;total+=w;}
-        sum/total
-    };
-    s.fog_distance=mix(1,s.fog_distance,&|m|m.distance).clamp(10.,10000.);
-    s.fog_density=mix(4,s.fog_density,&|m|m.density).clamp(0.,1.);
-    for i in 0..3{
-        s.fog[i]=mix(2,s.fog[i],&|m|m.fog[i]).clamp(0.,2.);
-        s.sky[i]=mix(16,s.sky[i],&|m|m.sky[i]).clamp(0.,2.);
-        s.ambient[i]=mix(8,s.ambient[i],&|m|m.ambient[i]).clamp(0.,2.);
-        s.hemi[i]=mix(32,s.hemi[i],&|m|m.hemi[i]).clamp(0.,2.);
+    // One weight calculation per authored volume, preserving independent
+    // normalization for each flag and the existing weighted blend.
+    let mut sums=[s.fog_distance,s.fog_density];let mut weights=[1f32;6];
+    let mut colors=[s.fog,s.sky,s.ambient,s.hemi];
+    for m in mods.iter().take(4096){
+        let w=m.weight(p);if w<=0.{continue;}
+        for (i,(flag,value)) in [(1,m.distance),(4,m.density)].into_iter().enumerate(){
+            if m.flags&flag!=0{sums[i]+=value*w;weights[i]+=w;}
+        }
+        for (i,(flag,value)) in [(2,m.fog),(16,m.sky),(8,m.ambient),(32,m.hemi)].into_iter().enumerate(){
+            if m.flags&flag!=0{for k in 0..3{colors[i][k]+=value[k]*w;}weights[i+2]+=w;}
+        }
     }
+    s.fog_distance=(sums[0]/weights[0]).clamp(10.,10000.);
+    s.fog_density=(sums[1]/weights[1]).clamp(0.,1.);
+    for (i,c) in colors.iter_mut().enumerate(){for v in c{*v=(*v/weights[i+2]).clamp(0.,2.);}}
+    [s.fog,s.sky,s.ambient,s.hemi]=colors;
     s
 }
 #[cfg(test)]

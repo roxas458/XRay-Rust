@@ -84,13 +84,13 @@ impl Playback{
         let valid_duration=|d:f32|d.is_finite()&&d>0.;
         let base_seconds=duration(base).filter(|d|valid_duration(*d))?;
         let options=variants(base);
-        let mut current=self.current(id,epoch).filter(|n|variant(base,n).is_some()).map(str::to_owned);
+        let mut current=self.current(id,epoch).filter(|n|options.iter().any(|(candidate,_)|candidate==*n)).map(str::to_owned);
         if current.as_deref().is_some_and(|n|duration(n).filter(|d|valid_duration(*d)).is_none()){current=None;}
         let name=if let Some(n)=current{n}else{
             self.cycles=0;
             options.iter().find(|(n,k)|*k==Variant::Entry&&duration(n).is_some_and(valid_duration)).map(|(n,_)|n.clone()).unwrap_or_else(||base.to_owned())
         };
-        let kind=variant(base,&name)?;
+        let kind=options.iter().find(|(n,_)|n==&name).map(|(_,kind)|*kind)?;
         let seconds=duration(&name).filter(|d|valid_duration(*d))?;
         if kind!=Variant::Idle{
             let (phase,done)=self.advance(id,&name,epoch,dt,seconds)?;

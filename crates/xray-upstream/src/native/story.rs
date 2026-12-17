@@ -177,6 +177,7 @@ impl Installation{
             if !ids.is_empty(){needed.extend(ids.iter().cloned());out.by_npc.insert(*npc,ids.clone());}
         }
         println!("XRAY_NPC_DIALOGUE_RESOLUTION: profiles={}; matched_npcs={}; requested_dialogs={}; character_records={}",profiles.len(),out.by_npc.len(),needed.len(),characters.len());
+        if needed.is_empty(){return out;}
         // Parse each candidate once; retain only required IDs. Conflicting
         // definitions from different files are removed rather than selected.
         let mut ambiguous=BTreeSet::new();let mut inspected=0usize;

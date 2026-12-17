@@ -91,19 +91,26 @@ struct SpotShadows { layers:array<ShadowParams,2>, }
 @group(2) @binding(3) var<uniform> spot_shadow:SpotShadows;
 @group(2) @binding(4) var spot_depth:texture_depth_2d_array;
 fn sun_visibility(p:vec3<f32>,slope:f32)->f32{
-    var visibility=1.0;
-    for(var i=2;i>=0;i-=1){
+    // Resolve from the nearest cascade. Fully interior pixels have no
+    // contribution from larger cascades, but boundary blending is retained.
+    var visibility=0.0;var remaining=1.0;
+    for(var i=0;i<3;i+=1){
         let layer=shadow.layers[i];
         if layer.settings.x<0.5 {continue;}
         let sc=layer.matrix*vec4<f32>(p,1.0);
         let uv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
         if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||sc.z<0.0||sc.z>1.0{continue;}
         let bias=0.0008+0.002*(1.0-slope);
-        let sample_visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,uv,i,sc.z-bias);
         let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
-        visibility=mix(visibility,sample_visibility,smoothstep(0.0,0.08,edge));
+        let weight=smoothstep(0.0,0.08,edge);
+        if weight>0.0{
+            let sample_visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,uv,i,sc.z-bias);
+            visibility+=remaining*weight*sample_visibility;
+            remaining*=1.0-weight;
+            if remaining<=0.0{return visibility;}
+        }
     }
-    return visibility;
+    return visibility+remaining;
 }
 fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
     var slot=-1;
@@ -416,7 +423,7 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
     let oriented=select(n,-n,dot(n,incoming)>0.0);
     let ray=reflect(incoming,oriented);
     let origin=v.world_pos+oriented*0.08;
-    var prev=0.0;var valid=false;
+    var prev=0.0;var previous_t=0.0;var valid=false;
     for(var i=0u;i<20u;i+=1u){
         let t=0.18+0.18*f32(i)+0.06*f32(i*i);
         let clip=camera.view_proj*vec4<f32>(origin+ray*t,1.0);
@@ -429,11 +436,26 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
         if hit.a>65000.0{valid=false;continue;}
         let diff=clip.w-hit.a;
         if valid&&prev<0.0&&diff>=0.0&&diff<0.35+t*0.06{
-            let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
-            let confidence=smoothstep(0.0,0.08,edge)*(1.0-smoothstep(12.0,25.0,t));
-            return vec4<f32>(hit.rgb,confidence);
+            // Refine a valid front/back depth bracket at the original
+            // snapshot resolution. Retain the coarse hit if refinement fails.
+            var lo=previous_t;var hi=t;var refined=hit;var refined_uv=uv;
+            for(var j=0u;j<3u;j+=1u){
+                let mid=(lo+hi)*0.5;
+                let h=camera.view_proj*vec4<f32>(origin+ray*mid,1.0);
+                if h.w<=0.01{break;}
+                let n=h.xyz/h.w;
+                let u=vec2<f32>(n.x*0.5+0.5,0.5-n.y*0.5);
+                if any(u<=vec2<f32>(0.0))||any(u>=vec2<f32>(1.0))||n.z<0.0||n.z>1.0{break;}
+                let sample=textureLoad(opaque_snapshot,clamp(vec2<i32>(u*vec2<f32>(size)),vec2<i32>(0),size-vec2<i32>(1)),0);
+                if sample.a>65000.0{break;}
+                let error=h.w-sample.a;
+                if error<0.0{lo=mid;}else if error<0.35+mid*0.06{hi=mid;refined=sample;refined_uv=u;}else{break;}
+            }
+            let edge=min(min(refined_uv.x,1.0-refined_uv.x),min(refined_uv.y,1.0-refined_uv.y));
+            let confidence=smoothstep(0.0,0.08,edge)*(1.0-smoothstep(12.0,25.0,hi));
+            return vec4<f32>(refined.rgb,confidence);
         }
-        prev=diff;valid=true;
+        prev=diff;previous_t=t;valid=true;
     }
     return vec4<f32>(0.0);
 }
