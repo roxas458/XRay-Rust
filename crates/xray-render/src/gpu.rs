@@ -276,18 +276,20 @@ impl State {
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let mut sky_index=None;
         let sky_forward=self.forward();
+        let atmospheric=std::env::var("XRAY_ATMOSPHERE").as_deref()==Ok("1");
         let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
         let camera_pos=if self.free{self.eye}else{eye};
         let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         if let Some(e)=self.environment.as_mut(){
             e.set_observer(self.eye.to_array());let s=e.sample();
-            if self.free{sky_index=self.sky.as_ref().and_then(|sky|sky.prepare(&self.queue,s,sky_forward,aspect,self.wind_time));}
+            if self.free{sky_index=self.sky.as_ref().and_then(|sky|sky.prepare(&self.queue,s,sky_forward,aspect,self.wind_time,atmospheric));}
             // The authored sky color is a multiplier, so use a neutral sky base.
             clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
             env=[[s.fog[0],s.fog[1],s.fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),s.fog_distance,s.rain,1.],
                  [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         }
         env[2][3]=self.wind_time;
+        env[5][3]=if atmospheric{1.}else{0.};
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&env));
         let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
         self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));

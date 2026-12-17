@@ -180,6 +180,32 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
     }
     return rgb;
 }
+// Bounded height-dependent optical depth and four shadowed scattering samples.
+// The observer-relative height profile is an approximation, not retail fog volumes.
+fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
+    let base=smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(depth,0.0))*atmosphere.fog.w;
+    if atmosphere.eye.w<0.5||atmosphere.distance.w<0.5{return mix(rgb,atmosphere.fog.rgb,base);}
+    let delta=position-atmosphere.eye.xyz;
+    let distance=length(delta);
+    let ray=delta/max(distance,0.0001);
+    let path=min(distance,atmosphere.distance.y);
+    let density=clamp(atmosphere.fog.w,0.0,1.0);
+    var optical=0.0;
+    var lit=0.0;
+    let sun=-normalize(atmosphere.direction.xyz);
+    for(var i=0u;i<4u;i+=1u){
+        let t=(f32(i)+0.5)*path/4.0;
+        let h=ray.y*t;
+        let weight=exp(-clamp(h*0.015,-1.2,3.0));
+        optical+=weight;
+        if sun.y>0.02&&density>0.02{lit+=weight*sun_visibility(atmosphere.eye.xyz+ray*t,1.0);}
+    }
+    let extinction=1.0-exp(-optical*0.25*path/max(atmosphere.distance.y,10.0)*density*2.0);
+    let fog=clamp(max(base,extinction),0.0,1.0);
+    let phase=pow(max(dot(ray,sun),0.0),8.0);
+    let scattering=atmosphere.sun.rgb*phase*lit/max(optical,0.001)*extinction*0.28*(1.0-atmosphere.distance.z*0.7);
+    return mix(rgb,atmosphere.fog.rgb,fog)+scattering;
+}
 @fragment fn fs_main(v:Out)->@location(0) vec4<f32>{
     let surface=sample_surface(v);
     let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
@@ -197,8 +223,7 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         alpha = 0.70;
     }
     if material.values.z > 0.5 {
-        let fog = smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(v.depth,0.0)) * atmosphere.fog.w;
-        rgb = mix(rgb,atmosphere.fog.rgb,fog);
+        rgb=apply_fog(rgb,v.world_pos,v.depth);
     }
     return vec4<f32>(rgb,alpha);
 }
@@ -273,8 +298,7 @@ fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     if !hdr {rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));}
     if flags.y>0.5 {
         let depth=(resolve_camera.vp*vec4<f32>(world,1.0)).w;
-        let fog=smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(depth,0.0))*atmosphere.fog.w;
-        rgb=mix(rgb,atmosphere.fog.rgb,fog);
+        rgb=apply_fog(rgb,world,depth);
     }
     return vec4<f32>(rgb,1.0);
 }

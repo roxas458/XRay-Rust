@@ -1,10 +1,11 @@
-struct SkyCamera { right:vec4<f32>, up:vec4<f32>, forward:vec4<f32>, tint:vec4<f32>, clouds:vec4<f32>, clock:vec4<f32>, }
+struct SkyCamera { right:vec4<f32>, up:vec4<f32>, forward:vec4<f32>, tint:vec4<f32>, clouds:vec4<f32>, clock:vec4<f32>, sun_dir:vec4<f32>, sun_color:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera:SkyCamera;
 @group(0) @binding(1) var sky:texture_cube<f32>;
 @group(0) @binding(2) var sky_sampler:sampler;
 @group(1) @binding(1) var next_sky:texture_cube<f32>;
 @group(2) @binding(0) var clouds:texture_2d<f32>;
 @group(2) @binding(1) var cloud_sampler:sampler;
+@group(3) @binding(0) var next_clouds:texture_2d<f32>;
 struct Output { @builtin(position) position:vec4<f32>, @location(0) plane:vec2<f32>, }
 @vertex fn vs_main(@builtin(vertex_index) i:u32)->Output{
     var o:Output;
@@ -14,8 +15,18 @@ struct Output { @builtin(position) position:vec4<f32>, @location(0) plane:vec2<f
 @fragment fn fs_main(v:Output)->@location(0) vec4<f32>{
     let direction=normalize(camera.forward.xyz+camera.right.xyz*v.plane.x*camera.right.w+camera.up.xyz*v.plane.y*camera.up.w);
     let color=mix(textureSample(sky,sky_sampler,direction).rgb,textureSample(next_sky,sky_sampler,direction).rgb,camera.forward.w)*camera.tint.xyz;
-    let uv=direction.xz/max(direction.y,0.12)*0.18+vec2<f32>(camera.clock.x*0.003, camera.clock.x*0.0015);
-    let cloud=textureSample(clouds,cloud_sampler,uv);
+    let drift=1.0+camera.clock.z*0.7;
+    let uv=direction.xz/max(direction.y,0.12)*0.18+vec2<f32>(camera.clock.x*0.003*drift, camera.clock.x*0.0015*drift);
+    let a=textureSample(clouds,cloud_sampler,uv);
+    let b=textureSample(next_clouds,cloud_sampler,uv);
+    let cloud=mix(vec4<f32>(a.rgb*a.a,a.a),vec4<f32>(b.rgb*b.a,b.a),camera.clock.y);
     let alpha=clamp(cloud.a*camera.clouds.a,0.0,1.0)*smoothstep(0.03,0.22,direction.y);
-    return vec4<f32>(mix(color,cloud.rgb*camera.clouds.rgb,alpha),1.0);
+    var sky_color=color;
+    if camera.clock.w>0.5&&camera.sun_dir.y< -0.02{
+        let facing=max(dot(direction,-normalize(camera.sun_dir.xyz)),0.0);
+        let halo=pow(facing,32.0)*0.16;
+        let disk=smoothstep(0.9996,0.9999,facing)*2.0;
+        sky_color+=camera.sun_color.rgb*(halo+disk)*(1.0-camera.clock.z*0.8);
+    }
+    return vec4<f32>(mix(sky_color,cloud.rgb/max(cloud.a,0.0001)*camera.clouds.rgb,alpha),1.0);
 }

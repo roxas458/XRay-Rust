@@ -342,3 +342,8 @@ Optional XRAY_PARALLAX=1 enables declared material height offsets; detail sampli
 Optional XRAY_HDR=1 enables deferred opaque HDR lighting, GPU exposure adaptation, quarter-resolution bloom and tone mapping. Forward remains default. See [runtime notes](docs/render-0450.md). Manual Windows validation only.
 
 XRAY_SSAO=1 enables experimental contact occlusion; local spot shadows have stabilized selection and filtered edges. Analytic water/gloss reflection response, not scene reflections.
+
+
+## 0.46.0 — Native Advanced Shadows & Atmospheric Rendering
+
+Optional `XRAY_CSM=1` enables three nested, texel-snapped directional shadow maps; `XRAY_LOCAL_SHADOWS=1` now supports two ranked spotlights. HDR composition includes sky, water, transparent meshes and rain before tone mapping; UI remains LDR. `XRAY_ATMOSPHERE=1` enables experimental height fog and four-sample shadowed sunlight scattering. See [runtime notes](docs/render-0460.md). Manual Windows validation only; no GPU parity claim.
