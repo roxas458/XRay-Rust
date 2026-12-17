@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
+            let scene=Scene{lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -505,7 +505,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     Vertex{position,uv,light}
                 }).collect();
                 let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
-                parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
+                parts.push(Part{vertices,indices:m.indices,far_indices:entry.far_indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
             for (id,(min,max)) in terrain_uv{println!("XRAY_TERRAIN_UV: surface={id}; min={min:?}; max={max:?}");}

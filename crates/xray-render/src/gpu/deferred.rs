@@ -70,13 +70,13 @@ impl Deferred{
         let mut data=[0.0_f32;36];data[..16].copy_from_slice(&vp.inverse().to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};data[33]=if std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1"){1.}else{0.};
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));
     }
-    pub fn geometry<'a>(&'a self,encoder:&mut wgpu::CommandEncoder,depth:&wgpu::TextureView,camera:&'a wgpu::BindGroup,meshes:impl Iterator<Item=&'a GpuMesh>,frustum:&super::visibility::Frustum)->(usize,u64){
+    pub fn geometry<'a>(&'a self,encoder:&mut wgpu::CommandEncoder,depth:&wgpu::TextureView,camera:&'a wgpu::BindGroup,meshes:impl Iterator<Item=&'a GpuMesh>,frustum:&super::visibility::Frustum,eye:super::Vec3)->(usize,u64){
         let colors=self.targets.views.each_ref().map(|view|Some(wgpu::RenderPassColorAttachment{view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}}));
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("opaque G-buffer"),color_attachments:&colors,depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
         pass.set_pipeline(&self.geometry);pass.set_bind_group(0,camera,&[]);
         let mut count=0;let mut triangles=0;
         for m in meshes{
-            let mut ranges=m.ranges(frustum).peekable();if ranges.peek().is_none(){continue;}
+            let mut ranges=m.ranges(frustum,Some(eye)).peekable();if ranges.peek().is_none(){continue;}
             pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
             for range in ranges{let n=u64::from(range.end-range.start)/3;pass.draw_indexed(range,0,0..1);count+=1;triangles+=n;}
         }

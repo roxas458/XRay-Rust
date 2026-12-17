@@ -64,7 +64,7 @@ impl DetailSource{
                 let density=(0..4).map(|j|(palette>>(j*4))&15).sum::<u32>() as f32/60.;
                 let seed=(i as u32).wrapping_mul(4).wrapping_add(c as u32);
                 // Distance LOD: keep dense nearby detail, reduce far vegetation sampling.
-                let lod=if dist<(radius*0.45).powi(2){1.}else if dist<(radius*0.75).powi(2){0.65}else{0.35};
+                let lod=detail_density(dist,radius);
                 if unit(seed)>density*lod{continue;}
                 let m=&d.objects[id];
                 let p=[x+(c%2) as f32+0.15+0.7*unit(seed^0x51),slot.base_height,z+(c/2) as f32+0.15+0.7*unit(seed^0xa5)];
@@ -75,9 +75,14 @@ impl DetailSource{
         Ok(plants)
     }
 }
+fn detail_density(dist_sq:f32,radius:f32)->f32{
+    let t=(dist_sq.sqrt()/radius).clamp(0.,1.);
+    if t<=0.45{1.}else{let x=((t-0.45)/0.55).clamp(0.,1.);1.-0.65*x*x*(3.-2.*x)}
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn density_is_continuous_and_monotonic(){assert_eq!(detail_density(0.,100.),1.);assert!((detail_density(10000.,100.)-0.35).abs()<0.0001);assert!((detail_density(45.01f32.powi(2),100.)-1.).abs()<0.001);assert!(detail_density(70f32.powi(2),100.)>detail_density(90f32.powi(2),100.));}
     #[test]fn grid_offset(){assert_eq!(cell(0,10,5,4),[-10.,-8.]);assert_eq!(cell(11,10,5,4),[-8.,-6.]);}
     #[test]fn deterministic_variation(){assert_eq!(unit(3),unit(3));assert!((0.0..=1.).contains(&unit(u32::MAX)));}
 }

@@ -24,11 +24,14 @@ mod reflection;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,
 }
 impl GpuMesh {
-    fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum)->impl Iterator<Item=std::ops::Range<u32>>+'a {
-        visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count)
+    fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum,eye:Option<Vec3>)->impl Iterator<Item=std::ops::Range<u32>>+'a {
+        let authored=eye.filter(|_|!self.lod.is_empty()&&!self.dynamic);
+        let normal=visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count).take(if authored.is_some(){0}else{usize::MAX});
+        let draws=if authored.is_some(){self.lod.as_slice()}else{&[]};
+        normal.chain(visibility::lod_ranges(draws,frustum,authored.unwrap_or(Vec3::ZERO)))
     }
 }
 struct State {
@@ -64,7 +67,7 @@ mod wet_tests{
     #[test]fn wetness_accumulates_and_drains(){let wet=approach_wetness(0.,1.,0.25);assert!(wet>0.&&wet<1.);assert!(approach_wetness(wet,0.,0.25)<wet);assert_eq!(approach_wetness(wet,1.,0.),wet);}
 }
 impl State {
-    async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,mut environment:Option<environment::EnvironmentView>,mut ui_config:Option<ui::UiConfig>)->Result<Self,String>{
+    async fn new(window:Arc<Window>,mut scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,mut environment:Option<environment::EnvironmentView>,mut ui_config:Option<ui::UiConfig>)->Result<Self,String>{
         let (center,radius)=if scene.meshes.is_empty()&&player.is_none()&&ui_config.is_some(){([0.;3],1.)}else{scene.bounds()?};
         let instance=wgpu::Instance::new(wgpu::InstanceDescriptor{backends:wgpu::Backends::VULKAN|wgpu::Backends::DX12|wgpu::Backends::METAL,..Default::default()});
         let surface=instance.create_surface(window.clone()).map_err(|e|e.to_string())?;
@@ -128,6 +131,7 @@ impl State {
         let mut detail_cache=std::collections::HashMap::<*const crate::Texture,Arc<wgpu::Texture>>::new();
         let mut height_cache=std::collections::HashMap::<*const crate::Texture,Arc<wgpu::Texture>>::new();
         let spatial_enabled=free&&visibility::enabled();
+        let lod_enabled=free&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0");
         for m in scene.meshes {
             let transparent=m.material.mode.transparent();
             let mut values=m.material.mode.params(free);
@@ -179,13 +183,17 @@ impl State {
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage});
             let dynamic=animation.is_some()||live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()))||inventory.as_ref().is_some_and(|i|i.owns_mesh(meshes.len()));
             let mut index_data=m.indices;
-            let spatial=if spatial_enabled&&!dynamic&&!transparent{visibility::partition(&m.vertices,&mut index_data)}else{Vec::new()};
-            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
+            let count=index_data.len() as u32;
             let bounds=visibility::Bounds::from_vertices(&m.vertices);
+            let lod=if lod_enabled&&!dynamic&&!transparent{scene.lod.remove(&meshes.len()).map_or_else(Vec::new,|spans|visibility::build_lod(&m.vertices,&mut index_data,spans,bounds))}else{Vec::new()};
+            payload.indices+=(index_data.len()-count as usize) as u64*4;
+            let spatial=if spatial_enabled&&!dynamic&&!transparent&&lod.is_empty(){visibility::partition(&m.vertices,&mut index_data)}else{Vec::new()};
+            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial});
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod});
         }
         println!("XRAY_SPATIAL: enabled={spatial_enabled}; partitioned_meshes={}; chunks={}",meshes.iter().filter(|m|!m.spatial.is_empty()).count(),meshes.iter().map(|m|m.spatial.len()).sum::<usize>());
+        println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
         println!("XRAY_GPU_NORMALS: unique={}",normal_cache.len());
@@ -388,7 +396,7 @@ impl State {
         let scene_view=hdr.unwrap_or(&view);
         if let Some(d)=active_deferred{
             d.prepare(&self.queue,vp);
-            let (draws,triangles)=d.geometry(&mut enc,&self.depth,&self.camera_group,self.meshes.iter().filter(|m|!m.transparent).filter(visible),&frustum);
+            let (draws,triangles)=d.geometry(&mut enc,&self.depth,&self.camera_group,self.meshes.iter().filter(|m|!m.transparent).filter(visible),&frustum,camera_pos);
             submitted.0+=draws;submitted.1+=triangles;
             {
                 let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred background"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:scene_view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(clear),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
@@ -414,7 +422,7 @@ impl State {
                     }else{pass.set_pipeline(if hdr.is_some(){self.hdr_transparent.as_ref().expect("HDR transparent pipeline")}else{&self.transparent_pipeline});}
                     blending=true;
                 }
-                let mut ranges=m.ranges(&frustum).peekable();if ranges.peek().is_none(){continue;}
+                let mut ranges=m.ranges(&frustum,Some(camera_pos)).peekable();if ranges.peek().is_none(){continue;}
                 pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
                 for range in ranges{let n=u64::from(range.end-range.start)/3;pass.draw_indexed(range,0,0..1);submitted.0+=1;submitted.1+=n;}}
 
@@ -462,7 +470,7 @@ pub struct DeferredLoader{
 enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
-    run_mode_inner(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+    run_mode_inner(Scene{lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)

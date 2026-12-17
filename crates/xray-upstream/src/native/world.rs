@@ -14,13 +14,14 @@ pub struct WorldStats {
     pub skipped: usize, pub triangles: usize,
     pub fastpath_buffers: Option<(usize, usize)>,
     pub invisible: usize, pub details: Option<(usize,u64)>,
+    pub sectors:usize,pub portals:usize,pub invalid_portals:usize,pub sector_drawables:usize,pub unresolved_sector_links:usize,pub lod_visuals:usize,pub lod_triangles_saved:usize,pub impostor_visuals:usize,
 }
 #[derive(Clone,Debug)]
 pub struct Surface {
     pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
     pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub terrain_scale:f32, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
-pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
+pub struct WorldMesh { pub far_indices:Option<Vec<u32>>,pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
 pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
 pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
 
@@ -48,9 +49,12 @@ impl Installation {
         let level=LevelFile::read_from_bytes(bytes.clone()).map_err(err)?;
         let visuals=LevelFile::read_visuals_from_bytes(bytes).map_err(err)?.ok_or("no level visuals")?;
         let lights=level.lights.as_ref().map(|chunk|chunk.lights.iter().filter(|l|matches!(l.kind,1|2)).take(4096).map(|l|RetailLight{position:[l.position.x,l.position.y,l.position.z],color:[l.diffuse.r,l.diffuse.g,l.diffuse.b],range:l.range,direction:[l.direction.x,l.direction.y,l.direction.z],cone:(l.kind==2).then_some([l.theta,l.phi]),attenuation:[l.attenuation_0,l.attenuation_1,l.attenuation_2]}).collect::<Vec<_>>()).unwrap_or_default();
+        let (sector_count,portal_count,invalid_portals,sector_drawables,unresolved_sector_links)=audit_topology(&level,&visuals);
         let shaders=level.shaders.ok_or("no level shader table")?;
         let geom=LevelGeomSource::open_from_bytes(self.level_bytes(&format!("{base}\\level.geom"))?).map_err(err)?;
-        let mut stats=WorldStats{visuals:visuals.visuals.len(),drawable:visuals.count_drawable(),..Default::default()};
+        let mut stats=WorldStats{visuals:visuals.visuals.len(),drawable:visuals.count_drawable(),sectors:sector_count,portals:portal_count,invalid_portals,sector_drawables,unresolved_sector_links,impostor_visuals:visuals.visuals.iter().filter(|v|v.lod.as_ref().is_some_and(|l|l.is_ok())).count(),..Default::default()};
+        println!("XRAY_SECTORS: sectors={sector_count}; portals={portal_count}; invalid_portals={invalid_portals}; mapped_drawables={sector_drawables}; unresolved_links={unresolved_sector_links}; visibility=frustum_fallback");
+        let mut lod_bytes=0usize;
         let fast=format!("{base}\\level.geomx");
         if self.search.read_size(&fast).is_some(){
             match self.level_bytes(&fast).and_then(|b|xrf_level::LevelGeomFile::read_from_bytes(b).map_err(err)){
@@ -137,11 +141,24 @@ impl Installation {
                     positions.push(p);uv.push(t);vertex_light.push((vertex.hemi,vertex.color.map(|c|c.sun)));
                     light_uv.push(vertex.lightmap_coordinate.map(|t|[t.x,t.y]).filter(|t|t.iter().all(|x|x.is_finite())));
                 }
-                Ok(WorldMesh{mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv,vertex_light})
+                let far_indices=if surfaces[surface].mode<=1&&!surfaces[surface].terrain&&lod_bytes<8*1024*1024&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0"){
+                    v.get_windows(geom.get_file()).ok().flatten().and_then(|windows|{
+                        let window=windows.iter().skip(1).filter(|w|w.triangles>0&&usize::from(w.triangles)*3<indices.len()&&usize::from(w.vertices)<=positions.len()&&w.vertices>0).min_by_key(|w|w.triangles)?;
+                        let count=u32::from(window.triangles)*3;
+                        if window.offset.checked_add(count)? > g.index_count||lod_bytes+count as usize*4>8*1024*1024{return None;}
+                        let base=g.index_base.checked_add(window.offset)?;
+                        let run=geom.read_indices(g.index_buffer_id,base,count).ok()?;
+                        if run.len()!=count as usize||run.iter().any(|&i|i>=window.vertices){return None;}
+                        Some(run.into_iter().map(u32::from).collect::<Vec<_>>())
+                    })
+                }else{None};
+                Ok(WorldMesh{far_indices,mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv,vertex_light})
             })();
             match result{
                 Ok(mesh)=>{
-                    let cost=mesh.mesh.positions.len()*36+mesh.mesh.indices.len()*4;
+                    let extra=mesh.far_indices.as_ref().map_or(0,|i|i.len()*4);
+                    if let Some(i)=&mesh.far_indices{lod_bytes+=extra;stats.lod_visuals+=1;stats.lod_triangles_saved+=(mesh.mesh.indices.len()-i.len())/3;}
+                    let cost=mesh.mesh.positions.len()*36+mesh.mesh.indices.len()*4+extra;
                     used=used.checked_add(cost).ok_or("geometry budget overflow")?;
                     if used>GEOMETRY_BUDGET*2{return Err("world geometry exceeds 384 MiB budget".into());}
                     stats.triangles+=mesh.mesh.indices.len()/3;stats.loaded+=1;meshes.push(mesh);
@@ -152,6 +169,32 @@ impl Installation {
         if meshes.is_empty(){return Err("no supported world geometry".into());}
         Ok(World{meshes,surfaces,stats,lights})
     }
+}
+/// Audit original sector roots and reciprocal portal references without hiding geometry.
+fn audit_topology(level:&LevelFile,visuals:&xrf_level::LevelVisualsChunk)->(usize,usize,usize,usize,usize){
+    let sectors=level.get_sectors();let portals=level.get_portals();
+    let mut invalid=0;let mut links=0;
+    for (id,p) in portals.iter().enumerate(){
+        let a=usize::from(p.sector_front);let b=usize::from(p.sector_back);
+        let polygon=p.is_polygon()&&p.get_polygon().is_some_and(|vs|vs.iter().all(|v|[v.x,v.y,v.z].iter().all(|n|n.is_finite())));
+        if a==b||!polygon||a>=sectors.len()||b>=sectors.len()||u16::try_from(id).ok().is_none_or(|id|!sectors[a].portals.contains(&id)||!sectors[b].portals.contains(&id)){invalid+=1;}
+    }
+    let mut seen=std::collections::BTreeSet::new();let mut pending=Vec::new();
+    for (id,sector) in sectors.iter().enumerate(){
+        pending.push(sector.root);
+        for &p in &sector.portals{
+            if portals.get(usize::from(p)).is_none_or(|p|usize::from(p.sector_front)!=id&&usize::from(p.sector_back)!=id){links+=1;}
+        }
+    }
+    let mut mapped=0;
+    while let Some(id)=pending.pop(){
+        if !seen.insert(id){continue;}
+        if let Some(v)=visuals.visuals.get(id as usize){
+            if v.is_drawable(){mapped+=1;}
+            pending.extend(v.children.iter().copied());
+        }else{links+=1;}
+    }
+    (sectors.len(),portals.len(),invalid,mapped,links)
 }
 #[cfg(test)]
 mod tests{

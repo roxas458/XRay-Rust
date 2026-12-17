@@ -106,7 +106,7 @@ impl Shadow{
         let mut triangles=0u64;
         for m in candidates{
             let mut bound=false;
-            for range in m.ranges(&frustum){
+            for range in m.ranges(&frustum,None){
                 let n=u64::from(range.end-range.start)/3;
                 if triangles+n>budget{continue;}
                 if !bound{pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);bound=true;}

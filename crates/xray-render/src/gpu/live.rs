@@ -46,7 +46,7 @@ impl Model{
 /// Freeze the last sampled source pose, then blend in model space.
 /// No extra baked frames or GPU resources are allocated.
 #[derive(Default)]
-pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32,last_distance:Option<f32>,clock_ready:bool}
+pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32,last_distance:Option<f32>,clock_ready:bool,last_uploaded_yaw:Option<f32>}
 impl Crossfade{
     fn reset(&mut self){*self=Self::default();}
     fn update(&mut self,next:&Sample,dt:f32)->f32{
@@ -64,10 +64,12 @@ pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
 fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Motion(1)|ClipKey::Motion(2)|ClipKey::Rest)}
-fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
+fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{skip_pose_at_rate(far,idle,stable,clock,dt,10.)}
+fn skip_pose_at_rate(far:bool,idle:bool,stable:bool,clock:f32,dt:f32,hz:f32)->bool{
     far&&idle&&stable&&clock.is_finite()&&dt.is_finite()&&dt>0.&&clock>dt&&
-        ((clock-dt)*10.).floor()==(clock*10.).floor()
+        ((clock-dt)*hz).floor()==(clock*hz).floor()
 }
+fn same_yaw(last:Option<f32>,now:f32)->bool{last.is_some_and(|last|(last-now).abs()<0.001)}
 impl LivePreview{
     pub(super) fn reset_animations(&mut self){self.playbacks.clear();self.pending_channels.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
@@ -256,7 +258,11 @@ impl LivePreview{
             let far=xray_alife::distance(a.position,observer)>55.;
             let channel_transition=visual.blend.channels.active()||matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
             // Never retain a hidden slot or outdated world transform on reassignment.
-            if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.&&!channel_transition&&meshes.get(visual.first).is_some_and(|m|!m.hidden&&(m.center-Vec3::from_array(feet)).length_squared()<0.0001),visual.elapsed,elapsed){continue;}
+            let stable=!fresh&&alpha>=1.&&!channel_transition&&named_key_is_locomotion(&sample)&&same_yaw(visual.blend.last_uploaded_yaw,a.yaw)&&meshes.get(visual.first).is_some_and(|m|!m.hidden&&(m.center-Vec3::from_array(feet)).length_squared()<0.0001);
+            let idle=a.motion==Motion::Idle;
+            let skip=if xray_alife::distance(a.position,observer)>110.{skip_pose_at_rate(true,idle,stable,visual.elapsed,elapsed,5.)}else{skip_far_pose(far,idle,stable,visual.elapsed,elapsed)};
+            if skip{continue;}
+            visual.blend.last_uploaded_yaw=Some(a.yaw);
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
                 key:ClipKey::Motion(i),frame:curve_phase.map(|p|p*c.len().saturating_sub(1) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32),wrap:curve_phase.is_none()
             })).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
@@ -326,6 +332,7 @@ mod tests{
         assert!(!skip_far_pose(true,false,true,0.16,0.04));
         assert!(!skip_far_pose(false,true,true,0.16,0.04));
     }
+    #[test]fn pose_lod_preserves_rotation_and_timing(){assert!(!same_yaw(None,0.));assert!(!same_yaw(Some(0.),0.2));assert!(same_yaw(Some(0.),0.0001));assert!(skip_pose_at_rate(true,true,true,0.15,0.05,5.));assert!(!skip_pose_at_rate(true,true,true,0.21,0.05,5.));}
     #[test]fn crossfade_changes_clip_without_vertex_storage(){
         let mut b=Crossfade::default();
         let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};

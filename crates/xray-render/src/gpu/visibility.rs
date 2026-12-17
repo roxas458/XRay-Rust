@@ -43,6 +43,36 @@ impl Frustum {
 #[derive(Debug)]
 pub(super) struct Chunk { range: Range<u32>, bounds: Bounds }
 
+/// Camera-only authored LOD ranges; full-detail gaps stay intact.
+pub(super) struct LodDraw{near:Range<u32>,far:Option<Range<u32>>,bounds:Bounds}
+pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate::LodSpan>,bounds:Bounds)->Vec<LodDraw>{
+    let full_count=indices.len() as u32;let mut cursor=0;let mut out=Vec::new();
+    for span in spans{
+        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds});}
+        let mut min=Vec3::splat(f32::INFINITY);let mut max=Vec3::splat(f32::NEG_INFINITY);
+        for &i in indices[span.near.start as usize..span.near.end as usize].iter().chain(span.far.iter()){
+            let p=Vec3::from_array(vertices[i as usize].position);min=min.min(p);max=max.max(p);
+        }
+        let start=indices.len() as u32;indices.extend(span.far);
+        cursor=span.near.end;out.push(LodDraw{near:span.near,far:Some(start..indices.len() as u32),bounds:Bounds::extents(min,max)});
+    }
+    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds});}
+    out
+}
+fn use_far(bounds:Bounds,eye:Vec3)->bool{
+    bounds.valid()&&eye.is_finite()&&bounds.center.distance_squared(eye)>(bounds.radius*50.).max(60.).powi(2)
+}
+pub(super) fn lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Vec3)->impl Iterator<Item=Range<u32>>+'a{
+    let mut it=draws.iter().filter(move |d|frustum.visible(d.bounds)).map(move |d|{
+        if use_far(d.bounds,eye){d.far.clone().unwrap_or_else(||d.near.clone())}else{d.near.clone()}
+    });
+    let mut pending=None;
+    std::iter::from_fn(move ||{
+        let mut r:Range<u32>=pending.take().or_else(||it.next())?;
+        for next in it.by_ref(){if r.end==next.start{r.end=next.end;}else{pending=Some(next);break;}}
+        Some(r)
+    })
+}
 pub(super) fn enabled() -> bool {
     std::env::var("XRAY_SPATIAL_CULL").as_deref() != Ok("0")
 }
@@ -113,6 +143,17 @@ mod tests {
         let i = (0..256).flat_map(|_| [3,4,5,0,1,2]).collect();
         (v,i)
     }
+    #[test] fn authored_lod_preserves_full_range_and_switches(){
+        let vertices=vec![vertex(0.,0.,0.5),vertex(0.1,0.,0.5),vertex(0.,0.1,0.5)];
+        let mut indices=vec![0,1,2,0,2,1,0,1,2];
+        let bounds=Bounds::from_vertices(&vertices);
+        let spans=vec![crate::LodSpan{near:0..6,far:vec![0,1,2]}];
+        let draws=build_lod(&vertices,&mut indices,spans,bounds);let f=Frustum::new(Mat4::IDENTITY);
+        assert_eq!(&indices[..9],&[0,1,2,0,2,1,0,1,2]);
+        assert_eq!(lod_ranges(&draws,&f,Vec3::ZERO).collect::<Vec<_>>(),vec![0..9]);
+        assert_eq!(lod_ranges(&draws,&f,Vec3::new(0.,0.,200.)).collect::<Vec<_>>(),vec![9..12,6..9]);
+    }
+    #[test] fn lod_large_object_stays_detailed(){assert!(!use_far(Bounds{center:Vec3::ZERO,radius:20.},Vec3::new(0.,0.,100.)));assert!(use_far(b(0.,0.5),Vec3::new(0.,0.,100.)));}
     #[test] fn identity_clip() {
         assert!(b(0.,0.5).visible(Mat4::IDENTITY)); assert!(!b(2.,0.5).visible(Mat4::IDENTITY));
         assert!(!b(0.,-1.).visible(Mat4::IDENTITY)); assert!(b(1.05,0.5).visible(Mat4::IDENTITY));
