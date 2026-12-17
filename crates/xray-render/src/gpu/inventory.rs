@@ -80,6 +80,15 @@ impl InventoryView{
             match self.npc_state.observe(sim.lifecycle_observations()){
                 Ok(events)=>{
                     for e in events{
+                        // Simulation owns the live NPC roster. Retire the server
+                        // binding only after its actual unregister edge.
+                        if e.kind==xray_game::lifecycle::EventKind::Unregistered&&self.campaign.objects.npc(e.id).is_some(){
+                            if std::sync::Arc::make_mut(&mut self.campaign.objects).unregister_npc(e.id){
+                                self.campaign.story_npcs.retain(|_,id|*id!=e.id);
+                                self.campaign.npc_bindings.remove(&e.id);self.campaign.npc_dialogues.by_npc.remove(&e.id);
+                                println!("XRAY_SERVER_UNREGISTER: npc={}",e.id);
+                            }else{eprintln!("XRAY_SERVER_UNREGISTER_BLOCKED: npc={}",e.id);}
+                        }
                         if let Err(err)=self.story.signal(&format!("npc_{}:{}",e.kind.as_str(),e.id)){eprintln!("XRAY_NPC_EVENT_SKIP: {err}");}
                         if self.npc_callback.is_some()&&self.lua_vm.is_some(){
                             if self.npc_events.len()>=xray_game::lifecycle::MAX_PENDING{

@@ -173,6 +173,15 @@ pub mod world;
 
 pub mod entities;
 
+/// Common decoded server-class dispatch for inventory and A-Life imports.
+fn server_class(class:xrf_spawn::AlifeClass)->xray_game::objects::Class{
+    use xrf_spawn::AlifeClass as A;use xray_game::objects::Class as C;
+    match class{
+        A::SeActor=>C::Actor,A::CseAlifeTrader=>C::Trader,
+        A::SeStalker|A::SeMonster=>C::Npc,A::SimSquadScripted=>C::Squad,
+        A::CseAlifeInventoryBox=>C::Container,c if c.is_inventory_item()=>C::Item,_=>C::Other,
+    }
+}
 pub mod alife;
 
 pub mod story;

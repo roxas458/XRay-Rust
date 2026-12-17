@@ -26,13 +26,8 @@ impl Installation{
         let level_view=SpawnFile::read_level_graph_from_chunks(&chunks,level).map_err(err)?;
         let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
         let mut objects=xray_game::objects::Catalog::from_rows(placed.objects.iter().enumerate().map(|(i,o)|{
-            use xray_game::objects::{Class,SpawnRow};
-            let h=&o.header;let class=match o.inherited.get_class(){
-                AlifeClass::SeActor=>Class::Actor,AlifeClass::CseAlifeTrader=>Class::Trader,
-                AlifeClass::SeStalker|AlifeClass::SeMonster=>Class::Npc,
-                AlifeClass::SimSquadScripted=>Class::Squad,AlifeClass::CseAlifeInventoryBox=>Class::Container,
-                c if c.is_inventory_item()=>Class::Item,_=>Class::Other,
-            };
+            use xray_game::objects::SpawnRow;
+            let h=&o.header;let class=super::server_class(o.inherited.get_class());
             SpawnRow{index:i as u32,packet_id:h.id,spawn_id:h.spawn_id,parent_packet:h.has_parent().then_some(h.parent_id),
                 story_id:o.inherited.get_abstract().map(|a|a.story_id),section:h.section.clone(),name:h.name.clone(),class}
         }))?;

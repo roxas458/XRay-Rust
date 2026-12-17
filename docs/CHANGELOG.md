@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.73.0 — Native Server Entities & Original Object Factory (foundation)
+
+- Common Rust factory for authored and generated metadata, common spawn class dispatch, transactional supply registration, retired generated NPC IDs and unregister integration, separate runtime inventory ownership in Lua. Four new tests; compilation and retail validation pending. [Migration notes](server-entities-0730.md).
+
 ## 0.72.0 — Native CActor & Original Game Initialization (condition and identity foundation)
 
 - Import authored actor condition coefficients, integrate weight-sensitive power and hysteresis into the existing player controller, honor actor inventory capacity and expose canonical/packet actor identity in Lua. Four new regression tests; build and retail validation pending. [Migration notes](actor-0720.md).

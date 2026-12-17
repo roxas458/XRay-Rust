@@ -148,7 +148,7 @@ impl UserData for AlifeView{
 }
 pub struct SessionVm{
     lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,loaded:BTreeSet<String>,failed:bool,
-    binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,
+    binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,inventory_owners:Rc<RefCell<(Option<u32>,BTreeMap<u64,xray_game::inventory::Owner>)>>,
 }
 impl SessionVm{
     pub fn new()->Result<Self,String>{
@@ -161,6 +161,7 @@ impl SessionVm{
         });
         let api=lua.create_table().map_err(err)?;
         let inventory_counts=Rc::new(RefCell::new(BTreeMap::<String,u32>::new()));
+        let inventory_owners=Rc::new(RefCell::new((None,BTreeMap::<u64,xray_game::inventory::Owner>::new())));
         let counts=inventory_counts.clone();api.set("inventory_count",lua.create_function(move |_,section:String|Ok(counts.borrow().get(&section).copied().unwrap_or(0))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(c.borrow().story.has(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("info_declared",lua.create_function(move |_,key:String|Ok(c.borrow().declared_info.contains(&key))).map_err(err)?).map_err(err)?;
@@ -197,13 +198,24 @@ impl SessionVm{
         let c=context.clone();api.set("object_id_for_npc",lua.create_function(move |_,id:u32|Ok(c.borrow().catalog.npc(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("object_id_for_packet",lua.create_function(move |_,id:u16|Ok(c.borrow().catalog.packet(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("object_id_for_story",lua.create_function(move |_,id:u32|Ok(c.borrow().catalog.story(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
+        let owners=inventory_owners.clone();
         let c=context.clone();api.set("object_record",lua.create_function(move |lua,id:u64|{
             use xray_game::objects::{ObjectId,Parent};
             let c=c.borrow();let Some(r)=ObjectId::decode(id).and_then(|id|c.catalog.record(id))else{return Ok(None);};
             let t=lua.create_table()?;t.set("id",id)?;t.set("class",r.class.name())?;t.set("section",r.section.as_str())?;t.set("name",r.name.as_str())?;
             t.set("packet_id",r.packet_id)?;t.set("spawn_id",r.spawn_id)?;t.set("origin",r.origin.map(|v|v.encoded()))?;
             let parent=match r.authored_parent{Parent::Root=>"root",Parent::Attached(p)=>{t.set("authored_parent",p.encoded())?;"attached"},Parent::Unresolved=>"unresolved"};
-            t.set("parent_status",parent)?;Ok(Some(t))
+            t.set("parent_status",parent)?;
+            let ownership=owners.borrow();
+            if let Some(&owner)=ownership.1.get(&id){
+                let current=c.catalog.owner_parent(owner,ownership.0);
+                match current{
+                    Ok(Parent::Root)=>t.set("runtime_parent_status","root")?,
+                    Ok(Parent::Attached(p))=>{t.set("runtime_parent_status","attached")?;t.set("runtime_parent",p.encoded())?;},
+                    _=>t.set("runtime_parent_status","unresolved")?,
+                }
+            }
+            Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("npc_signal",lua.create_function(move |_,(id,signal):(u32,String)|{
             let mut c=c.borrow_mut();c.write()?;if !c.npcs.contains_key(&id){return Err(runtime("NPC not registered"));}
@@ -234,7 +246,7 @@ impl SessionVm{
         lua.globals().set("db",db).map_err(err)?;
         let c=context.clone();lua.globals().set("alife",lua.create_function(move |lua,()|lua.create_userdata(AlifeView(c.clone()))).map_err(err)?).map_err(err)?;
         lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
-        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false,binders:Default::default(),inventory_counts})
+        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false,binders:Default::default(),inventory_counts,inventory_owners})
     }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
         if self.failed{return Err("Lua session disabled after callback failure".into());}
@@ -308,7 +320,11 @@ impl SessionVm{
     /// bindings are not emulated; unsupported callbacks disable this VM.
     pub fn set_inventory_snapshot(&self,inventory:&xray_game::inventory::Inventory){
         let mut counts=self.inventory_counts.borrow_mut();counts.clear();
-        for item in inventory.items().filter(|i|i.owner==xray_game::inventory::Owner::Player){*counts.entry(item.section.clone()).or_default()+=1;}
+        let mut owners=self.inventory_owners.borrow_mut();owners.0=inventory.actor_object();owners.1.clear();
+        for item in inventory.items(){
+            owners.1.insert(xray_game::objects::Catalog::inventory_id(item.id).encoded(),item.owner);
+            if item.owner==xray_game::inventory::Owner::Player{*counts.entry(item.section.clone()).or_default()+=1;}
+        }
     }
     pub fn binder_tick(&mut self,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],dt:f32)->Result<(),String>{
         if !dt.is_finite()||dt<=0.{return Ok(());}
@@ -441,6 +457,21 @@ pub fn literal_dependencies(bytes:&[u8])->Vec<String>{
 mod integration_tests{
     use super::*;
     #[test]fn literal_requires(){assert_eq!(literal_dependencies(b"-- require('fake')\nlocal x=require('one'); require \"two\"; local s=\"require('bad')\""),vec!["one","two"]);}
+    #[test]fn lua_object_record_reports_live_owner_without_rewriting_origin(){
+        use xray_game::{objects::{Catalog,SpawnRow,Class},inventory::{Inventory,ItemDef,Owner}};
+        let mut catalog=Catalog::from_rows([SpawnRow{index:9,packet_id:42,spawn_id:7,parent_packet:None,story_id:None,section:"actor".into(),name:"player".into(),class:Class::Actor}]).unwrap();
+        let mut inventory=Inventory::new(1000,0).unwrap();inventory.set_actor_object(9);
+        inventory.define(ItemDef{section:"food".into(),name:"food".into(),grams:1,price:None,slots:vec![],visual:None}).unwrap();
+        let id=inventory.insert_supply("food",Owner::Player,[0.;3]).unwrap();catalog.register_supplies(&inventory).unwrap();
+        let key=Catalog::inventory_id(id).encoded();
+        let source=format!("function start() end; function allowed() local o=xray.object_record({key}); return o.authored_parent==9 and o.runtime_parent_status=='root' and o.runtime_parent==nil end");
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:source.into_bytes()}],entry:"intro.start".into()};
+        let mut r=Runtime::default();r.objects=std::sync::Arc::new(catalog);
+        let s=Story::default();let mut v=SessionVm::new().unwrap();v.set_inventory_snapshot(&inventory);v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();
+        assert!(!v.predicate("intro.allowed",&s,&r,&[],[0.;3]).unwrap());
+        inventory.drop_item(id,[0.;3]).unwrap();v.set_inventory_snapshot(&inventory);
+        assert!(v.predicate("intro.allowed",&s,&r,&[],[0.;3]).unwrap());
+    }
     #[test]fn actor_handle_uses_authored_packet_and_canonical_id(){
         use xray_game::objects::{Catalog,SpawnRow,Class};
         let mut r=Runtime::default();

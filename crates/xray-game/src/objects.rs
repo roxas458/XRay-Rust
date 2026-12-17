@@ -30,8 +30,22 @@ pub struct Record{
 }
 #[derive(Clone,Debug,Default)]
 pub struct Catalog{
+    retired:BTreeSet<ObjectId>,
     records:BTreeMap<ObjectId,Record>,packets:BTreeMap<u16,ObjectId>,
     stories:BTreeMap<u32,ObjectId>,npcs:BTreeMap<u32,ObjectId>,bound:BTreeSet<ObjectId>,
+}
+/// The server-side factory builds records in one canonical namespace. The
+/// authored class comes from the decoded spawn packet, not an inferred name.
+/// Dynamic objects share this metadata; physics and A-Life own mutable motion.
+struct ObjectFactory;
+impl ObjectFactory{
+    fn placed(row:SpawnRow,parent:Parent)->Record{
+        Record{class:row.class,section:row.section,name:row.name,packet_id:(row.packet_id!=u16::MAX).then_some(row.packet_id),spawn_id:(row.spawn_id!=u16::MAX).then_some(row.spawn_id),authored_parent:parent,origin:None}
+    }
+    fn generated(class:Class,section:&str,parent:Parent,origin:Option<ObjectId>)->Result<Record,String>{
+        if !matches!(class,Class::Npc|Class::Item)||section.is_empty()||section.len()>1024{return Err("invalid dynamic entity definition".into());}
+        Ok(Record{class,section:section.to_owned(),name:if class==Class::Item{section.to_owned()}else{String::new()},packet_id:None,spawn_id:None,authored_parent:parent,origin})
+    }
 }
 fn unique<K:Ord+Copy>(rows:impl IntoIterator<Item=(K,ObjectId)>)->BTreeMap<K,ObjectId>{
     let mut result=BTreeMap::new();let mut ambiguous=BTreeSet::new();
@@ -71,7 +85,7 @@ impl Catalog{
         let records=source.into_iter().map(|(i,r)|{
             let id=ObjectId::Placed(i);
             let authored_parent=if valid.get(&id)==Some(&true){parents[&id]}else{Parent::Unresolved};
-            (id,Record{class:r.class,section:r.section,name:r.name,packet_id:(r.packet_id!=u16::MAX).then_some(r.packet_id),spawn_id:(r.spawn_id!=u16::MAX).then_some(r.spawn_id),authored_parent,origin:None})
+            (id,ObjectFactory::placed(r,authored_parent))
         }).collect();
         Ok(Self{records,packets,stories,..Default::default()})
     }
@@ -101,29 +115,63 @@ impl Catalog{
             let origin=squad.map(ObjectId::Placed);
             if origin.is_some_and(|id|!self.record(id).is_some_and(|r|r.class==Class::Squad)){return Err("invalid generated squad origin".into());}
             let id=ObjectId::GeneratedNpc(legacy);
-            if self.records.len()>=MAX_RECORDS||self.records.contains_key(&id){return Err("generated object registry full or duplicate".into());}
-            self.records.insert(id,Record{class:Class::Npc,section:section.to_owned(),name:String::new(),packet_id:None,spawn_id:None,authored_parent:Parent::Root,origin});
+            if self.records.len().saturating_add(self.retired.len())>=MAX_RECORDS||self.records.contains_key(&id)||self.retired.contains(&id){return Err("generated object registry full, duplicate or retired ID".into());}
+            self.records.insert(id,ObjectFactory::generated(Class::Npc,section,Parent::Root,origin)?);
             id
         };
         self.npcs.insert(legacy,id);self.bound.insert(id);Ok(id)
     }
-    /// Release only a generated binding; placed records are immutable.
-    /// Caller must separately remove simulation, physics and script state.
+    /// Release the runtime binding after simulation has unregistered an NPC.
+    /// Placed metadata remains readable. Generated IDs are retired for this
+    /// session so a stale handle cannot resolve to another generated entity.
+    pub fn unregister_npc(&mut self,legacy:u32)->bool{
+        let Some(id)=self.npc(legacy)else{return false;};
+        if matches!(id,ObjectId::GeneratedNpc(_)){
+            if self.records.values().any(|r|r.authored_parent==Parent::Attached(id)||r.origin==Some(id)){return false;}
+            self.records.remove(&id);self.retired.insert(id);
+        }
+        self.npcs.remove(&legacy);self.bound.remove(&id);true
+    }
     pub fn release_generated(&mut self,legacy:u32)->bool{
-        let Some(id @ ObjectId::GeneratedNpc(_))=self.npc(legacy)else{return false;};
-        self.npcs.remove(&legacy);self.bound.remove(&id);self.records.remove(&id);true
+        if !matches!(self.npc(legacy),Some(ObjectId::GeneratedNpc(_))){return false;}
+        self.unregister_npc(legacy)
+    }
+    pub fn retired_count(&self)->usize{self.retired.len()}
+    pub fn authored_children(&self,parent:ObjectId)->impl Iterator<Item=ObjectId>+'_{
+        self.records.iter().filter(move |(_,r)|r.authored_parent==Parent::Attached(parent)).map(|(&id,_)|id)
     }
     pub fn inventory_id(id:u32)->ObjectId{if (crate::inventory::GENERATED_BASE..crate::inventory::GENERATED_BASE+crate::inventory::GENERATED_LIMIT).contains(&id){ObjectId::GeneratedItem(id)}else{ObjectId::Placed(id)}}
-    /// Register the deterministic initial supply roster before gameplay.
+    /// Register all deterministic initial supplies transactionally. Any
+    /// invalid reference rejects the entire batch, leaving the catalog intact.
     pub fn register_supplies(&mut self,inventory:&Inventory)->Result<(),String>{
+        let mut pending=BTreeMap::new();
         for (id,owner) in inventory.generated_supplies(){
             let item=inventory.item(id).ok_or("missing initial supply")?;
             let key=Self::inventory_id(id);
-            let parent=match owner{Owner::Player=>inventory.actor_object().map(ObjectId::Placed).filter(|id|self.record(*id).is_some_and(|r|r.class==Class::Actor&&r.authored_parent==Parent::Root)),Owner::Container(id)|Owner::Trader(id)=>Some(ObjectId::Placed(id)),Owner::Ground=>None};
-            let parent=parent.filter(|p|self.records.contains_key(p)).ok_or("missing supply origin")?;
-            if self.records.contains_key(&key)||self.records.len()>=MAX_RECORDS{return Err("duplicate or excessive supply record".into());}
-            self.records.insert(key,Record{class:Class::Item,section:item.section.clone(),name:item.section.clone(),packet_id:None,spawn_id:None,authored_parent:Parent::Attached(parent),origin:Some(parent)});
-        }Ok(())
+            let parent=self.owner_parent(owner,inventory.actor_object())?;
+            let Parent::Attached(parent)=parent else{return Err("missing supply origin".into());};
+            if self.records.contains_key(&key)||self.retired.contains(&key)||pending.contains_key(&key)||self.records.len().saturating_add(self.retired.len()).saturating_add(pending.len())>=MAX_RECORDS{return Err("duplicate or excessive supply record".into());}
+            pending.insert(key,ObjectFactory::generated(Class::Item,&item.section,Parent::Attached(parent),Some(parent))?);
+        }
+        self.records.extend(pending);Ok(())
+    }
+    /// Resolve mutable inventory ownership against canonical server objects.
+    /// This does not rewrite the immutable parent/origin from all.spawn.
+    pub fn owner_parent(&self,owner:Owner,actor:Option<u32>)->Result<Parent,String>{
+        let (id,class)=match owner{
+            Owner::Ground=>return Ok(Parent::Root),
+            Owner::Player=>(ObjectId::Placed(actor.ok_or("missing inventory actor")?),Class::Actor),
+            Owner::Container(id)=>(ObjectId::Placed(id),Class::Container),
+            Owner::Trader(id)=>(ObjectId::Placed(id),Class::Trader),
+        };
+        if !self.record(id).is_some_and(|r|r.class==class&&r.authored_parent==Parent::Root){return Err("invalid inventory owner identity".into());}
+        if class==Class::Actor&&self.unique_root_actor()!=Some(id){return Err("ambiguous inventory actor".into());}
+        Ok(Parent::Attached(id))
+    }
+    pub fn inventory_parent(&self,inventory:&Inventory,id:u32)->Result<Parent,String>{
+        let item=inventory.item(id).ok_or("unknown inventory item")?;
+        if !self.record(Self::inventory_id(id)).is_some_and(|r|r.class==Class::Item&&r.section==item.section){return Err("inventory item differs from server record".into());}
+        self.owner_parent(item.owner,inventory.actor_object())
     }
     pub fn validate_inventory(&self,inventory:&Inventory)->Result<(),String>{
         if let Some(actor)=inventory.actor_object(){if self.unique_root_actor()!=Some(ObjectId::Placed(actor)){return Err("inventory actor differs from spawn registry".into());}}
@@ -153,6 +201,32 @@ mod tests{
         assert_eq!(ObjectId::decode(g.encoded()),Some(g));assert_ne!(g.encoded(),ObjectId::Placed(49).encoded());
         assert_eq!(c.record(g).unwrap().origin,Some(ObjectId::Placed(3)));
         assert!(c.bind_npc(33,"test",Some(2),None).is_err());assert!(c.release_generated(49));assert!(c.record(g).is_none());assert!(!c.release_generated(32));
+    }
+    #[test]fn generated_ids_are_not_reused_after_release(){
+        let mut c=Catalog::from_rows([row(0,1,None,Class::Npc)]).unwrap();
+        c.bind_npc(12,"test",None,None).unwrap();assert!(c.unregister_npc(12));assert_eq!(c.retired_count(),1);
+        assert!(c.bind_npc(12,"test",None,None).is_err());assert!(c.npc(12).is_none());
+        c.bind_npc(16,"test",Some(0),None).unwrap();assert!(c.unregister_npc(16));assert!(c.record(ObjectId::Placed(0)).is_some());assert!(c.npc(16).is_none());
+    }
+    #[test]fn supply_batch_rejects_wrong_owner_atomically(){
+        use crate::inventory::{Inventory,ItemDef,Holder,HolderKind};
+        let mut c=Catalog::from_rows([row(0,1,None,Class::Actor),row(1,2,None,Class::Npc)]).unwrap();
+        let mut i=Inventory::new(1000,0).unwrap();i.set_actor_object(0);
+        i.define(ItemDef{section:"test".into(),name:"test".into(),grams:1,price:None,slots:vec![],visual:None}).unwrap();
+        i.add_holder(Holder{id:1,name:"box".into(),kind:HolderKind::Container,position:[0.;3],capacity:1000,money:0}).unwrap();
+        let good=i.insert_supply("test",Owner::Player,[0.;3]).unwrap();
+        i.insert_supply("test",Owner::Container(1),[0.;3]).unwrap();
+        assert!(c.register_supplies(&i).is_err());assert_eq!(c.len(),2);assert!(c.record(Catalog::inventory_id(good)).is_none());
+    }
+    #[test]fn live_parent_is_separate_from_authored_parent(){
+        use crate::inventory::{Inventory,ItemDef};
+        let mut c=Catalog::from_rows([row(0,1,None,Class::Actor)]).unwrap();let mut i=Inventory::new(1000,0).unwrap();
+        i.set_actor_object(0);i.define(ItemDef{section:"test".into(),name:"test".into(),grams:1,price:None,slots:vec![],visual:None}).unwrap();
+        let id=i.insert_supply("test",Owner::Player,[0.;3]).unwrap();c.register_supplies(&i).unwrap();
+        let actor=ObjectId::Placed(0);let key=Catalog::inventory_id(id);
+        assert_eq!(c.authored_children(actor).collect::<Vec<_>>(),vec![key]);assert_eq!(c.inventory_parent(&i,id).unwrap(),Parent::Attached(actor));
+        i.drop_item(id,[0.;3]).unwrap();assert_eq!(c.inventory_parent(&i,id).unwrap(),Parent::Root);assert_eq!(c.parent(key),Some(Parent::Attached(actor)));
+        i.pickup(id,[0.;3]).unwrap();assert_eq!(c.inventory_parent(&i,id).unwrap(),Parent::Attached(actor));
     }
     #[test]fn duplicate_packet_and_story_are_not_aliases(){
         let mut a=row(0,7,None,Class::Actor);a.story_id=Some(42);let mut b=row(1,7,None,Class::Npc);b.story_id=Some(42);
