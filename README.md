@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.55.8:** 0.55.0 was launched locally on retail CoP 1.6.02, including the menu, settings and Zaton. Missing fonts, map/music resources and visual/runtime shortcomings were observed. 0.55.1–0.55.8 address resource loading, retail-drawn controls, terrain layer rendering, baked lighting, NPC placement/locomotion and conservative spatial index-range culling and authored progressive LOD and experimental portal reachability ([0.55.8 notes](docs/render-0558.md)); it has not yet passed compilation or retail testing. XRay-Rust is not yet a full replacement for the retail executable.
+> **Development status — 0.55.8:** 0.55.0 was launched locally on retail CoP 1.6.02, including the menu, settings and Zaton. Missing fonts, map/music resources and visual/runtime shortcomings were observed. 0.55.1–0.55.8 address resource loading, retail-drawn controls, terrain layer rendering, baked lighting, NPC placement/locomotion and conservative spatial index-range culling and authored progressive LOD and experimental portal/HOM visibility, archive streaming and MT_LOD ([0.55.8 notes](docs/render-0558.md)); it has not yet passed compilation or retail testing. XRay-Rust is not yet a full replacement for the retail executable.
 
 ## Features
 

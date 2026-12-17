@@ -161,6 +161,19 @@ mod tests {
         assert_eq!(lod_ranges(&draws,&f,None).collect::<Vec<_>>(),vec![0..9]);
     }
     #[test] fn lod_large_object_stays_detailed(){assert!(!use_far(Bounds{center:Vec3::ZERO,radius:20.},Vec3::new(0.,0.,100.),false));assert!(use_far(b(0.,0.5),Vec3::new(0.,0.,100.),false));}
+    #[test] fn impostor_children_keep_shadow_and_missing_group_fallback(){
+        let vertices=vec![vertex(0.,0.,0.5),vertex(0.1,0.,0.5),vertex(0.,0.1,0.5)];
+        let f=Frustum::new(Mat4::IDENTITY);let bounds=Bounds::from_vertices(&vertices);
+        let mut indices=vec![0,1,2];
+        let span=||crate::LodSpan{near:0..3,far:vec![],impostor:Some(7)};
+        let missing=build_lod(&vertices,&mut indices,vec![span()],bounds,&BTreeMap::new());
+        let eye=Some(Vec3::new(0.,0.,200.));
+        assert_eq!(lod_ranges(&missing,&f,eye).collect::<Vec<_>>(),vec![0..3]);
+        let groups=BTreeMap::from([(7,crate::impostor::Group{center:[0.;3],radius:1.,normals:[[0.,1.,0.];8]})]);
+        let draws=build_lod(&vertices,&mut indices,vec![span()],bounds,&groups);
+        assert!(lod_ranges(&draws,&f,eye).next().is_none());
+        assert_eq!(lod_ranges(&draws,&f,None).collect::<Vec<_>>(),vec![0..3]);
+    }
     #[test] fn lod_hysteresis_retains_previous_level(){let bounds=b(0.,0.5);let eye=Vec3::new(60.,0.,0.5);assert!(!use_far(bounds,eye,false));assert!(use_far(bounds,eye,true));assert!(!use_far(bounds,Vec3::ZERO,true));}
     #[test] fn identity_clip() {
         assert!(b(0.,0.5).visible(Mat4::IDENTITY)); assert!(!b(2.,0.5).visible(Mat4::IDENTITY));

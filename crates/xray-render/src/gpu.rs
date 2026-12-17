@@ -77,6 +77,7 @@ impl State {
         let adapter=instance.request_adapter(&wgpu::RequestAdapterOptions{power_preference:wgpu::PowerPreference::HighPerformance,
             compatible_surface:Some(&surface),force_fallback_adapter:false}).await.ok_or("no compatible GPU")?;
         eprintln!("GPU: {:?}",adapter.get_info());
+        let info=adapter.get_info();println!("XRAY_GPU_CAPS: backend={:?}; timestamp_query_supported={}; max_buffer_size={}; max_texture_side={}",info.backend,adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),adapter.limits().max_buffer_size,adapter.limits().max_texture_dimension_2d);
         let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{label:Some("XRay GPU"),
             required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::default().using_resolution(adapter.limits())},None).await.map_err(|e|e.to_string())?;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -412,7 +413,7 @@ impl State {
         let sector_mask=if self.portal_enabled{reachable.as_deref()}else{None};
         let hom=advanced_visibility::HomFrame::new(vp,&self.hom);
         // Precompute once; Forward and Deferred reuse exactly the same decision.
-        let hom_hidden=self.meshes.iter().filter(|m|!m.dynamic&&!m.transparent&&!m.sectors.is_empty()&&!m.hidden&&frustum.visible(m.bounds)&&hom.occluded(m.bounds)).map(|m|m as *const GpuMesh).collect::<HashSet<_>>();
+        let hom_hidden=if hom.count()==0{HashSet::new()}else{self.meshes.iter().filter(|m|!m.dynamic&&!m.transparent&&!m.sectors.is_empty()&&!m.hidden&&frustum.visible(m.bounds)&&hom.occluded(m.bounds)).map(|m|m as *const GpuMesh).collect::<HashSet<_>>()};
         self.hom_stats=(hom.count(),hom_hidden.len(),visibility_started.elapsed().as_secs_f64()*1000.);
         let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&!hom_hidden.contains(&(*m as *const GpuMesh));
         let active_deferred=self.deferred.as_ref().filter(|_|vp.inverse().is_finite());

@@ -106,6 +106,7 @@ impl Installation {
             }
         }
         let mut meshes=Vec::new();let mut used=0usize;
+        let mut vertex_cache=BTreeMap::new();let mut vertex_cache_bytes=0usize;let mut vertex_cache_hits=0usize;
         for (id,v) in visuals.visuals.iter().enumerate(){
             let Some(g)=v.geometry.as_ref() else {continue;};
             let table=match shaders.entries.get(usize::from(v.header.shader_id)){Some(LevelShaderEntry::Reference(r))=>Some((r.shader.clone(),r.textures.clone())),_=>None};
@@ -157,7 +158,13 @@ impl Installation {
                 if g.vertex_count==0 || g.vertex_count>2_000_000 || g.index_count>6_000_000 {
                     return Err("invalid visual range size".into());
                 }
-                let vertices=geom.read_vertices(g.vertex_buffer_id,g.vertex_base,g.vertex_count).map_err(err)?;
+                let vertex_key=(g.vertex_buffer_id,g.vertex_base,g.vertex_count);
+                let vertices=if let Some(cached)=vertex_cache.get(&vertex_key){vertex_cache_hits+=1;std::sync::Arc::clone(cached)}else{
+                    let decoded=std::sync::Arc::new(geom.read_vertices(g.vertex_buffer_id,g.vertex_base,g.vertex_count).map_err(err)?);
+                    let cost=std::mem::size_of_val(decoded.as_slice());
+                    if v.tree.is_some()&&cost<=16usize.saturating_mul(1024*1024).saturating_sub(vertex_cache_bytes){vertex_cache_bytes+=cost;vertex_cache.insert(vertex_key,decoded.clone());}
+                    decoded
+                };
                 let indices=geom.read_full_detail_indices(v).map_err(err)?.ok_or("missing indices")?;
                 if indices.is_empty()||indices.len()%3!=0||indices.iter().any(|&i|usize::from(i)>=vertices.len()){
                     return Err("invalid triangle range".into());
@@ -165,13 +172,13 @@ impl Installation {
                 let mut positions=Vec::with_capacity(vertices.len());
                 let mut uv=Vec::with_capacity(vertices.len());
                 let mut light_uv=Vec::with_capacity(vertices.len());let mut vertex_light=Vec::with_capacity(vertices.len());
-                for vertex in vertices {
+                for vertex in vertices.iter() {
                     let p=[vertex.position.x,vertex.position.y,vertex.position.z];
                     let p=match v.get_placement(){Some(m)=>transform(p,&m.values),None=>p};
                     let t=[vertex.texture_coordinate.x,vertex.texture_coordinate.y];
                     if p.iter().chain(t.iter()).any(|x|!x.is_finite()||x.abs()>1.0e12){return Err("invalid coordinates".into());}
-                    positions.push(p);uv.push(t);vertex_light.push((vertex.hemi,vertex.color.map(|c|c.sun)));
-                    light_uv.push(vertex.lightmap_coordinate.map(|t|[t.x,t.y]).filter(|t|t.iter().all(|x|x.is_finite())));
+                    positions.push(p);uv.push(t);vertex_light.push((vertex.hemi,vertex.color.as_ref().map(|c|c.sun)));
+                    light_uv.push(vertex.lightmap_coordinate.as_ref().map(|t|[t.x,t.y]).filter(|t|t.iter().all(|x|x.is_finite())));
                 }
                 let far_indices=if surfaces[surface].mode<=1&&!surfaces[surface].terrain&&lod_bytes<8*1024*1024&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0"){
                     v.get_windows(geom.get_file()).ok().flatten().and_then(|windows|{
@@ -198,6 +205,8 @@ impl Installation {
                 Err(e)=>{stats.skipped+=1;if stats.skipped<=20{eprintln!("visual {id} skipped: {e}");}}
             }
         }
+        println!("XRAY_GEOMETRY_CACHE: entries={}; bytes={vertex_cache_bytes}; hits={vertex_cache_hits}",vertex_cache.len());
+        drop(vertex_cache);
         if meshes.is_empty(){return Err("no supported world geometry".into());}
         let mut impostors=Vec::new();
         if std::env::var("XRAY_MT_LOD").as_deref()==Ok("1"){
