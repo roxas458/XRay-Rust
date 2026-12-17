@@ -194,7 +194,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_UI_SEQ_READY: {}",catalog.sequences.len());
     println!("XRAY_RETAIL_UI: layouts={}; sprites={}; textures={}; rgba_bytes={bytes}; unresolved={failed}",catalog.layouts.len(),catalog.sprites.len(),images.len());
     println!("XRAY_UI_STAGE: menu_audio");
-    let mut audio=xray_rust::audio::Bank::new(32*1024*1024);
+    let mut audio=xray_rust::audio::Bank::new(xray_rust::audio::MENU_BANK_BYTES);
     let mut music=None;
     println!("XRAY_MENU_SOUND_REFS: music={}; click={}",catalog.menu_sounds.len(),catalog.click_sound.as_deref().unwrap_or("-"));
     for key in &catalog.menu_sounds{

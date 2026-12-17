@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.79.1 — Surface Footsteps & Audio Stability
+
+- Resolve actor/ground material step pairs from gamemtl.xr, bounded separate step cache, avoid airborne movement on landing, raise decoded menu cache to accommodate longer tracks, and prioritize overdue ambient channels. Three new regression fixtures; compilation and retail validation pending. [Migration notes](physics-sound-0791.md).
+
 ## 0.79.0 — Native xrPhysics & xrSound Architecture (materials and ambient scheduling)
 
 - Preserve CFORM material IDs, import validated gamemtl.xr coefficients, apply grounded flotation to kinematic player movement, schedule authored ambient channels independently and improve ranged/menu playback lifecycle. Four regression fixtures; compilation and retail validation pending. [Migration notes](physics-sound-0790.md).

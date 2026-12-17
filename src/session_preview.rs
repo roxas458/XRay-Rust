@@ -40,7 +40,9 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.npc_bindings=data.npc_bindings;
         campaign.actor_binding=data.actor_binding;
         inv.validate_object_catalog(&mut data.objects)?;
+        let mut surface_steps=Default::default();
         if let Some(actor)=data.objects.unique_root_actor().and_then(|id|data.objects.record(id)){
+            match install.actor_step_sounds(&actor.section){Ok(rows)=>surface_steps=rows,Err(e)=>eprintln!("XRAY_SURFACE_STEPS_FALLBACK: {e}")}
             match install.actor_condition(&actor.section){
                 Ok(profile)=>{session.player.set_condition_profile(profile);println!("XRAY_ACTOR_CONDITION: section={}; jump_speed={}; authored=true",actor.section,profile.jump_speed);},
                 Err(e)=>eprintln!("XRAY_ACTOR_CONDITION_FALLBACK: {e}"),
@@ -79,7 +81,8 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         println!("XRAY_SESSION: scene_meshes={}; estimated_scene_bytes={}; remaining_scene_bytes={}; doors={}",scene.meshes.len(),scene.estimated_bytes(),scene.remaining_bytes(),doors.len());
         let grass=match crate::detail_preview::create(&install,&level,quality,scene.remaining_bytes()){Ok(g)=>Some(g),Err(e)=>{eprintln!("XRAY_DETAILS: unavailable: {e}");None}};
         report(0.78,"weather and audio");
-        let environment=crate::environment_preview::attach(&install,&level,&cycle,hour,[None,None,None])?;
+        let mut environment=crate::environment_preview::attach(&install,&level,&cycle,hour,[None,None,None])?;
+        environment.install_surface_steps(surface_steps,|bank,key|install.cache_sound(bank,key));
         report(0.88,"game interface");
         let mut config=ui(&install,&level,save.clone(),background.clone(),dialog.clone(),&inv.item_sections(),false)?;
         config.grass=grass;

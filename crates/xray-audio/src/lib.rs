@@ -3,21 +3,24 @@ use std::{collections::BTreeMap,io::Cursor};
 use kira::sound::static_sound::StaticSoundData;
 pub mod weather;
 pub mod ambient;
+pub mod surface_steps;
 #[cfg(feature="output")]
 pub mod playback;
 
 pub const MAX_OGG:usize=8*1024*1024;
 pub const MAX_FRAMES:usize=48_000*90;
+pub const MENU_DECODE_BYTES:usize=48*1024*1024;
+pub const MENU_BANK_BYTES:usize=56*1024*1024;
 pub fn decode(bytes:Vec<u8>)->Result<StaticSoundData,String>{decode_bounded(bytes,MAX_FRAMES)}
 /// Longer authored menu tracks have a separate, bounded decode budget.
 pub fn decode_menu(bytes:Vec<u8>)->Result<StaticSoundData,String>{
     let mut sound=decode_bounded(bytes,48_000*240)?;
     // Decimate long music only as needed to fit the shared UI cache. The
     // two-sample average preserves duration; effects retain their rate.
-    while std::mem::size_of_val(sound.frames.as_ref())>24*1024*1024&&sound.sample_rate>=32_000&&sound.sample_rate%2==0{
+    while std::mem::size_of_val(sound.frames.as_ref())>MENU_DECODE_BYTES&&sound.sample_rate>=32_000&&sound.sample_rate%2==0{
         sound.frames=sound.frames.chunks(2).map(|p|if p.len()==2{(p[0]+p[1])*0.5}else{p[0]}).collect::<Vec<_>>().into();sound.sample_rate/=2;
     }
-    if std::mem::size_of_val(sound.frames.as_ref())>24*1024*1024{return Err("menu decoded cache budget exceeded".into());}Ok(sound)
+    if std::mem::size_of_val(sound.frames.as_ref())>MENU_DECODE_BYTES{return Err("menu decoded cache budget exceeded".into());}Ok(sound)
 }
 fn decode_bounded(bytes:Vec<u8>,max_frames:usize)->Result<StaticSoundData,String>{
     if bytes.len()>MAX_OGG||!bytes.starts_with(b"OggS"){return Err("invalid or oversized OGG".into());}
@@ -60,8 +63,8 @@ pub struct Footsteps{last:Option<[f32;3]>,distance:f32}
 impl Footsteps{
     pub fn update(&mut self,p:[f32;3],grounded:bool)->bool{
         if p.iter().any(|v|!v.is_finite()){self.last=None;self.distance=0.;return false;}
+        if !grounded{self.last=None;self.distance=0.;return false;}
         let old=self.last.replace(p);
-        if !grounded{self.distance=0.;return false;}
         let Some(old)=old else{return false;};
         let d=((p[0]-old[0]).powi(2)+(p[2]-old[2]).powi(2)).sqrt();
         if d>2.{self.distance=0.;return false;}
@@ -74,6 +77,7 @@ mod tests{
     #[test]fn menu_decode_still_rejects_bad_ogg(){assert!(decode_menu(vec![0;30]).is_err());}
     #[test]fn rejects_bad_ogg(){assert!(decode(vec![0;30]).is_err());assert!(decode(b"OggS".to_vec()).is_err());}
     #[test]fn footsteps_ground_only(){let mut f=Footsteps::default();assert!(!f.update([0.;3],true));assert!(!f.update([0.5,0.,0.],true));assert!(f.update([1.,0.,0.],true));assert!(!f.update([2.,0.,0.],false));}
+    #[test]fn no_airborne_distance_on_landing(){let mut f=Footsteps::default();f.update([0.;3],true);f.update([0.5,1.,0.],false);assert!(!f.update([1.5,0.,0.],true));assert!(!f.update([2.,0.,0.],true));assert!(f.update([2.5,0.,0.],true));}
     #[test]fn no_teleport_step(){let mut f=Footsteps::default();f.update([0.;3],true);assert!(!f.update([20.,0.,0.],true));}
 }
 

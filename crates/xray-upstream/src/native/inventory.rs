@@ -137,6 +137,33 @@ mod tests{
 }
 
 impl Installation{
+    /// OpenXRay CMaterialManager reads the actor's material from its section.
+    /// The pair table is already resolved by the original material editor.
+    pub fn actor_step_sounds(&self,section:&str)->Result<std::collections::BTreeMap<u16,Vec<String>>,String>{
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let config=project.system_ltx().map_err(err)?;
+        let name=config.ltx.get_from(section,"material").map(|v|v.trim().trim_matches('"')).filter(|v|!v.is_empty()).ok_or("actor material not declared")?;
+        let file=xrf_gamemtl::GameMtlFile::read_from_bytes(self.read("gamemtl.xr",8*1024*1024)?).map_err(err)?;
+        if file.materials.len()>16384||file.pairs.len()>65536{return Err("material pair budget exceeded".into());}
+        let mut matches=file.materials.iter().filter(|m|m.name.eq_ignore_ascii_case(name));
+        let actor=matches.next().ok_or("actor material not found")?.id;
+        if matches.next().is_some(){return Err("ambiguous actor material".into());}
+        let mut known=std::collections::BTreeSet::new();let mut duplicate=std::collections::BTreeSet::new();
+        for m in &file.materials{if !known.insert(m.id){duplicate.insert(m.id);}}
+        if duplicate.contains(&actor){return Err("ambiguous actor material ID".into());}
+        let mut result=std::collections::BTreeMap::new();let mut seen=std::collections::BTreeSet::new();
+        // Last pair for the same two IDs wins, including an empty step list.
+        for pair in file.pairs.iter().rev(){
+            let id=if pair.material_a==actor{pair.material_b}else if pair.material_b==actor{pair.material_a}else{continue;};
+            if id>=16384||!known.contains(&id)||duplicate.contains(&id)||!seen.insert(id){continue;}
+            let mut sounds=Vec::new();
+            for s in xrf_gamemtl::GameMtlPair::split_list(&pair.step_sounds).into_iter().take(6){
+                if !s.is_empty()&&!sounds.iter().any(|v|v==s){sounds.push(s.to_owned());}
+            }
+            if !sounds.is_empty(){result.insert(id as u16,sounds);}
+        }
+        Ok(result)
+    }
     /// Read the authored condition section for the registered actor, not a guessed NPC profile.
     pub fn actor_condition(&self,section:&str)->Result<xray_game::actor::ConditionProfile,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;

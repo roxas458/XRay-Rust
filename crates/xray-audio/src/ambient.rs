@@ -29,9 +29,10 @@ impl Scheduler{
         }
         self.channels.retain(|name,_|keep.contains(name));
         let mut ready=Vec::new();
-        for (name,(_,wait)) in &mut self.channels{*wait-=dt.min(0.25);if *wait<=0.{ready.push(name.clone());}}
+        for (name,(_,wait)) in &mut self.channels{*wait-=dt.min(0.25);if *wait<=0.{ready.push((name.clone(),*wait));}}
         let mut out=Vec::new();
-        for name in ready.into_iter().take(4){
+        ready.sort_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        for (name,_) in ready.into_iter().take(4){
             let Some((c,_))=self.channels.remove(&name)else{continue;};
             let wait=self.between(c.repeat).max(0.25);
             let available=c.sounds.iter().filter(|s|cached(s)).collect::<Vec<_>>();
@@ -53,6 +54,13 @@ impl Scheduler{
         let a=s.advance(0.25,[0.;3],&channels,|_|true);assert_eq!(a.len(),1);assert_eq!(a[0].sound,"a");
         let b=s.advance(0.25,[0.;3],&channels,|_|true);assert_eq!(b.len(),1);assert_eq!(b[0].sound,"b");
         assert!((b[0].position[0].hypot(b[0].position[2])-5.).abs()<1e-4);
+    }
+    #[test]fn overdue_channels_are_not_starved_by_event_cap(){
+        let mut s=Scheduler::default();let channels=(0..8).map(|i|{let mut c=channel(&i.to_string(),0.);c.repeat=[0.25,0.25];c}).collect::<Vec<_>>();
+        let a=s.advance(0.25,[0.;3],&channels,|_|true);
+        let b=s.advance(0.25,[0.;3],&channels,|_|true);
+        assert_eq!(a.len(),4);assert_eq!(b.len(),4);
+        assert!(a.iter().all(|e|b.iter().all(|f|f.sound!=e.sound)));
     }
     #[test]fn removed_channels_and_missing_clips_do_not_emit(){
         let mut s=Scheduler::default();assert!(s.advance(0.1,[0.;3],&[channel("a",0.)],|_|false).is_empty());

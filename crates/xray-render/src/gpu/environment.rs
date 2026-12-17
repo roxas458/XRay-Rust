@@ -1,12 +1,13 @@
 use xray_audio::{Bank,Footsteps,weather::{Cycle,Clock,Sample},playback::Audio};
 pub struct EnvironmentView{
     cycle:Cycle,clock:Clock,bank:Bank,audio:Option<Audio>,steps:Footsteps,
+    surface_bank:Bank,surface_steps:xray_audio::surface_steps::SurfaceSteps,
     step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,ambient:xray_audio::ambient::Scheduler,volume:f32,modifiers:Vec<xray_audio::weather::LocalEnvironment>,observer:[f32;3],sky:Option<super::sky::SkyAssets>,
 }
 impl EnvironmentView{
     pub fn new(cycle:Cycle,clock:Clock,bank:Bank,step:Option<String>,interaction:Option<String>,voice:Option<String>)->Self{
         let audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};
-        Self{cycle,clock,bank,audio,steps:Footsteps::default(),step,interaction,voice,timer:0.,index:0,ambient:Default::default(),volume:0.65,modifiers:Vec::new(),observer:[0.;3],sky:None}
+        Self{cycle,clock,bank,audio,steps:Footsteps::default(),surface_bank:Bank::new(8*1024*1024),surface_steps:Default::default(),step,interaction,voice,timer:0.,index:0,ambient:Default::default(),volume:0.65,modifiers:Vec::new(),observer:[0.;3],sky:None}
     }
     pub fn weather_keys(&self)->&[xray_audio::weather::Keyframe]{self.cycle.keys()}
     pub fn sample(&self)->Sample{xray_audio::weather::local_sample(self.cycle.sample(self.clock.seconds()),self.observer,&self.modifiers)}
@@ -18,7 +19,22 @@ impl EnvironmentView{
     pub(super) fn take_sky(&mut self)->Option<super::sky::SkyAssets>{self.sky.take()}
     pub fn set_modifiers(&mut self,mods:Vec<xray_audio::weather::LocalEnvironment>){self.modifiers=mods;}
     pub fn set_observer(&mut self,p:[f32;3]){self.observer=p;}
+    pub fn install_surface_steps(&mut self,mut rows:std::collections::BTreeMap<u16,Vec<String>>,mut cache:impl FnMut(&mut Bank,&str)->Result<(),String>){
+        let mut bank=Bank::new(8*1024*1024);let mut attempted=std::collections::BTreeSet::new();
+        for clips in rows.values_mut(){
+            clips.retain(|key|{
+                if attempted.insert(key.clone()){let _=cache(&mut bank,key);}
+                bank.get(key).is_some()
+            });
+        }
+        rows.retain(|_,clips|!clips.is_empty());
+        self.surface_steps=xray_audio::surface_steps::SurfaceSteps::new(rows);self.surface_bank=bank;
+        println!("XRAY_SURFACE_STEPS: materials={}; clips={}; bytes={}",self.surface_steps.len(),self.surface_bank.len(),self.surface_bank.bytes());
+    }
     pub fn advance(&mut self,dt:f32,eye:[f32;3],yaw:f32,feet:[f32;3],grounded:bool){
+        self.advance_with_surface(dt,eye,yaw,feet,grounded,||None);
+    }
+    pub fn advance_with_surface(&mut self,dt:f32,eye:[f32;3],yaw:f32,feet:[f32;3],grounded:bool,material:impl FnOnce()->Option<u16>){
         if !dt.is_finite()||dt<0.{return;}
         self.observer=eye;self.clock.advance(dt);
         let sample=self.sample();
@@ -26,6 +42,7 @@ impl EnvironmentView{
             audio.listener(eye,yaw);
             if self.steps.update(feet,grounded){
                 if let Some(key)=self.step.as_deref(){let _=audio.play(&self.bank,key,None,0.25*f64::from(self.volume));}
+                else if let Some(key)=self.surface_steps.next(material()){let _=audio.play(&self.surface_bank,key,None,0.25*f64::from(self.volume));}
             }
             let channels=self.cycle.channels(sample.key);
             let events=self.ambient.advance(dt,eye,channels,|key|self.bank.get(key).is_some());
@@ -61,7 +78,7 @@ impl EnvironmentView{
 impl EnvironmentView{
     pub(super) fn seconds(&self)->f32{self.clock.seconds()}
     pub(super) fn cycle_name(&self)->&str{&self.cycle.name}
-    pub(super) fn restore_time(&mut self,time:f32)->Result<(),String>{self.clock.restore_seconds(time)?;self.ambient.reset();self.steps=Footsteps::default();self.timer=0.;Ok(())}
+    pub(super) fn restore_time(&mut self,time:f32)->Result<(),String>{self.clock.restore_seconds(time)?;self.ambient.reset();self.steps=Footsteps::default();self.surface_steps.reset();self.timer=0.;Ok(())}
     pub(super) fn set_volume(&mut self,volume:f32){self.volume=volume.clamp(0.,1.);}
 }
 
