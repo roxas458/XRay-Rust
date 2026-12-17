@@ -217,7 +217,10 @@ impl Installation{
                 let mut meta=MotionMeta{flags:d.flags,power:d.power,accrue:d.get_engine_accrue(),falloff:d.get_engine_falloff(),..Default::default()};
                 if let Some((clip,seconds))=clips.get(key){
                     let speed=d.get_playback_speed();
-                    if d.flags&(1<<5)!=0{meta.root_speed=rig.root_speed(clip,*seconds);}
+                    if d.flags&(1<<5)!=0{
+                        meta.root_speed=rig.root_speed(clip,*seconds);
+                        if let Some(c)=rig.root_curve(clip,*seconds){let cost=c.bytes();if bytes.saturating_add(cost)<=budget{bytes+=cost;meta.root_curve=Some(std::sync::Arc::new(c));}}
+                    }
                     for mark in d.marks.iter().take(32){
                         if mark.name.is_empty()||mark.name.len()>96{continue;}
                         for &(from,to) in mark.intervals.iter().take(32){

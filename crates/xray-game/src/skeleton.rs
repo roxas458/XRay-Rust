@@ -64,13 +64,45 @@ pub fn mix_layer(result:&mut [Joint],layer:&PoseLayer<'_>)->Option<()>{
 /// quantized blend coefficients; the preview uses them as bounded fade rates.
 #[derive(Clone,Debug)]
 pub struct MotionMark{pub name:String,pub start:f32,pub end:f32}
+/// Monotonic projected root displacement sampled from original local poses.
+#[derive(Clone,Debug)]
+pub struct RootCurve{distances:Vec<f32>,seconds:f32}
+impl RootCurve{
+    pub fn new(distances:Vec<f32>,seconds:f32)->Option<Self>{
+        if !(2..=90).contains(&distances.len())||!seconds.is_finite()||seconds<=0.||distances[0]!=0.||
+            distances.iter().any(|d|!d.is_finite())||distances.windows(2).any(|p|p[1]-p[0]<0.00001){return None;}
+        let speed=*distances.last()?/seconds;
+        if !(0.1..=12.).contains(&speed){return None;}
+        Some(Self{distances,seconds})
+    }
+    pub fn total(&self)->f32{*self.distances.last().unwrap()}
+    pub fn speed(&self)->f32{self.total()/self.seconds}
+    pub fn bytes(&self)->usize{self.distances.len()*std::mem::size_of::<f32>()}
+    pub fn phase_at(&self,distance:f32)->f32{
+        if !distance.is_finite(){return 0.;}
+        let d=distance.rem_euclid(self.total());
+        let i=self.distances.partition_point(|p|*p<=d).saturating_sub(1).min(self.distances.len()-2);
+        let t=(d-self.distances[i])/(self.distances[i+1]-self.distances[i]);
+        ((i as f32+t)/(self.distances.len()-1) as f32).clamp(0.,1.-f32::EPSILON)
+    }
+    fn at_cycles(&self,cycles:f32)->f32{
+        let x=cycles.fract()*(self.distances.len()-1) as f32;
+        let i=(x as usize).min(self.distances.len()-2);
+        cycles.floor()*self.total()+self.distances[i]+(self.distances[i+1]-self.distances[i])*(x-i as f32)
+    }
+    pub fn travel(&self,distance:f32,dt:f32)->f32{
+        if !distance.is_finite()||!dt.is_finite()||dt<=0.{return 0.;}
+        let phase=self.phase_at(distance);
+        (self.at_cycles(phase+dt.min(1.0)/self.seconds)-self.at_cycles(phase)).clamp(0.,12.*dt.min(1.))
+    }
+}
 #[derive(Clone,Debug)]
 pub struct MotionMeta{
     pub flags:u32,pub power:f32,pub accrue:f32,pub falloff:f32,
-    pub marks:Vec<MotionMark>,pub root_speed:Option<f32>
+    pub marks:Vec<MotionMark>,pub root_speed:Option<f32>,pub root_curve:Option<std::sync::Arc<RootCurve>>
 }
 impl Default for MotionMeta{
-    fn default()->Self{Self{flags:0,power:1.,accrue:5.,falloff:5.,marks:Vec::new(),root_speed:None}}
+    fn default()->Self{Self{flags:0,power:1.,accrue:5.,falloff:5.,marks:Vec::new(),root_speed:None,root_curve:None}}
 }
 impl MotionMeta{
     pub fn fade_rate(&self,incoming:bool)->f32{
@@ -105,6 +137,20 @@ impl Rig{
         let d=clip.frames.last()?.get(i)?.translation-clip.frames.first()?.get(i)?.translation;
         let speed=Vec3::new(d.x,0.,d.z).length()/seconds;
         (speed.is_finite()&&(0.1..=12.).contains(&speed)).then_some(speed)
+    }
+    pub fn root_curve(&self,clip:&BoneClip,seconds:f32)->Option<RootCurve>{
+        let i=self.single_root()?;
+        let first=clip.frames.first()?.get(i)?.translation;
+        let net=clip.frames.last()?.get(i)?.translation-first;
+        let direction=Vec3::new(net.x,0.,net.z).try_normalize()?;
+        let mut distances=Vec::with_capacity(clip.frames.len());
+        for frame in &clip.frames{
+            let d=frame.get(i)?.translation-first;let d=Vec3::new(d.x,0.,d.z);
+            let projected=d.dot(direction);
+            if (d-direction*projected).length()>0.15{return None;}
+            distances.push(projected);
+        }
+        RootCurve::new(distances,seconds)
     }
     /// Navigation owns world translation. Strip only horizontal root drift
     /// relative to the first authored sample on a validated RootMover clip.
@@ -274,6 +320,14 @@ mod tests{
         let out=apply_additive(&base,&base,&target,&[0.5,0.],1.).unwrap();
         assert_eq!(out[0].translation,Vec3::Y*0.5);assert_eq!(out[1].translation,base[1].translation);
         assert!(apply_additive(&base,&base,&target,&[f32::NAN,0.],1.).is_none());
+    }
+    #[test]fn root_curve_tracks_nonuniform_frames_and_wrap(){
+        let c=RootCurve::new(vec![0.,0.25,2.],1.).unwrap();
+        assert!((c.travel(0.,0.5)-0.25).abs()<0.0001);
+        assert!((c.phase_at(0.25)-0.5).abs()<0.0001);
+        assert!((c.travel(0.25,0.5)-1.75).abs()<0.0001);
+        assert!((c.travel(1.125,0.5)-1.).abs()<0.0001);
+        assert!(RootCurve::new(vec![0.,1.,0.9],1.).is_none());
     }
     #[test]fn root_drift_is_measured_and_removed(){
         let r=rig();let base=r.bind_pose();let mut end=base.clone();end[0].translation=Vec3::new(0.,0.2,2.);

@@ -215,6 +215,12 @@ impl LivePreview{
                 (distance/speed).min(elapsed*3.)
             }else{elapsed};
             visual.blend.base_clock+=step;
+            if let (Some(i),Some(p))=(fallback,a.root_phase){
+                let expected=match a.motion{Motion::Walk=>Some(1),Motion::Run=>Some(2),Motion::Idle=>None};
+                if expected==Some(i)&&visual.model.metadata.get(["auto-idle","auto-walk","auto-run"][i]).is_some_and(|m|m.root_curve.is_some()){
+                    if let Some(c)=visual.model.clips[i].as_ref(){visual.blend.base_clock=p*c.seconds;}
+                }
+            }
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
             let sample=clip.filter(|c|c.valid()).map(|c|{
                 let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);

@@ -305,4 +305,4 @@ RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, d
 
 ## 0.39.0 — Native Character Physics & Advanced A-Life Integration (experimental)
 
-Online NPC capsule separation and bounded graph-edge rerouting around obstructions. See [runtime notes](docs/alife-0390.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
+Online NPC capsule separation, bounded graph-edge rerouting and sampled RootMover curves synchronized to accepted travel. See [runtime notes](docs/alife-0390.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
