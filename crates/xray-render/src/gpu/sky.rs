@@ -2,6 +2,9 @@
 use crate::Texture;
 use super::Vec3;
 pub struct SkyAssets{pub cubes:Vec<[Texture;6]>,pub frames:Vec<Option<usize>>,pub clouds:Vec<Texture>,pub cloud_frames:Vec<Option<usize>>}
+fn cloud_index(frames:&[Option<usize>],key:usize,groups:usize)->usize{
+    frames.get(key).copied().flatten().and_then(|i|i.checked_add(1)).filter(|&i|i<groups).unwrap_or(0)
+}
 pub(super) struct SkyRenderer{
     pipeline:wgpu::RenderPipeline,hdr_pipeline:wgpu::RenderPipeline,uniform:wgpu::Buffer,groups:Vec<wgpu::BindGroup>,_textures:Vec<wgpu::Texture>,frames:Vec<Option<usize>>,cloud_groups:Vec<wgpu::BindGroup>,cloud_frames:Vec<Option<usize>>,_cloud_textures:Vec<wgpu::Texture>,
 }
@@ -61,9 +64,8 @@ impl SkyRenderer{
         let b=self.frames.get(s.next).copied().flatten();
         let a=a.or(b)?;let b=b.unwrap_or(a);
         if a>=self.groups.len()||b>=self.groups.len(){return None;}
-        let cloud=|key|self.cloud_frames.get(key).copied().flatten().map_or(0,|i|i+1);
-        let valid=|i:usize|if i<self.cloud_groups.len(){i}else{0};
-        let ca=valid(cloud(s.previous));let cb=valid(cloud(s.next));
+        let ca=cloud_index(&self.cloud_frames,s.previous,self.cloud_groups.len());
+        let cb=cloud_index(&self.cloud_frames,s.next,self.cloud_groups.len());
         let (right,up)=super::camera_basis::basis(forward);
         let scale=(35_f32.to_radians()).tan();
         let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],0.],s.clouds,[time,s.blend,s.rain,if atmospheric{1.}else{0.}],[s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.]];
@@ -71,5 +73,18 @@ impl SkyRenderer{
     }
     pub fn draw<'a>(&'a self,id:(usize,usize,usize,usize),pass:&mut wgpu::RenderPass<'a>,hdr:bool){
         pass.set_pipeline(if hdr{&self.hdr_pipeline}else{&self.pipeline});pass.set_bind_group(0,&self.groups[id.0],&[]);pass.set_bind_group(1,&self.groups[id.1],&[]);pass.set_bind_group(2,&self.cloud_groups[id.2],&[]);pass.set_bind_group(3,&self.cloud_groups[id.3],&[]);pass.draw(0..3,0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn authored_cloud_indices_and_fallback(){
+        let frames=[Some(0),None,Some(2),Some(usize::MAX)];
+        assert_eq!(cloud_index(&frames,0,3),1);
+        assert_eq!(cloud_index(&frames,1,3),0);
+        assert_eq!(cloud_index(&frames,2,3),0);
+        assert_eq!(cloud_index(&frames,3,3),0);
+        assert_eq!(cloud_index(&frames,4,3),0);
     }
 }

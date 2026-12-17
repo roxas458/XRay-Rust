@@ -11,12 +11,12 @@ const SPOT_COUNT:usize=2;
 struct Layer{uniform:wgpu::Buffer,group:wgpu::BindGroup,view:wgpu::TextureView}
 struct ShadowArray{_texture:wgpu::Texture,view:wgpu::TextureView,uniform:wgpu::Buffer,layers:Vec<Layer>}
 impl ShadowArray{
-    fn new(device:&wgpu::Device,layout:&wgpu::BindGroupLayout,size:u32,count:u32)->Self{
-        let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("shadow array"),size:wgpu::Extent3d{width:size,height:size,depth_or_array_layers:count},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]});
+    fn new(device:&wgpu::Device,layout:&wgpu::BindGroupLayout,size:u32,count:u32,allocated:u32)->Self{
+        let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("shadow array"),size:wgpu::Extent3d{width:size,height:size,depth_or_array_layers:allocated},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]});
         let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2Array),..Default::default()});
         let make_uniform=|size|device.create_buffer(&wgpu::BufferDescriptor{label:Some("shadow matrices"),size,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let uniform=make_uniform(80*u64::from(count));
-        let layers=(0..count).map(|i|{
+        let layers=(0..allocated).map(|i|{
             let uniform=make_uniform(80);
             let group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()}]});
             let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2),base_array_layer:i,array_layer_count:Some(1),..Default::default()});
@@ -26,7 +26,7 @@ impl ShadowArray{
     }
     fn upload(&self,queue:&wgpu::Queue,index:usize,vp:Option<Mat4>,time:f32,tag:f32){
         let mut data=[0f32;20];data[..16].copy_from_slice(&vp.unwrap_or(Mat4::IDENTITY).to_cols_array());data[16]=if vp.is_some(){1.}else{0.};data[17]=time;data[18]=tag;
-        queue.write_buffer(&self.layers[index].uniform,0,bytemuck::cast_slice(&data));
+        if let Some(layer)=self.layers.get(index){queue.write_buffer(&layer.uniform,0,bytemuck::cast_slice(&data));}
         queue.write_buffer(&self.uniform,(index*80) as u64,bytemuck::cast_slice(&data));
     }
 }
@@ -36,8 +36,8 @@ impl Shadow{
         let cascades=std::env::var("XRAY_CSM").as_deref()==Ok("1");
         let uniform_entry=wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None};
         let light_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shadow caster layout"),entries:&[uniform_entry.clone()]});
-        let sun=ShadowArray::new(device,&light_layout,1024,3);
-        let spot=ShadowArray::new(device,&light_layout,if spot_enabled{512}else{1},2);
+        let sun=ShadowArray::new(device,&light_layout,1024,3,if cascades{3}else{1});
+        let spot=ShadowArray::new(device,&light_layout,if spot_enabled{512}else{1},2,if spot_enabled{2}else{1});
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shadow receiver layout"),entries:&[uniform_entry,
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2Array,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),count:None},
@@ -76,13 +76,13 @@ impl Shadow{
         })
     }
     pub fn draw_spot(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],spots:[Option<(Mat4,Vec3)>;SPOT_COUNT])->u64{
-        spots.into_iter().enumerate().map(|(i,spot)|{
+        spots.into_iter().take(self.spot.layers.len()).enumerate().map(|(i,spot)|{
             let (vp,eye)=spot.map_or((None,Vec3::ZERO),|(vp,p)|(Some(vp),p));
             let layer=&self.spot.layers[i];self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,60_000)
         }).sum()
     }
     pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vps:[Option<Mat4>;3],eye:Vec3)->u64{
-        vps.into_iter().enumerate().map(|(i,vp)|{
+        vps.into_iter().take(self.sun.layers.len()).enumerate().map(|(i,vp)|{
             let layer=&self.sun.layers[i];self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,if self.cascades{SUN_BUDGETS[i]}else{450_000})
         }).sum()
     }
