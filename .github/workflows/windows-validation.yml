@@ -2,6 +2,9 @@ name: Windows x64 validation
 
 on:
   workflow_dispatch:
+  push:
+    branches: [validation-0.41.0]
+    paths: ['.github/workflows/windows-validation.yml']
 
 permissions:
   contents: read
