@@ -34,13 +34,13 @@ impl Program{
 #[derive(Default)]
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
-    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,feet:[f32;3],writable:bool,
+    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,declared_info:BTreeSet<String>,feet:[f32;3],writable:bool,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
         Self{story:story.clone(),tasks:campaign.tasks.keys().cloned().collect(),
             zones:campaign.zones.keys().filter_map(|n|campaign.zone_status(n).map(|v|(n.clone(),v))).collect(),
-            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
+            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
@@ -145,6 +145,7 @@ impl SessionVm{
         });
         let api=lua.create_table().map_err(err)?;
         let c=context.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(c.borrow().story.has(&key))).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("info_declared",lua.create_function(move |_,key:String|Ok(c.borrow().declared_info.contains(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("give_info",lua.create_function(move |_,key:String|{
             let mut c=c.borrow_mut();c.write()?;c.story.set_info(&key,true).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
@@ -177,6 +178,11 @@ impl SessionVm{
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("npc_signal",lua.create_function(move |_,(id,signal):(u32,String)|{
             let mut c=c.borrow_mut();c.write()?;if !c.npcs.contains_key(&id){return Err(runtime("NPC not registered"));}
+            c.story.queue_npc_signal(id,&signal).map_err(runtime)
+        }).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("story_npc_signal",lua.create_function(move |_,(story_id,signal):(u32,String)|{
+            let mut c=c.borrow_mut();c.write()?;
+            let id=c.story_npcs.get(&story_id).copied().filter(|id|c.npcs.contains_key(id)).ok_or_else(||runtime("unresolved story NPC"))?;
             c.story.queue_npc_signal(id,&signal).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("set_task_state",lua.create_function(move |_,(id,status):(String,String)|{
@@ -318,6 +324,12 @@ mod tests{
         let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=function() return true end}".to_vec()},Source{name:"intro".into(),bytes:b"function start() assert(helper.ok()); local o=xray.story_object(42); assert(o and o.name=='npc'); assert(xray.story_object(43)==nil); xray.give_task('first') end".to_vec()}],entry:"intro.start".into()};
         let mut s=Story::default();let mut r=Runtime::default();r.story_objects.insert(42,StoryObject{spawn_id:1,name:"npc".into(),section:"test".into()});r.tasks.insert("first".into(),crate::campaign::TaskMeta{title:"first".into(),description:String::new(),target:String::new()});
         let mut vm=SessionVm::new().unwrap();vm.load_program(&p,&s,&r,&[],[0.;3]).unwrap();vm.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert_eq!(s.task("first"),Some(TaskState::Active));
+    }
+    #[test]fn declared_info_and_story_signal(){
+        let p=program(b"function start() assert(xray.info_declared('ready')); assert(not xray.has_info('ready')); xray.story_npc_signal(42,'arrived') end");
+        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true,identity:None,scheme:None,state_age:None}];
+        let mut r=Runtime::default();r.story_npcs.insert(42,7);r.declared_info.insert("ready".into());let mut s=Story::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&n,[0.;3]).unwrap();assert_eq!(s.drain_npc_signals(),vec![(7,"arrived".into())]);assert!(!s.has("ready"));
     }
     #[test]fn story_npc_exact_link(){
         let p=program(b"function start() end; function allowed() local n=xray.story_npc(42); return n~=nil and n:id()==7 and xray.story_npc(7)==nil end");

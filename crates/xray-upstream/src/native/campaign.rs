@@ -7,6 +7,7 @@ impl Installation{
     pub fn campaign(&self,level:&str,graph:&xray_alife::GameGraph,level_id:u8,actor_custom_data:Option<&str>)->Result<Runtime,String>{
         let mut out=Runtime::default();
         out.exits=xray_script::campaign::exits(graph,level_id);
+        out.declared_info=self.info_portion_catalog();
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let mut blocked=0usize;
         // Exact actor logic names only. Do not execute arbitrary NPC logic as actor logic.
@@ -55,10 +56,12 @@ impl Installation{
         for path in self.story_catalog().tasks.into_iter().filter(|p|p.to_ascii_lowercase().contains(short)||p.to_ascii_lowercase().contains(level)).take(32){
             if let Ok(rows)=self.task_sections(&path){for t in rows.into_iter().take(1024){
                 if out.tasks.len()>=8192{break;}
+                if let Some(callback)=t.status_functor.as_ref().filter(|v|!v.trim().is_empty()){out.task_status_callbacks.entry(t.id.clone()).or_insert_with(||callback.clone());}
                 out.tasks.entry(t.id.clone()).or_insert(TaskMeta{title:t.title.unwrap_or(t.id),description:t.description.unwrap_or_default(),target:t.target.unwrap_or_default()});
             }}
         }
         println!("XRAY_CAMPAIGN: actor_machines={}; task_metadata={}; graph_exits={}; unsupported_rules={blocked}",out.machines.len(),out.tasks.len(),out.exits.len());
+        println!("XRAY_QUEST_CATALOG: declared_info={}; status_functors={} (catalog only)",out.declared_info.len(),out.task_status_callbacks.len());
         Ok(out)
     }
     pub fn difficulty_profile(&self,selection:u8)->Result<Difficulty,String>{

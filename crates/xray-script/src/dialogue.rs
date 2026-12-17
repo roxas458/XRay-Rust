@@ -14,7 +14,7 @@ impl Gate{
 #[derive(Clone,Debug)]
 pub struct Phrase{pub id:String,pub text:Option<String>,pub next:Vec<String>,pub gate:Gate,pub effects:Vec<Effect>,pub final_line:bool}
 #[derive(Clone,Debug)]
-pub struct Dialog{pub id:String,pub gate:Gate,pub phrases:BTreeMap<String,Phrase>}
+pub struct Dialog{pub id:String,pub gate:Gate,pub entry_effects:Vec<Effect>,pub phrases:BTreeMap<String,Phrase>}
 impl Dialog{
     pub fn validate(&self)->Result<(),String>{
         if self.phrases.is_empty()||self.phrases.len()>4096||!self.phrases.contains_key("0"){return Err("dialog has no supported entry or exceeds budget".into());}
@@ -32,7 +32,7 @@ impl<'a> Conversation<'a>{
         let p=&dialog.phrases["0"];
         // Preview deliberately refuses unsupported entry callbacks rather than skipping them.
         if !p.gate.permits(story){return Err("entry condition unavailable or unsatisfied".into());}
-        let mut next=story.clone();for e in &p.effects{e.apply(&mut next)?;}*story=next;
+        let mut next=story.clone();for e in dialog.entry_effects.iter().chain(&p.effects){e.apply(&mut next)?;}*story=next;
         Ok(Self{dialog,current:"0".into(),finished:p.final_line||p.next.is_empty()})
     }
     pub fn phrase(&self)->&Phrase{&self.dialog.phrases[&self.current]}
@@ -53,8 +53,9 @@ mod tests{
     fn dialog()->Dialog{
         let a=Phrase{id:"0".into(),text:None,next:vec!["1".into()],gate:Gate::default(),effects:vec![],final_line:false};
         let b=Phrase{id:"1".into(),text:None,next:vec![],gate:Gate{required:vec!["ready".into()],..Default::default()},effects:vec![Effect::Give("done".into())],final_line:true};
-        Dialog{id:"demo".into(),gate:Gate::default(),phrases:[(a.id.clone(),a),(b.id.clone(),b)].into_iter().collect()}
+        Dialog{id:"demo".into(),entry_effects:vec![],gate:Gate::default(),phrases:[(a.id.clone(),a),(b.id.clone(),b)].into_iter().collect()}
     }
+    #[test]fn entry_effects_are_transactional(){let mut d=dialog();d.entry_effects=vec![Effect::Give("entered".into()),Effect::Task("missing".into(),crate::TaskState::Completed)];let mut s=Story::default();assert!(Conversation::start(&d,&mut s).is_err());assert!(!s.has("entered"));d.entry_effects.pop();assert!(Conversation::start(&d,&mut s).is_ok());assert!(s.has("entered"));}
     #[test]fn gated_choice(){let d=dialog();let mut s=Story::default();let mut c=Conversation::start(&d,&mut s).unwrap();assert!(c.options(&s).is_empty());s.set_info("ready",true).unwrap();c.choose("1",&mut s).unwrap();assert!(s.has("done")&&c.finished);}
     #[test]fn unsupported_fails_closed(){let mut d=dialog();d.gate.unsupported.push("original.callback".into());assert!(Conversation::start(&d,&mut Story::default()).is_err());}
     #[test]fn broken_link(){let mut d=dialog();d.phrases.remove("1");assert!(d.validate().is_err());}
@@ -75,7 +76,7 @@ mod binding_tests{
     use super::*;
     #[test]fn correct_npc_and_gate(){
         let p=Phrase{id:"0".into(),text:None,next:vec![],gate:Gate::default(),effects:vec![],final_line:true};
-        let d=Dialog{id:"intro".into(),gate:Gate{required:vec!["ready".into()],..Default::default()},phrases:[("0".into(),p)].into_iter().collect()};
+        let d=Dialog{id:"intro".into(),entry_effects:vec![],gate:Gate{required:vec!["ready".into()],..Default::default()},phrases:[("0".into(),p)].into_iter().collect()};
         let mut b=Bindings::default();b.by_npc.insert(7,vec!["intro".into()]);b.dialogs.insert("intro".into(),d);
         let mut s=Story::default();assert!(b.available(7,&s).is_none());s.set_info("ready",true).unwrap();assert!(b.available(8,&s).is_none());assert_eq!(b.available(7,&s).unwrap().id,"intro");
     }

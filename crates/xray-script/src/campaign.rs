@@ -24,6 +24,8 @@ pub fn parse_branch(text:&str)->Result<Branch,String>{
             if gate.required.len()+gate.absent.len()+zones.len()>=64{return Err("condition budget".into());}
             if let Some(zone)=argument(token,"=actor_in_zone("){zones.push((zone.to_owned(),true));}
             else if let Some(zone)=argument(token,"!actor_in_zone("){zones.push((zone.to_owned(),false));}
+            else if let Some(key)=argument(token,"=has_alife_info(").or_else(||argument(token,"!dont_has_alife_info(")){gate.required.push(key.to_owned());}
+            else if let Some(key)=argument(token,"=dont_has_alife_info(").or_else(||argument(token,"!has_alife_info(")){gate.absent.push(key.to_owned());}
             else{for (positive,key) in tokens(token,true)?{if positive{gate.required.push(key);}else{gate.absent.push(key);}}}
         }
         rest=tail.trim();
@@ -34,6 +36,8 @@ pub fn parse_branch(text:&str)->Result<Branch,String>{
         for token in tail.split_whitespace(){
             if effects.len()>=64{return Err("effect budget".into());}
             if let Some(task)=argument(token,"=give_task("){effects.push(Effect::Task(task.to_owned(),crate::TaskState::Active));}
+            else if let Some(key)=argument(token,"=give_info_portion("){effects.push(Effect::Give(key.to_owned()));}
+            else if let Some(key)=argument(token,"=disable_info_portion("){effects.push(Effect::Remove(key.to_owned()));}
             else{for (positive,key) in tokens(token,false)?{effects.push(if positive{Effect::Give(key)}else{Effect::Remove(key)});}}
         }
         (head.trim(),effects)
@@ -86,7 +90,7 @@ impl Machine{
 #[derive(Clone,Debug)]
 pub struct TaskMeta{pub title:String,pub description:String,pub target:String}
 #[derive(Default)]
-pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,pub story_npcs:BTreeMap<u32,u32>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
+pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,pub story_npcs:BTreeMap<u32,u32>,pub declared_info:BTreeSet<String>,pub task_status_callbacks:BTreeMap<String,String>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
 #[derive(Clone,Debug)]
 pub struct StoryObject{pub spawn_id:u16,pub name:String,pub section:String}
 #[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
@@ -369,4 +373,17 @@ impl Runtime{
 mod task_target_tests{
     use super::*;
     #[test]fn target_requires_known_valid_zone(){let mut r=Runtime::default();assert_eq!(r.task_zone_target("missing"),None);r.zones.insert("target".into(),Zone{volumes:vec![Volume::Sphere{center:[1.,2.,3.],radius:2.}]});assert_eq!(r.task_zone_target("target"),Some([1.,2.,3.]));assert_eq!(r.task_zone_target("other"),None);}
+}
+
+#[cfg(test)]
+mod info_0610_tests{
+    use super::*;
+    #[test]fn explicit_info_aliases(){
+        let b=parse_branch("{=has_alife_info(ready) !has_alife_info(done)} nil %=give_info_portion(done) =disable_info_portion(ready)%").unwrap();
+        let mut s=Story::default();s.set_info("ready",true).unwrap();assert!(b.gate.permits(&s));
+        for e in b.effects{e.apply(&mut s).unwrap();}assert!(s.has("done")&&!s.has("ready"));
+    }
+    #[test]fn unknown_callback_does_not_allow_fallback(){
+        assert!(parse_branches("{=xr_conditions.unknown(a)} next, nil").is_err());
+    }
 }

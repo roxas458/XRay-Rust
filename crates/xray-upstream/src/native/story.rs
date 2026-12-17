@@ -60,15 +60,14 @@ impl Installation{
     }
     fn dialog_from_file(file:&DialogFile,id:&str)->Result<Dialog,String>{
         let source=file.find_dialog(id).ok_or("dialog not found")?;
-        let (mut gate,effects)=fields(source.get_elements());
-        if !effects.is_empty(){gate.unsupported.push("dialog-level effects".into());}
+        let (gate,entry_effects)=fields(source.get_elements());
         let mut phrases=BTreeMap::new();
         for p in source.get_phrases(){
             let (gate,effects)=fields(p.get_elements());
             let phrase=Phrase{id:p.get_id().to_owned(),text:p.get_text().map(str::to_owned),next:p.list_next().into_iter().map(str::to_owned).collect(),gate,effects,final_line:p.is_final()};
             if phrases.insert(phrase.id.clone(),phrase).is_some(){return Err("duplicate phrase id".into());}
         }
-        let d=Dialog{id:id.into(),gate,phrases};d.validate()?;Ok(d)
+        let d=Dialog{id:id.into(),gate,entry_effects,phrases};d.validate()?;Ok(d)
     }
     pub fn text_table(&self,language:&str)->Result<BTreeMap<String,String>,String>{
         if language.is_empty()||language.len()>24||!language.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid language".into());}
@@ -93,6 +92,19 @@ impl Installation{
             }
         }
         Ok(table)
+    }
+    /// Read declarations, not starting flags. An XML declaration must not
+    /// implicitly grant an info portion or execute its callbacks.
+    pub fn info_portion_catalog(&self)->std::collections::BTreeSet<String>{
+        let mut out=std::collections::BTreeSet::new();let mut total=0usize;
+        for path in self.story_catalog().info.into_iter().take(256){
+            let Ok(bytes)=self.read(&path,8*1024*1024)else{continue;};total+=bytes.len();if total>32*1024*1024{break;}
+            let Ok(source)=XmlEngineSource::decode(&bytes)else{continue;};
+            let Ok((doc,_))=super::retail_compat::parse_xml(&source)else{continue;};
+            for id in doc.elements_named("info_portion").filter_map(|n|n.find_attribute("id")).filter(|id|character_id(id)){
+                if out.len()>=32768{break;}out.insert(id.to_owned());
+            }
+        }out
     }
     pub fn task_sections(&self,path:&str)->Result<Vec<TaskConfig>,String>{
         let path=norm(path);let relative=path.strip_prefix("configs\\").ok_or("expected configs path")?;

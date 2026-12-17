@@ -194,6 +194,19 @@ impl Simulation{
         let mut rows=self.active_logic.iter().filter_map(|(id,a)|self.job(*id).map(|j|(*id,j.name.clone(),a.state.clone(),a.age))).collect::<Vec<_>>();
         rows.sort_by_key(|r|r.0);rows
     }
+    pub fn game_timer_snapshot(&self)->Vec<(u32,f32)>{
+        let mut rows=self.active_logic.iter().map(|(&id,a)|(id,a.game_age)).collect::<Vec<_>>();rows.sort_by_key(|r|r.0);rows
+    }
+    pub fn validate_game_timers(&self,rows:&[(u32,f32)],logic:&SavedLogic)->Result<(),String>{
+        let mut ids=BTreeSet::new();
+        if rows.len()>128||rows.iter().any(|(id,age)|!ids.insert(*id)||!age.is_finite()||!(0.0..=1.0e9).contains(age)||!logic.iter().any(|r|r.0==*id)){return Err("invalid NPC game timer save".into());}Ok(())
+    }
+    pub fn restore_game_timers(&mut self,rows:&[(u32,f32)])->Result<(),String>{
+        self.validate_game_timers(rows,&self.logic_snapshot())?;
+        for a in self.active_logic.values_mut(){a.game_age=0.;}
+        for &(id,age) in rows{if let Some(a)=self.active_logic.get_mut(&id){a.game_age=age;}}
+        self.last_game_time=None;Ok(())
+    }
     pub fn validate_logic_save(&self,rows:&SavedLogic)->Result<(),String>{
         if rows.len()>128{return Err("NPC logic save budget".into());}
         let mut ids=BTreeSet::new();
@@ -227,6 +240,7 @@ mod tests{
         let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),cover:None,animation:None,animation_loop:false,rules:vec![Rule{target:"remark@wait".into(),after:0.5,game_after:None,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,cover:None,animation:None,animation_loop:false,rules:vec![]})].into_iter().collect()};
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
     }
+    #[test]fn game_timer_save_roundtrip(){let mut s=sim();s.update_logic_at(0.25,Some(100.),|_|false);s.update_logic_at(0.25,Some(115.),|_|false);let logic=s.logic_snapshot();let timers=s.game_timer_snapshot();let mut t=sim();t.restore_logic(&logic).unwrap();t.restore_game_timers(&timers).unwrap();assert_eq!(t.game_timer_snapshot(),timers);assert!(t.restore_game_timers(&[(999,1.)]).is_err());assert_eq!(t.game_timer_snapshot(),timers);}
     #[test]fn game_timer_wrap_and_rebase(){
         let mut s=sim();let r=&mut s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap().rules[0];r.after=0.;r.game_after=Some(20.);
         s.update_logic_at(0.25,Some(86390.),|_|true);assert_eq!(s.active_scheme(1),Some("walker@start"));

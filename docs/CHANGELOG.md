@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.61.0 — Original Quest Runtime, Lua Conditions & Gameplay Events (initial milestone)
+
+- Authored info declaration catalog, explicit info condition/action aliases, dialogue entry effects, story NPC signals and backward-compatible NPC game timer saves. [Validation notes](quest-0610.md). Source only; tests not run.
+
 ## 0.60.0 — Original Story NPC & Skadovsk Gameplay Reconstruction (initial milestone)
 
 - Authored story-to-NPC links, live trader access, mechanic/config metadata, game-time transitions and per-character diagnostics. [Validation notes](alife-0600.md). Source only; tests not run.
