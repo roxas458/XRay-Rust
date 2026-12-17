@@ -51,7 +51,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_UI_MOUNT: textures={}; ui_dds={}",mounted.iter().filter(|p|norm(p).ends_with(".dds")).count(),mounted.iter().filter(|p|norm(p).starts_with("textures\\ui\\")&&norm(p).ends_with(".dds")).count());
     println!("XRAY_UI_STAGE: bitmap_font");
     // Resolve only the declared menu font, no fabricated glyphs.
-    let mut font_names=catalog.layouts.values().flat_map(|l|l.font.iter().chain(l.page_styles.values().filter_map(|s|s.font.as_ref()))).cloned().collect::<std::collections::BTreeSet<_>>();
+    let mut font_names=catalog.layouts.values().flat_map(|l|l.font.iter().chain(l.page_styles.values().filter_map(|s|s.font.as_ref())).chain(l.text_styles.values().filter_map(|s|s.font.as_ref()))).cloned().collect::<std::collections::BTreeSet<_>>();
     if catalog.layouts.contains_key("ui_mm_opt")||catalog.layouts.contains_key("ui_mm_opt_16"){font_names.extend(["letterica16".to_owned(),"letterica18".to_owned(),"graffiti32".to_owned()]);}
     if !menu_only{font_names.extend(["letterica16".to_owned(),"graffiti22".to_owned()]);}
     for font in font_names.iter().take(16){

@@ -168,6 +168,7 @@ mod door_tests{
 }
 
 pub mod retail;
+pub mod retail_draw;
 pub mod hud;
 pub mod pda;
 pub mod preferences;

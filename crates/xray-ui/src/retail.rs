@@ -14,15 +14,19 @@ pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:O
 #[derive(Clone,Debug)]
 pub struct MenuEntry{pub name:String,pub caption:String}
 #[derive(Clone,Debug,Default)]
-pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>}
+pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>,pub color:Option<[u8;4]>}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub states:BTreeMap<String,BTreeMap<String,String>>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
+    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub states:BTreeMap<String,BTreeMap<String,String>>,pub text_styles:BTreeMap<String,crate::retail_draw::TextStyle>,pub text_colors:BTreeMap<String,BTreeMap<String,[u8;4]>>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
 pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub global_map:Option<String>,pub menu_sounds:Vec<String>,pub action_sounds:BTreeMap<String,String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
+fn xml_color(n:Node<'_, '_>)->Option<[u8;4]>{
+    if !["r","g","b","a"].iter().any(|key|n.attribute(*key).is_some()){return None;}
+    Some(["r","g","b","a"].map(|key|attr(n,key).unwrap_or(255.).clamp(0.,255.) as u8))
+}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
     r.valid().then_some(r)
@@ -120,7 +124,7 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),text_styles:BTreeMap::new(),text_colors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
     let mut ids=BTreeMap::new();
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
@@ -144,6 +148,16 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if !r.valid(){continue;}
             let name=n.attribute("name").or_else(||n.attribute("id")).unwrap_or(tag).to_owned();
             l.anchors.entry(name.clone()).or_insert(r);
+            if let Some(t)=n.children().find(|c|c.has_tag_name("text")||c.has_tag_name("list_font")){
+                use crate::retail_draw::{TextStyle,TextAlign};
+                let font=t.attribute("font").map(str::to_owned);
+                let align=match t.attribute("align"){Some("r"|"right")=>TextAlign::Right,Some("c"|"center")=>TextAlign::Center,_=>TextAlign::Left};
+                let style=TextStyle{font,color:xml_color(t),align,caption:t.text().map(str::trim).filter(|v|!v.is_empty()).map(str::to_owned)};
+                l.text_styles.entry(name.clone()).or_insert(style);
+            }
+            if let Some(colors)=n.children().find(|c|c.has_tag_name("text_color")){
+                for c in colors.children().filter(Node::is_element){if let Some(color)=xml_color(c){l.text_colors.entry(name.clone()).or_default().insert(c.tag_name().name().to_owned(),color);}}
+            }
             if tag.starts_with("dragdrop_")||n.attribute("cols_num").is_some(){let cols=attr(n,"cols_num").unwrap_or(8.).clamp(1.,16.) as usize;let rows=attr(n,"rows_num").unwrap_or(8.).clamp(1.,64.) as usize;l.grids.entry(name.clone()).or_insert(GridSpec{rect:r,cols,rows});}
             if let Some(slot)=n.attribute("slot_id").or_else(||n.attribute("slot")).and_then(|v|v.parse::<u16>().ok()){
                 l.equipment.entry(slot).or_insert(r);
@@ -164,7 +178,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
                 Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
             }).take(40).collect::<Vec<_>>();
-            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned)});}
+            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned),color:xml_color(n)});}
         }
     }
     Ok(l)
@@ -177,7 +191,8 @@ impl Catalog{
     pub fn textures(&self)->BTreeSet<String>{
         let mut result=self.layouts.values().flat_map(|l|l.pictures.iter()).filter_map(|p|self.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<BTreeSet<_>>();
         for l in self.layouts.values(){for reference in l.states.values().flat_map(|s|s.values()){if let Some(sprite)=self.sprite(reference,None){result.insert(sprite.texture);}}for p in &l.pictures{for suffix in ["_e","_d","_t","_h"]{if let Some(sp)=self.sprites.get(&format!("{}{suffix}",p.reference)){result.insert(sp.texture.clone());}}}}
-        for suffix in ["_e","_d","_t","_h"]{if let Some(sp)=self.sprites.get(&format!("ui_checker{suffix}")){result.insert(sp.texture.clone());}}
+        for base in crate::retail_draw::CONTROL_SPRITES{for suffix in ["","_e","_d","_t","_h"]{if let Some(sp)=self.sprites.get(&format!("{base}{suffix}")){result.insert(sp.texture.clone());}}}
+        for (key,sp) in &self.sprites{if crate::retail_draw::FRAME_PREFIXES.iter().any(|prefix|key.starts_with(*prefix)){result.insert(sp.texture.clone());}}
         result
     }
     pub fn layout(&self,name:&str,wide:bool)->Option<&Layout>{
@@ -631,4 +646,22 @@ mod state_0551_tests{
     use super::*;
     #[test]fn explicit_button_states(){let l=parse_layout("opt","<btn x='0' y='0' width='20' height='20'><texture_e>normal</texture_e><texture_t>pressed</texture_t></btn>").unwrap();assert_eq!(l.states["btn"]["texture_t"],"pressed");}
     #[test]fn atlas_base_resolves_enabled_state(){let mut c=Catalog::default();c.sprites.insert("ui_button_e".into(),Sprite{texture:"textures\\ui\\sheet.dds".into(),rect:None});assert_eq!(c.sprite("ui_button",None).unwrap().texture,"textures\\ui\\sheet.dds");}
+}
+
+impl Layout{
+    /// Resolve a child relative to its own authored group, even when another
+    /// tab contains a control of the same name.
+    pub fn scoped_rect(&self,group:&str,name:&str)->Option<Rect>{
+        let parent=self.nodes.iter().position(|n|n.name==group)?;
+        let p=&self.nodes[parent];
+        let (i,n)=self.nodes.iter().enumerate().find(|(i,n)|*i!=parent&&n.name==name&&n.rect.is_some()&&self.node_within(*i,group))?;
+        let _=i;
+        Some(Rect{x:n.origin[0]-p.origin[0],y:n.origin[1]-p.origin[1],..n.rect?})
+    }
+}
+#[cfg(test)]
+mod draw_0552_tests{
+    use super::*;
+    #[test]fn authored_text_and_state_colors(){let l=parse_layout("opt","<button id='b' width='40' height='20'><text font='letterica16' r='170' g='171' b='172' align='r'>caption</text><text_color><h r='210' g='211' b='212'/></text_color></button>").unwrap();assert_eq!(l.text_styles["b"].color,Some([170,171,172,255]));assert_eq!(l.text_styles["b"].align,crate::retail_draw::TextAlign::Right);assert_eq!(l.text_colors["b"]["h"],[210,211,212,255]);}
+    #[test]fn scope_uses_own_tab(){let l=parse_layout("opt","<tab_video x='10' y='20'><list width='40' height='20' x='15' y='6'/></tab_video><tab_sound x='30' y='40'><list width='50' height='16' x='4' y='8'/></tab_sound>").unwrap();assert_eq!(l.scoped_rect("tab_sound","list"),Some(Rect{x:4.,y:8.,w:50.,h:16.}));}
 }
