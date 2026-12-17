@@ -146,7 +146,7 @@ pub mod animation;
 mod crowd;
 #[derive(Clone,Debug)]
 pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
-pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
+pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -159,7 +159,7 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
+        Self{nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
     }
     pub fn set_spawn_yaw(&mut self,id:u32,yaw:f32)->bool{
         if !yaw.is_finite(){return false;}
@@ -172,6 +172,8 @@ impl Simulation{
         // Explicit startup assignments override incidental nearest-patrol guesses.
         self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.pending_signals.remove(&id);self.exits.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
     }
+    pub fn set_job_names(&mut self,id:u32,mut names:Vec<String>){names.retain(|n|!n.is_empty()&&n.len()<=128);names.sort();names.dedup();names.truncate(4);if self.agents.iter().any(|a|a.seed.id==id){self.job_names.insert(id,names);}}
+    fn job_matches(&self,a:&Agent,j:&Job)->bool{a.seed.section==j.section||self.job_names.get(&a.seed.id).is_some_and(|names|names.contains(&j.section))}
     pub fn assigned_terrain(&self,id:u32)->Option<u32>{self.assigned.get(&id).copied()}
     pub fn job(&self,id:u32)->Option<&Job>{self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))}
     pub fn job_arrived(&self,id:u32)->bool{
@@ -195,7 +197,7 @@ impl Simulation{
     /// and exact authored home/section restrictions remain in force.
     pub fn refill_jobs(&mut self)->usize{
         let stale=self.job_by_agent.iter().filter_map(|(&id,&i)|{
-            let valid=self.jobs.get(i).is_some_and(|j|self.agents.iter().any(|a|a.seed.id==id&&a.seed.section==j.section)&&self.assigned.get(&id)==Some(&j.terrain));
+            let valid=self.jobs.get(i).is_some_and(|j|self.agents.iter().any(|a|a.seed.id==id&&self.job_matches(a,j))&&self.assigned.get(&id)==Some(&j.terrain));
             (!valid).then_some(id)
         }).collect::<Vec<_>>();
         for id in stale{
@@ -208,7 +210,7 @@ impl Simulation{
         for (index,job) in self.jobs.iter().enumerate(){
             if occupied.contains(&index){continue;}
             let Some(i)=ids.iter().copied().find(|i|{
-                let a=&self.agents[*i];!self.job_by_agent.contains_key(&a.seed.id)&&self.assigned.get(&a.seed.id)==Some(&job.terrain)&&a.seed.section==job.section&&self.nav.position(a.node).is_some_and(|p|distance(p,a.position)<0.001)
+                let a=&self.agents[*i];!self.job_by_agent.contains_key(&a.seed.id)&&self.assigned.get(&a.seed.id)==Some(&job.terrain)&&self.job_matches(a,job)&&self.nav.position(a.node).is_some_and(|p|distance(p,a.position)<0.001)
             })else{continue;};
             let a=&mut self.agents[i];let id=a.seed.id;
             self.job_by_agent.insert(id,index);occupied.insert(index);added+=1;
@@ -275,7 +277,7 @@ impl Simulation{
         if goal.is_none(){
             if let Some(node)=assigned{
                 if node!=a.node&&distance(home,a.position)>8.{goal=Some(node);a.behavior=Behavior::VisitTerrain;}
-                else{a.pause=2.;a.behavior=Behavior::Waiting;return;}
+                else{a.pause=1.5+animation::individual_phase(a.seed.id)*3.;a.behavior=Behavior::Waiting;return;}
             }
         }
         if goal.is_none(){
@@ -380,7 +382,7 @@ impl Simulation{
                 let fraction=if a.online{
                     let f=limit(a.seed.id,a.position,next);let f=if f.is_finite(){f.clamp(0.,1.)}else{0.};
                     if crowd_enabled{f.min(crowd::fraction(a.seed.id,a.position,next,&bodies))}else{f}
-                }else{1.};
+                }else if crowd_enabled{crowd::fraction(a.seed.id,a.position,next,&bodies)}else{1.};
                 if fraction<0.95{obstructed=true;}
                 let moved=requested*fraction;
                 if moved<=0.0001{break;}
@@ -394,7 +396,7 @@ impl Simulation{
             if let Some(c)=curve{a.root_distance=(a.root_distance+(a.distance_travelled-before).max(0.)).rem_euclid(c.total());a.root_phase=Some(c.phase_at(a.root_distance));}else{a.root_phase=None;}
             bodies[i].1=a.position;
             a.blocked_time=if obstructed{(a.blocked_time+dt).min(2.)}else{0.};
-            if a.cursor>=a.route.len(){a.pause=1.5;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.blocked_time=0.;a.avoid=None;a.root_mode=None;a.root_phase=None;}
+            if a.cursor>=a.route.len(){a.pause=0.8+animation::individual_phase(a.seed.id)*1.6;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.blocked_time=0.;a.avoid=None;a.root_mode=None;a.root_phase=None;}
         }
         self.move_cursor=(self.move_cursor+1)%count;
     }
@@ -578,4 +580,14 @@ mod spawn_0554_tests{
     use super::*;
     #[test]fn placement_uses_clear_linked_nodes(){let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[0.3,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[NONE;4]},Node{position:[0.,0.,1.],links:[NONE;4]}]).unwrap();assert_eq!(n.spawn_node(0,[0.;3],&[[0.;3]],3.),Some(2));assert_eq!(n.spawn_node(0,[0.;3],&[[0.;3],[1.,0.,0.]],3.),None);}
     #[test]fn different_floor_is_not_overlap(){assert!(spawn_separated([0.;3],[0.,3.,0.]));assert!(!spawn_separated([0.;3],[0.2,0.,0.]));}
+}
+
+#[cfg(test)]
+mod identity_0554_tests{
+    use super::*;
+    #[test]fn named_job_matches_spawn_identity(){
+        let n=Navigation::new(vec![Node{position:[0.;3],links:[NONE;4]}]).unwrap();
+        let mut s=Simulation::new(n,vec![Terrain{name:"home".into(),position:[0.;3],node:0}],vec![Patrol{name:"job".into(),nodes:vec![0],links:vec![]}],vec![Seed{id:3,squad:None,section:"generic".into(),visual:None,position:[0.;3],node:0}]);
+        s.assign_terrain(3,0);s.set_job_names(3,vec!["named_npc".into()]);assert_eq!(s.install_jobs(vec![Job{name:"job".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:1}]),1);
+    }
 }

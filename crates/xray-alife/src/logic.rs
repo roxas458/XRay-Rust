@@ -105,7 +105,7 @@ impl Simulation{
         let name=state.animation.as_deref()?;
         if let Some(cover)=&state.cover{
             let c=self.covers.get(cover)?;let npc=self.agents.iter().find(|npc|npc.seed.id==id)?;
-            if self.cover_owner(cover)!=Some(id)||npc.node!=c.node||distance(npc.position,self.nav.position(c.node)?)>0.001{return None;}
+            if self.cover_owner(cover)!=Some(id)||npc.node!=c.node||distance(npc.position,self.nav.position(c.node)?)>0.001||npc.motion!=xray_game::Motion::Idle{return None;}
         }
         Some((name,a.epoch,state.animation_loop))
     }

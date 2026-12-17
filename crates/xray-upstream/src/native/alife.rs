@@ -52,7 +52,7 @@ impl Installation{
             patrols.push(Patrol{name:p.name,nodes:ids,links});
         }
         let mut terrains=Vec::new();let mut covers=std::collections::BTreeMap::new();let mut duplicate_covers=std::collections::BTreeSet::new();
-        let mut seeds=Vec::new();let mut spawn_yaws=std::collections::BTreeMap::new();let mut spawn_adjusted=0usize;let mut spawn_unplaced=0usize;
+        let mut seeds=Vec::new();let mut spawn_yaws=std::collections::BTreeMap::new();let mut spawn_names=std::collections::BTreeMap::new();let mut spawn_adjusted=0usize;let mut spawn_unplaced=0usize;
         let mut squads=0;let mut generated=0;let mut unresolved_squads=0;
         // Real section names and visual fields, read through the mounted config tree.
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
@@ -121,6 +121,7 @@ impl Installation{
                 if seeds.len()<128{
                     let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned).or_else(||visual_for(&h.section));
                     let id=(i as u32)*16;
+                    spawn_names.insert(id,h.name.clone());
                     if let Some(t)=o.inherited.get_trader(){
                         npc_profiles.insert(id,(t.specific_character.clone(),t.character_profile.clone()));
                     }
@@ -208,6 +209,9 @@ impl Installation{
         for a in &simulation.agents{spawn_yaws.entry(a.seed.id).or_insert_with(||xray_alife::animation::individual_phase(a.seed.id)*std::f32::consts::TAU);}
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
         println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
+        for a in &simulation.agents{if a.seed.id&0x8000_0000==0&&a.seed.squad.is_none(){if let Some(t)=simulation.terrains.iter().filter(|t|xray_alife::distance(t.position,a.position)<25.).min_by(|x,y|xray_alife::distance(x.position,a.position).total_cmp(&xray_alife::distance(y.position,a.position))){assignments.push((a.seed.id,t.node));}}}
+        let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,profile))=npc_profiles.get(&id){names.extend([specific.clone(),profile.clone()]);}(id,names)}).collect::<Vec<_>>();
+        for (id,names) in identity{simulation.set_job_names(id,names);}
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());

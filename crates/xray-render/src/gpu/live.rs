@@ -46,7 +46,7 @@ impl Model{
 /// Freeze the last sampled source pose, then blend in model space.
 /// No extra baked frames or GPU resources are allocated.
 #[derive(Default)]
-pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32,last_distance:Option<f32>}
+pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32,last_distance:Option<f32>,clock_ready:bool}
 impl Crossfade{
     fn reset(&mut self){*self=Self::default();}
     fn update(&mut self,next:&Sample,dt:f32)->f32{
@@ -189,7 +189,7 @@ impl LivePreview{
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             let feet=world.npc_contact(a.seed.id).map_or(a.position,|p|p.feet);
             if let Some(rows)=self.pending_channels.remove(&a.seed.id){visual.blend.channels.restore(&visual.model,&rows);}
-            if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;visual.blend.base_clock=0.;}
+            if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;visual.blend.clock_ready=false;}
             visual.elapsed+=elapsed;
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
             let mut phase=None;let mut looped=false;let mut named_key=None;
@@ -210,10 +210,11 @@ impl LivePreview{
                     phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));if done{completed.push(a.seed.id);}Some(clip)
                 }
             })};
-            let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
+            let fallback=if visual.model.clips[mode].as_ref().is_some_and(Clip::valid){Some(mode)}else if mode==2&&visual.model.clips[1].as_ref().is_some_and(Clip::valid){Some(1)}else if visual.model.clips[0].as_ref().is_some_and(Clip::valid){Some(0)}else{None};
+            if !visual.blend.clock_ready{visual.blend.base_clock=fallback.and_then(|i|visual.model.clips[i].as_ref()).map_or(0.,|c|c.seconds*xray_alife::animation::individual_phase(a.seed.id));visual.blend.clock_ready=true;}
             let distance=visual.blend.last_distance.replace(a.distance_travelled).map(|last|(a.distance_travelled-last).max(0.)).unwrap_or(0.);
             let root_speed=fallback.and_then(|i|visual.model.metadata.get(["auto-idle","auto-walk","auto-run"][i])).and_then(|m|m.root_speed);
-            let step=if a.motion==Motion::Idle{elapsed}else if let Some(speed)=root_speed{
+            let step=if a.motion==Motion::Idle||fallback==Some(0){elapsed}else if let Some(speed)=root_speed{
                 (distance/speed).min(elapsed*3.)
             }else{elapsed};
             visual.blend.base_clock+=step;
@@ -254,7 +255,8 @@ impl LivePreview{
             // Do not skip uploads during the short transition.
             let far=xray_alife::distance(a.position,observer)>55.;
             let channel_transition=visual.blend.channels.active()||matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
-            if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.&&!channel_transition,visual.elapsed,elapsed){continue;}
+            // Never retain a hidden slot or outdated world transform on reassignment.
+            if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.&&!channel_transition&&meshes.get(visual.first).is_some_and(|m|!m.hidden&&(m.center-Vec3::from_array(feet)).length_squared()<0.0001),visual.elapsed,elapsed){continue;}
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
                 key:ClipKey::Motion(i),frame:curve_phase.map(|p|p*c.len().saturating_sub(1) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32),wrap:curve_phase.is_none()
             })).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
