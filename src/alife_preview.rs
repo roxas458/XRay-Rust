@@ -33,6 +33,13 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 if count==0||count>100_000{return None;}
                 let rest=parts.iter().map(|p|p.positions.clone()).collect();
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();
+                let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
+                let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(names.iter().take(16).cloned()).collect::<Vec<_>>();
+                if let Ok(asset)=install.skeletal_model(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
+                    frame_bytes+=asset.bytes;
+                    for (key,(bones,seconds)) in asset.clips{baked_clips+=1;let clip=Clip{frames:Vec::new(),bones:Some(bones),seconds};match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}}
+                    return Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:Some(asset.rig)})));
+                }
                 for (i,name) in ["auto-idle","auto-walk","auto-run"].iter().enumerate(){
                     if frame_bytes>=32*1024*1024{break;}
                     let Ok(animation)=install.animate(&path,name) else{continue;};
@@ -40,18 +47,17 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
                     if frame_bytes+bytes>32*1024*1024{continue;}
                     frame_bytes+=bytes;baked_clips+=1;
-                    clips[i]=Some(Clip{frames:animation.frames,seconds:animation.seconds});
+                    clips[i]=Some(Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
                 }
-                let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
                 for name in names.into_iter().take(16){
                     if frame_bytes>=32*1024*1024{break;}
                     let Ok(animation)=install.animate(&path,&name)else{continue;};
                     if animation.name!=name||animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
                     let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
                     if frame_bytes+bytes>32*1024*1024{continue;}
-                    frame_bytes+=bytes;baked_clips+=1;named.insert(name,Clip{frames:animation.frames,seconds:animation.seconds});
+                    frame_bytes+=bytes;baked_clips+=1;named.insert(name,Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
                 }
-                Some((Arc::new(parts),Arc::new(Model{rest,clips,named})))
+                Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:None})))
             })();
             models.insert(path.clone(),value);
         }

@@ -134,3 +134,67 @@ fn packed_meshes(p:&VisualPackage)->Result<Vec<PreviewMesh>,String>{
     if meshes.is_empty()||meshes.len()>128{return Err("no supported packed meshes".into());}
     Ok(meshes)
 }
+
+/// Native rig and model-local bone keyframes, not pre-skinned vertex frames.
+pub struct SkeletalModel{
+    pub rig:xray_game::skeleton::Rig,
+    pub clips:std::collections::BTreeMap<String,(xray_game::skeleton::BoneClip,f32)>,
+    pub bytes:usize
+}
+impl Installation{
+    pub fn skeletal_model(&self,path:&str,requested:&[String],budget:usize)->Result<SkeletalModel,String>{
+        use xray_game::skeleton::{Rig,Influence,BoneClip};
+        let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
+        let package=VisualPacker::pack(&ogf);
+        let motions=VisualMotions::of(&ogf).ok_or("model has no skeleton")?;
+        let deps=VisualDependencies::resolve(&package.description,&self.search);
+        let bones=&package.description.bones;
+        if bones.len()!=motions.bones.len()||bones.iter().zip(&motions.bones).any(|(a,b)|!a.name.eq_ignore_ascii_case(&b.name)){return Err("bone order mismatch".into());}
+        let parents=bones.iter().map(|b|b.parent_index.map(|i|i as usize)).collect();
+        let binds=bones.iter().map(|b|b.bind_transform.as_ref().map(VisualTransform::to_matrix).ok_or("missing bind transform")).collect::<Result<Vec<_>,_>>()?;
+        let mut skins=Vec::new();let mut skinned=false;
+        for sub in &package.description.submeshes{
+            let Some(g)=sub.geometry()else{continue;};
+            if let Some(s)=&g.skin{
+                let indices=section(&package,s.indices)?;
+                let weights=floats(&package,s.weights)?;
+                let count=g.vertex_count as usize;
+                if indices.len()!=count*8||weights.len()!=count*4{return Err("skin size mismatch".into());}
+                let links=indices.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]])).collect::<Vec<_>>();
+                let influences=links.chunks_exact(4).zip(weights.chunks_exact(4)).map(|(i,w)|Influence{indices:i.try_into().unwrap(),weights:w.try_into().unwrap()}).collect();
+                skins.push(Some(influences));skinned=true;
+            }else{skins.push(None);}
+        }
+        if !skinned{return Err("no supported skin".into());}
+        let rig=Rig::new(parents,&binds,skins)?;
+        let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
+        let available=motions.list_names(&self.search,&deps);
+        let mut clips=std::collections::BTreeMap::new();
+        for key in requested.iter().take(19){
+            let name=match key.as_str(){
+                "auto-idle"|"auto-walk"|"auto-run"=>{
+                    let mode=match key.as_str(){"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
+                    let Some(n)=xray_game::select_clip(&available,mode)else{continue;};n
+                },n=>{if !available.iter().any(|a|a==n){continue;}n}
+            };
+            let Ok(desc)=motions.describe_named(&self.search,&deps,name)else{continue;};
+            let count=desc.frame_count as usize;let n=bones.len();
+            if desc.bone_count as usize!=n||count==0||count>3600||count.saturating_mul(n)>500_000||!desc.duration.is_finite()||desc.duration<=0.{continue;}
+            let samples=count.min(90);let cost=samples*n*std::mem::size_of::<xray_game::skeleton::Joint>();
+            if bytes.saturating_add(cost)>budget{continue;}
+            let Ok(baked)=motions.bake_named(&self.search,&deps,name)else{continue;};
+            let stride=n*VisualTransform::FLOATS;
+            if baked.transforms.len()!=count*stride{continue;}
+            let mut frames=Vec::with_capacity(samples);
+            for i in 0..samples{
+                let frame=if samples==1{0}else{i*(count-1)/(samples-1)};
+                let world=baked.transforms[frame*stride..(frame+1)*stride].chunks_exact(12).map(|v|VisualTransform::from_floats(v.try_into().unwrap()).to_matrix()).collect::<Vec<_>>();
+                let Some(local)=rig.local_pose(&world)else{break;};frames.push(local);
+            }
+            if frames.len()!=samples{continue;}
+            let clip=BoneClip{frames};bytes+=clip.bytes();clips.insert(key.clone(),(clip,desc.duration));
+        }
+        if clips.is_empty(){return Err("no supported skeletal clip".into());}
+        Ok(SkeletalModel{rig,clips,bytes})
+    }
+}

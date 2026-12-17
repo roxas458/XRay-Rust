@@ -3,14 +3,20 @@ use super::{GpuMesh,Vec3};
 use std::sync::Arc;
 use xray_alife::Simulation;
 use xray_game::Motion;
-pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32}
-pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>}
+pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub bones:Option<xray_game::skeleton::BoneClip>,pub seconds:f32}
+impl Clip{fn len(&self)->usize{self.bones.as_ref().map(|b|b.frames.len()).unwrap_or(self.frames.len())}fn valid(&self)->bool{self.len()>0&&self.seconds.is_finite()&&self.seconds>0.}}
+pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>,pub rig:Option<xray_game::skeleton::Rig>}
 #[derive(Clone,Debug,PartialEq,Eq)]
 enum ClipKey{Rest,Motion(usize),Named(String,u64)}
 #[derive(Clone,Debug)]
 struct Sample{key:ClipKey,frame:f32,wrap:bool}
 type Pose<'a>=(&'a [Vec<[f32;3]>],&'a [Vec<[f32;3]>],f32);
 impl Model{
+    fn bone_pose(&self,s:&Sample)->Option<Vec<xray_game::skeleton::Joint>>{
+        let rig=self.rig.as_ref()?;
+        let clip=match &s.key{ClipKey::Rest=>return Some(rig.bind_pose()),ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)}?;
+        clip.bones.as_ref()?.sample(s.frame,s.wrap)
+    }
     fn sample(&self,s:&Sample)->Pose<'_>{
         let clip=match &s.key{ClipKey::Rest=>None,ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)};
         let Some(c)=clip.filter(|c|!c.frames.is_empty())else{return (&self.rest,&self.rest,0.);};
@@ -43,7 +49,7 @@ impl LivePreview{
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
         let index=self.sim.agents.iter().position(|a|a.seed.id==id)?;
         let key=self.agent_models.get(index)?.as_ref()?;
-        self.visuals.iter().find(|v|&v.key==key)?.model.named.get(name).filter(|c|!c.frames.is_empty()&&c.seconds.is_finite()&&c.seconds>0.)
+        self.visuals.iter().find(|v|&v.key==key)?.model.named.get(name).filter(|c|c.valid())
     }
     pub(super) fn animation_snapshot(&self)->Vec<xray_alife::animation::SavedPlayback>{
         self.playbacks.iter().filter_map(|(id,clock)|{
@@ -102,21 +108,26 @@ impl LivePreview{
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
             let mut phase=None;let mut looped=false;let mut named_key=None;
             let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch,is_loop)|{
-                let clip=visual.model.named.get(name).filter(|c|!c.frames.is_empty())?;
+                let clip=visual.model.named.get(name).filter(|c|c.valid())?;
                 let clock=self.playbacks.entry(a.seed.id).or_default();looped=is_loop;
                 let (fraction,done)=if is_loop{(clock.advance_loop(a.seed.id,name,epoch,elapsed,clip.seconds)?,false)}else{clock.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?};
                 phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));if done{completed.push(a.seed.id);}Some(clip)
             });
             let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
-            let sample=clip.filter(|c|c.seconds.is_finite()&&c.seconds>0.&&!c.frames.is_empty()).map(|c|{
-                let frame=phase.map(|p|p*(if looped{c.frames.len()}else{c.frames.len()-1}) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.frames.len() as f32);
+            let sample=clip.filter(|c|c.valid()).map(|c|{
+                let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
                 Sample{key:named_key.unwrap_or_else(||fallback.map(ClipKey::Motion).unwrap_or(ClipKey::Rest)),frame,wrap:phase.is_none()||looped}
             }).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
             let alpha=visual.blend.update(&sample,elapsed);
             // Do not skip uploads during the short transition.
             let far=xray_alife::distance(a.position,observer)>55.;
             if alpha>=1.&&far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
+            let palette=visual.model.rig.as_ref().and_then(|rig|{
+                let target=visual.model.bone_pose(&sample)?;
+                let pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target};
+                rig.palette(&pose)
+            });
             let (positions,next,blend)=visual.model.sample(&sample);
             let source=visual.blend.source.as_ref().map(|s|visual.model.sample(s));
             let (s,c)=a.yaw.sin_cos();
@@ -127,10 +138,10 @@ impl LivePreview{
                 let other=next.get(j).filter(|p|p.len()==local.len()).unwrap_or(local);
                 let from=source.and_then(|(a,b,t)|Some((a.get(j)?,b.get(j)?,t))).filter(|(a,b,_)|a.len()==local.len()&&b.len()==local.len());
                 for (i,((v,p),q)) in mesh.base_vertices.iter_mut().zip(local).zip(other).enumerate(){
-                    let p:[f32;3]=std::array::from_fn(|k|{
+                    let p:[f32;3]=if let (Some(rig),Some(palette))=(&visual.model.rig,&palette){rig.skin_vertex(j,i,*p,palette)}else{std::array::from_fn(|k|{
                         let target=p[k]+(q[k]-p[k])*blend;
                         if let Some((a,b,t))=from{let origin=a[i][k]+(b[i][k]-a[i][k])*t;origin+(target-origin)*alpha}else{target}
-                    });
+                    })};
                     v.position=[a.position[0]+c*p[0]+s*p[2],a.position[1]+p[1],a.position[2]-s*p[0]+c*p[2]];
                 }
                 mesh.center=Vec3::from_array(a.position);

@@ -72,3 +72,5 @@ pub mod inventory;
 
 #[cfg(test)]
 mod clip_compat_tests{use super::*;#[test]fn forward_not_turn(){let n=vec!["walk_turn".into(),"walk_fwd".into(),"walk".into()];assert_eq!(select_clip(&n,Motion::Walk),Some("walk_fwd"));}}
+
+pub mod skeleton;

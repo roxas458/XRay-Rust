@@ -1,0 +1,103 @@
+//! CPU skinning of original bind-space geometry. Bone transforms use XRF's
+//! mirrored renderer space internally; public vertices are engine-space.
+use glam::{Mat4,Quat,Vec3};
+#[derive(Clone,Copy,Debug)]
+pub struct Joint{rotation:Quat,translation:Vec3}
+impl Joint{
+    fn from_matrix(m:Mat4)->Option<Self>{
+        if !m.is_finite()||m.determinant()<0.5||m.determinant()>1.5{return None;}
+        let (scale,rotation,translation)=m.to_scale_rotation_translation();
+        if !rotation.is_finite()||!translation.is_finite()||(scale-Vec3::ONE).abs().max_element()>0.02{return None;}
+        Some(Self{rotation:rotation.normalize(),translation})
+    }
+    fn matrix(self)->Mat4{Mat4::from_rotation_translation(self.rotation,self.translation)}
+    fn mix(self,b:Self,t:f32)->Self{Self{rotation:self.rotation.slerp(b.rotation,t).normalize(),translation:self.translation.lerp(b.translation,t)}}
+}
+#[derive(Clone,Copy,Debug)]
+pub struct Influence{pub indices:[u16;4],pub weights:[f32;4]}
+#[derive(Debug)]
+pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>}
+#[derive(Debug)]
+pub struct BoneClip{pub frames:Vec<Vec<Joint>>}
+impl BoneClip{
+    pub fn bytes(&self)->usize{self.frames.iter().map(|f|f.len()*std::mem::size_of::<Joint>()).sum()}
+    pub fn sample(&self,frame:f32,wrap:bool)->Option<Vec<Joint>>{
+        if self.frames.is_empty()||!frame.is_finite(){return None;}
+        let x=frame.clamp(0.,self.frames.len() as f32);
+        let i=(x as usize).min(self.frames.len()-1);let j=if wrap{(i+1)%self.frames.len()}else{(i+1).min(self.frames.len()-1)};
+        blend(&self.frames[i],&self.frames[j],x.fract())
+    }
+}
+pub fn blend(a:&[Joint],b:&[Joint],t:f32)->Option<Vec<Joint>>{
+    if a.len()!=b.len()||!t.is_finite(){return None;}Some(a.iter().zip(b).map(|(a,b)|a.mix(*b,t.clamp(0.,1.))).collect())
+}
+impl Rig{
+    pub fn new(parents:Vec<Option<usize>>,bind_world:&[[f32;16]],skins:Vec<Option<Vec<Influence>>>)->Result<Self,String>{
+        let n=parents.len();
+        if n==0||n>256||bind_world.len()!=n||parents.iter().enumerate().any(|(i,p)|p.is_some_and(|p|p>=n||p==i)){return Err("invalid skeleton parents".into());}
+        let mut order=Vec::with_capacity(n);let mut visited=vec![false;n];
+        while order.len()<n{
+            let before=order.len();
+            for i in 0..n{if !visited[i]&&parents[i].is_none_or(|p|visited[p]){visited[i]=true;order.push(i);}}
+            if before==order.len(){return Err("cyclic skeleton".into());}
+        }
+        let world=bind_world.iter().map(Mat4::from_cols_array).collect::<Vec<_>>();
+        if world.iter().any(|m|Joint::from_matrix(*m).is_none()){return Err("nonrigid bind transform".into());}
+        for skin in skins.iter().flatten(){for v in skin{
+            let sum=v.weights.iter().sum::<f32>();
+            if v.weights.iter().zip(v.indices).any(|(w,i)|!w.is_finite()||*w<0.||(*w>0.&&i as usize>=n))||!(sum==0.||(sum-1.).abs()<0.02){return Err("invalid skin influences".into());}
+        }}
+        let inverse_bind=world.iter().map(|m|m.inverse()).collect();
+        let bind=Self::localize(&parents,&world).ok_or("invalid local bind")?;
+        Ok(Self{parents,order,inverse_bind,bind,skins})
+    }
+    fn localize(parents:&[Option<usize>],world:&[Mat4])->Option<Vec<Joint>>{
+        if parents.len()!=world.len(){return None;}
+        world.iter().enumerate().map(|(i,m)|{
+            let local=parents[i].map(|p|world[p].inverse()* *m).unwrap_or(*m);
+            Joint::from_matrix(local)
+        }).collect()
+    }
+    pub fn local_pose(&self,world:&[[f32;16]])->Option<Vec<Joint>>{
+        let matrices=world.iter().map(Mat4::from_cols_array).collect::<Vec<_>>();
+        if matrices.iter().any(|m|Joint::from_matrix(*m).is_none()){return None;}
+        Self::localize(&self.parents,&matrices)
+    }
+    pub fn bind_pose(&self)->Vec<Joint>{self.bind.clone()}
+    pub fn bytes(&self)->usize{
+        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())
+    }
+    pub fn palette(&self,local:&[Joint])->Option<Vec<Mat4>>{
+        if local.len()!=self.parents.len(){return None;}
+        let mut world=vec![Mat4::IDENTITY;local.len()];
+        for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
+        Some(world.into_iter().zip(&self.inverse_bind).map(|(w,b)|w* *b).collect())
+    }
+    pub fn skin_vertex(&self,part:usize,index:usize,point:[f32;3],palette:&[Mat4])->[f32;3]{
+        let Some(v)=self.skins.get(part).and_then(Option::as_ref).and_then(|v|v.get(index))else{return point;};
+        let p=Vec3::new(point[0],point[1],-point[2]);let mut result=Vec3::ZERO;let mut total=0.;
+        for (&i,&w) in v.indices.iter().zip(&v.weights){
+            if w<=0.{continue;}let Some(m)=palette.get(i as usize)else{return point;};
+            result+=m.transform_point3(p)*w;total+=w;
+        }
+        if total<=0.||!result.is_finite(){return point;}
+        result/=total;[result.x,result.y,-result.z]
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn bind_pose_is_identity_skin(){let r=rig();let p=r.palette(&r.bind_pose()).unwrap();assert_eq!(r.skin_vertex(0,0,[1.,2.,3.],&p),[1.,2.,3.]);}
+    #[test]fn parent_rotation_preserves_child_distance(){
+        let r=rig();let rotation=Mat4::from_quat(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        let target=r.local_pose(&[rotation.to_cols_array(),(rotation*Mat4::from_translation(Vec3::X)).to_cols_array()]).unwrap();
+        let mixed=blend(&r.bind_pose(),&target,0.5).unwrap();
+        let p=r.palette(&mixed).unwrap();let pos=Vec3::from_array(r.skin_vertex(0,0,[1.,0.,0.],&p));
+        assert!((pos.length()-1.).abs()<0.0001);assert!((pos.x-pos.y).abs()<0.0001);
+    }
+    #[test]fn cyclic_and_bad_weights_rejected(){
+        let m=[Mat4::IDENTITY.to_cols_array();2];assert!(Rig::new(vec![Some(1),Some(0)],&m,vec![]).is_err());
+        assert!(Rig::new(vec![None,Some(0)],&m,vec![Some(vec![Influence{indices:[2,0,0,0],weights:[1.,0.,0.,0.]}])]).is_err());
+    }
+}
