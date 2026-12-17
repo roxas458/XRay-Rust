@@ -344,12 +344,32 @@ impl Skin{
                 else{painter.rect_filled(filled,1.,color);}
             }
         }
-        let radar=layout.hud_anchor(&["minimap","minimap_rect","map_area","map_frame","zone_map"]);
+        let zone=self.layout("zone_map",ctx.screen_rect());
+        let radar=zone.and_then(|z|z.anchor("level_frame")).filter(|r|r.w>=16.&&r.h>=16.).or_else(||layout.hud_anchor(&["minimap","minimap_rect","map_area","map_frame","zone_map"]));
         let radar_rect=radar.map(|r|place(canvas,r)).unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
         let radar_size=radar_rect.width().min(radar_rect.height());
         let radar_rect=egui::Rect::from_center_size(radar_rect.center(),Vec2::splat(radar_size));
         if self.hud_radar(&painter,radar_rect,m,language){
-            if let Some((t,uv))=layout.hud_picture(&["map_frame","minimap_frame"]).and_then(|p|self.picture(p)){painter.image(t.id(),radar_rect,uv,Color32::WHITE);}
+            if let Some(z)=zone{
+                if let Some(pic)=z.hud_picture(&["background"]).filter(|p|p.rect.w>=16.&&p.rect.h>=16.){
+                    if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+                }
+                if let Some(pic)=z.hud_picture(&["compass"]).filter(|p|p.rect.w>=8.&&p.rect.h>=8.){
+                    if let Some((t,uv))=self.picture(pic){
+                        let r=place(canvas,pic.rect);let center=r.center();let (s,c)=(-m.yaw).sin_cos();
+                        let mut mesh=egui::Mesh::with_texture(t.id());
+                        for (pos,uv) in [(r.left_top(),uv.left_top()),(r.right_top(),uv.right_top()),(r.right_bottom(),uv.right_bottom()),(r.left_bottom(),uv.left_bottom())]{
+                            let d=pos-center;mesh.vertices.push(egui::epaint::Vertex{pos:center+Vec2::new(c*d.x-s*d.y,s*d.x+c*d.y),uv,color:Color32::from_white_alpha(pic.opacity)});
+                        }
+                        mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);painter.add(egui::Shape::mesh(mesh));
+                    }
+                }
+                if let Some(pic)=z.hud_picture(&["center"]){if let Some((t,uv))=self.picture(pic){
+                    let r=egui::Rect::from_center_size(radar_rect.center(),place(canvas,pic.rect).size());
+                    painter.image(t.id(),r,uv,Color32::WHITE);
+                }}
+                if let Some(r)=z.anchor("clock_wnd"){let r=z.anchor("background").map_or(r,|b|Rect{x:r.x+b.x,y:r.y+b.y,..r});self.hud_text(&painter,place(canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
+            }else if let Some((t,uv))=layout.hud_picture(&["map_frame","minimap_frame"]).and_then(|p|self.picture(p)){painter.image(t.id(),radar_rect,uv,Color32::WHITE);}
         }
         for (names,value) in [(&["clock","time","clock_value","static_clock"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60)),(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity))]{
             if let Some(r)=find(names){self.hud_text(&painter,place(canvas,r),&value,Color32::LIGHT_GRAY,"letterica16");}

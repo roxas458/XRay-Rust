@@ -18,7 +18,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
-    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_save_dlg_16","ui_mm_load_dlg","ui_mm_load_dlg_16","pda","pda_16","pda_wnd","pda_wnd_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16","ui_mm_loading","ui_mm_loading_16","loading","loading_16","load_screen","load_screen_16"];
+    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","zone_map","zone_map_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_save_dlg_16","ui_mm_load_dlg","ui_mm_load_dlg_16","pda","pda_16","pda_wnd","pda_wnd_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16","ui_mm_loading","ui_mm_loading_16","loading","loading_16","load_screen","load_screen_16"];
     for name in names{
         if menu_only&&!name.starts_with("ui_mm")&&!name.contains("loading")&&!name.contains("load_screen")&&!name.starts_with("ui_cursor"){continue;}
         let p=format!("configs\\ui\\{name}.xml");

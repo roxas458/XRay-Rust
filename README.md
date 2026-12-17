@@ -374,3 +374,8 @@ Retail menu now preserves authored page order, per-page button heights/fonts, sp
 ## 0.51.0 — Native Settings & Save Interface
 
 Settings and save/load windows use mounted retail XML backgrounds, dialog anchors, tab and button artwork where available. Four functional options tabs, independent JSON preferences, Forward/Deferred/HDR selection, window size/fullscreen and 16 experimental render switches. Named XRay-Rust save slots with overwrite confirmation and optional 128x128 pre-UI surface readback thumbnails. Original retail .sav files remain unsupported. See [runtime notes](docs/ui-0510.md). Windows validation remains manual-only.
+
+
+## 0.52.0 — Native In-Game HUD Reconstruction
+
+Mounted maingame and zone_map layouts, nested hud_states progress textures, bounded circular rotating minimap with authored frame/compass where available, nearby container/trader markers, interaction hints and task notifications. Four session-local quick selection slots resolve owned items and open inventory; direct item consumption is not implemented. See [runtime notes](docs/ui-0520.md). Windows validation remains manual-only.
