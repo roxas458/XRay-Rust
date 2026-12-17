@@ -203,7 +203,7 @@ impl Installation{
         for (name,cover) in &covers{
             let i=patrols.len();patrols.push(Patrol{name:format!("xrr.cover.{name}"),nodes:vec![cover.node],links:vec![]});cover_paths.insert(name.clone(),i);
         }
-        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths);
+        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers);
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
@@ -241,7 +241,7 @@ fn exact_suitable(value:&str)->Option<&str>{
 impl Installation{
     /// Initial walker-only jobs with an exact NPC-name condition and an
     /// unambiguous original path. No dynamic scheme or suitability guessing.
-    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol],cover_paths:&std::collections::BTreeMap<String,usize>)->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
+    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol],cover_paths:&std::collections::BTreeMap<String,usize>,covers:&std::collections::BTreeMap<String,xray_alife::SmartCover>)->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
         let Ok(project)=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default())else{return Default::default();};
         let mut jobs=Vec::new();let mut schemes=std::collections::HashMap::new();let mut inspected=0usize;
         for terrain in terrains.iter().take(512){
@@ -277,7 +277,7 @@ impl Installation{
                     if states.len()>=64{valid=false;break;}
                     let Some(rows)=c.ltx.section(&state)else{valid=false;break;};
                     let kind=state.split('@').next().unwrap_or("");
-                    let mut cover=None;let mut animation=None;
+                    let mut cover=None;let mut animation=None;let mut animation_loop=false;
                     let path=match kind{
                         "walker"|"camper"=>{
                             let Some(walk)=c.ltx.get_from(&state,"path_walk").map(str::trim).filter(|v|safe_component(v))else{valid=false;break;};
@@ -288,11 +288,14 @@ impl Installation{
                         "remark"=>{
                             // Only exact motion names are used by the renderer;
                             // retail logical state aliases are not guessed.
-                            animation=c.ltx.get_from(&state,"anim").map(str::trim).filter(|n|xray_alife::animation::valid_name(n)).map(str::to_owned);None
+                            if let Some(name)=c.ltx.get_from(&state,"anim").map(str::trim).filter(|n|xray_alife::animation::valid_name(n)){
+                                if let Some(clip)=xray_alife::animation::idle_alias(name){animation=Some(clip.to_owned());animation_loop=true;}else{animation=Some(name.to_owned());}
+                            }None
                         },
                         "animpoint"=>{
                             let Some(name)=c.ltx.get_from(&state,"cover_name").map(str::trim)else{valid=false;break;};
-                            let Some(&i)=cover_paths.get(name)else{valid=false;break;};cover=Some(name.to_owned());Some(i)
+                            let Some(&i)=cover_paths.get(name)else{valid=false;break;};cover=Some(name.to_owned());
+                            if let Some(c)=covers.get(name){animation=xray_alife::animation::idle_alias(&c.description).filter(|_|c.description.starts_with("animpoint_")).map(str::to_owned);animation_loop=animation.is_some();}Some(i)
                         },
                         _=>{valid=false;break;}
                     };
@@ -303,7 +306,7 @@ impl Installation{
                         if rules.len()>=32{valid=false;break;}pending.push(rule.target.clone());rules.push(rule);
                     }
                     if !valid{break;}
-                    states.insert(state,xray_alife::logic::State{patrol:path,rules,cover,animation});
+                    states.insert(state,xray_alife::logic::State{patrol:path,rules,cover,animation,animation_loop});
                 }
                 if valid{let scheme=xray_alife::logic::Scheme{initial:active.to_owned(),states};if scheme.valid(patrols.len()){schemes.insert((terrain.node,key.to_owned()),scheme);}}
             }

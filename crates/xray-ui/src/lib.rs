@@ -26,7 +26,9 @@ pub struct Save{
     pub campaign_timers:xray_script::campaign::TimerSave,
     pub npc_nodes:Vec<(u32,u32,f32)>,
     #[serde(default)]
-    pub npc_logic:Vec<(u32,String,String,f32)>,pub settings:Settings,
+    pub npc_logic:Vec<(u32,String,String,f32)>,
+    #[serde(default)]
+    pub npc_animations:Vec<(u32,String,String,f32,bool)>,pub settings:Settings,
     pub crouched:bool,pub doors:Vec<(u32,bool)>,
 }
 impl Save{
@@ -37,6 +39,8 @@ impl Save{
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
         if !self.campaign_timers.elapsed.is_finite()||!(0.0..0.25).contains(&self.campaign_timers.elapsed)||self.campaign_timers.states.len()>128||self.campaign_timers.states.iter().any(|(id,state,age)|id.is_empty()||state.is_empty()||id.len()>256||state.len()>256||!age.is_finite()||*age<0.||*age>1.0e9){return Err("invalid campaign timer data".into());}
         if self.npc_logic.len()>128||self.npc_logic.iter().any(|(_,job,state,age)|job.is_empty()||job.len()>240||state.is_empty()||state.len()>128||!age.is_finite()||!(0.0..=1.0e9).contains(age)){return Err("invalid NPC logic save".into());}
+        let mut ids=std::collections::BTreeSet::new();
+        if self.npc_animations.len()>128||self.npc_animations.iter().any(|(id,state,clip,phase,done)|!ids.insert(*id)||state.is_empty()||state.len()>128||clip.is_empty()||clip.len()>128||!phase.is_finite()||!(0.0..=1.).contains(phase)||(*done&&*phase!=1.)){return Err("invalid NPC animation save".into());}
         validate_doors(&self.doors)?;
         self.settings.validate()
     }
@@ -63,7 +67,7 @@ impl Save{
 mod tests{
     use super::*;
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
-        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
     #[test]fn disk_roundtrip(){
         let path=std::env::temp_dir().join(format!("xray-save-test-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -91,6 +95,7 @@ mod tests{
         let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("campaign_timers");
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.campaign_timers.states.is_empty());
     }
+    #[test]fn legacy_save_without_npc_animations(){let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("npc_animations");let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.npc_animations.is_empty());}
     #[test]fn legacy_save_without_npc_logic(){
         let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("npc_logic");
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.npc_logic.is_empty());

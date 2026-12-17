@@ -268,3 +268,7 @@ Indexed Lua NPC registry, offline object lookup and scoped native on_signal tran
 ## 0.30.0 — Native Smart Cover, Animation State Manager & NPC Binder
 
 Experimental non-combat smart-cover anchors, exact animpoint navigation projection, named remark OMF clips and real playback-clock anim_end events. See [runtime notes](docs/alife-0300.md). Manual Windows build only; no compilation or retail test performed.
+
+## 0.31.0 — Native Animation Controller & Dynamic Smart Terrain Runtime
+
+Limited CoP idle-state aliases, exclusive non-combat cover reservations, looped animpoint poses and optional named-clip phase saves. See [runtime notes](docs/alife-0310.md). Manual Windows build only; no compilation or retail test performed.

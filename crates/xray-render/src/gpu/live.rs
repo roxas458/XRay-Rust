@@ -9,6 +9,41 @@ pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub 
 pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 impl LivePreview{
     pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;}}
+    fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
+        let index=self.sim.agents.iter().position(|a|a.seed.id==id)?;
+        let key=self.agent_models.get(index)?.as_ref()?;
+        self.visuals.iter().find(|v|&v.key==key)?.model.named.get(name).filter(|c|!c.frames.is_empty()&&c.seconds.is_finite()&&c.seconds>0.)
+    }
+    pub(super) fn animation_snapshot(&self)->Vec<xray_alife::animation::SavedPlayback>{
+        self.playbacks.iter().filter_map(|(id,clock)|{
+            let (clip,epoch,_)=self.sim.active_animation(*id)?;
+            let state=self.sim.active_scheme(*id)?;let duration=self.named_clip(*id,clip)?.seconds;
+            let (phase,done)=clock.phase(*id,clip,epoch,duration)?;
+            Some((*id,state.to_owned(),clip.to_owned(),phase,done))
+        }).collect()
+    }
+    pub(super) fn validate_animation_save(&self,rows:&[xray_alife::animation::SavedPlayback],logic:&xray_alife::logic::SavedLogic)->Result<(),String>{
+        if rows.len()>128{return Err("animation save budget".into());}
+        let mut ids=std::collections::BTreeSet::new();
+        for (id,state,clip,phase,done) in rows{
+            if !ids.insert(*id)||!logic.iter().any(|r|r.0==*id&&r.2==*state){return Err("animation state mismatch".into());}
+            let (expected,looped)=self.sim.animation_for_state(*id,state).ok_or("animation state unavailable")?;
+            if expected!=clip.as_str(){return Err("animation clip mismatch".into());}
+            let duration=self.named_clip(*id,clip).ok_or("saved clip unavailable")?.seconds;
+            if !xray_alife::animation::Playback::default().restore(*id,clip,0,*phase,*done,duration,looped){return Err("invalid animation phase".into());}
+        }Ok(())
+    }
+    pub(super) fn restore_animations(&mut self,rows:&[xray_alife::animation::SavedPlayback])->Result<(),String>{
+        self.validate_animation_save(rows,&self.sim.logic_snapshot())?;self.reset_animations();
+        for (id,state,clip,phase,done) in rows{
+            let (_,looped)=self.sim.animation_for_state(*id,state).ok_or("animation state unavailable")?;
+            let duration=self.named_clip(*id,clip).ok_or("saved clip unavailable")?.seconds;
+            let mut clock=xray_alife::animation::Playback::default();
+            if !clock.restore(*id,clip,0,*phase,*done,duration,looped){return Err("invalid animation phase".into());}
+            self.playbacks.insert(*id,clock);
+            if *done&&!looped{let _=self.sim.queue_signal(*id,"anim_end");}
+        }Ok(())
+    }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
     pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue){
         self.sim.advance(dt,observer);
@@ -33,10 +68,11 @@ impl LivePreview{
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
             visual.elapsed+=elapsed;
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
-            let mut phase=None;
-            let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch)|{
+            let mut phase=None;let mut looped=false;
+            let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch,is_loop)|{
                 let clip=visual.model.named.get(name).filter(|c|!c.frames.is_empty())?;
-                let (fraction,done)=self.playbacks.entry(a.seed.id).or_default().advance(a.seed.id,name,epoch,elapsed,clip.seconds)?;
+                let clock=self.playbacks.entry(a.seed.id).or_default();looped=is_loop;
+                let (fraction,done)=if is_loop{(clock.advance_loop(a.seed.id,name,epoch,elapsed,clip.seconds)?,false)}else{clock.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?};
                 phase=Some(fraction);if done{completed.push(a.seed.id);}Some(clip)
             });
             // Far actors retain playback time even when skipping mesh uploads.
@@ -44,9 +80,9 @@ impl LivePreview{
             if far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
             let clip=named.or_else(||visual.model.clips[mode].as_ref().or_else(||if mode==2{visual.model.clips[1].as_ref()}else{None}));
             let (positions,next,blend)=clip.filter(|c|c.seconds.is_finite()&&c.seconds>0.&&!c.frames.is_empty()).map(|c|{
-                let frame=phase.map(|p|p*(c.frames.len()-1) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.frames.len() as f32);
+                let frame=phase.map(|p|p*(if looped{c.frames.len()}else{c.frames.len()-1}) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.frames.len() as f32);
                 let i=(frame as usize).min(c.frames.len()-1);
-                let next=if phase.is_some(){(i+1).min(c.frames.len()-1)}else{(i+1)%c.frames.len()};
+                let next=if phase.is_some()&&!looped{(i+1).min(c.frames.len()-1)}else{(i+1)%c.frames.len()};
                 (&c.frames[i],&c.frames[next],frame.fract())
             }).unwrap_or((&visual.model.rest,&visual.model.rest,0.));
             let (s,c)=a.yaw.sin_cos();

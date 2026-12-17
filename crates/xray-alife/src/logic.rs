@@ -5,7 +5,7 @@ use std::collections::{BTreeMap,BTreeSet,HashMap};
 #[derive(Clone,Debug)]
 pub struct Rule{pub target:String,pub after:f32,pub required:Vec<String>,pub absent:Vec<String>,pub signal:Option<String>}
 #[derive(Clone,Debug)]
-pub struct State{pub patrol:Option<usize>,pub rules:Vec<Rule>,pub cover:Option<String>,pub animation:Option<String>}
+pub struct State{pub patrol:Option<usize>,pub rules:Vec<Rule>,pub cover:Option<String>,pub animation:Option<String>,pub animation_loop:bool}
 #[derive(Clone,Debug)]
 pub struct Scheme{pub initial:String,pub states:BTreeMap<String,State>}
 #[derive(Clone,Debug)]
@@ -25,18 +25,42 @@ impl Simulation{
         self.active_logic.clear();self.pending_signals.clear();self.logic_elapsed=0.;
         let ids=self.agents.iter().map(|a|a.seed.id).collect::<Vec<_>>();
         for id in ids{if let Some(job)=self.job(id){if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){let state=s.initial.clone();self.active_logic.insert(id,Active{state,age:0.,epoch:0});}}}
-        self.active_logic.len()
+        self.cover_owners.clear();self.refresh_cover_owners();self.active_logic.len()
     }
     pub fn active_scheme(&self,id:u32)->Option<&str>{self.active_logic.get(&id).map(|a|a.state.as_str())}
     pub fn animation_names(&self,id:u32)->Vec<String>{
         let Some(j)=self.job(id)else{return Vec::new();};
         self.logic.get(&(j.terrain,j.name.clone())).map(|s|s.states.values().filter_map(|s|s.animation.clone()).collect::<BTreeSet<_>>().into_iter().collect()).unwrap_or_default()
     }
-    pub fn active_animation(&self,id:u32)->Option<(&str,u64)>{
+    fn state_for(&self,id:u32,state:&str)->Option<&State>{
+        let j=self.job(id)?;self.logic.get(&(j.terrain,j.name.clone()))?.states.get(state)
+    }
+    pub fn animation_for_state(&self,id:u32,state:&str)->Option<(&str,bool)>{
+        let state=self.state_for(id,state)?;Some((state.animation.as_deref()?,state.animation_loop))
+    }
+    pub fn cover_owner(&self,name:&str)->Option<u32>{self.cover_owners.get(name).copied()}
+    pub(super) fn refresh_cover_owners(&mut self){
+        let mut requested=BTreeMap::<String,Vec<(i32,u32)>>::new();
+        for a in &self.agents{
+            let id=a.seed.id;
+            let Some(name)=self.active_scheme(id).and_then(|s|self.state_for(id,s)).and_then(|s|s.cover.as_ref())else{continue;};
+            if self.covers.contains_key(name){requested.entry(name.clone()).or_default().push((self.job(id).map(|j|j.priority).unwrap_or(0),id));}
+        }
+        self.cover_owners.retain(|name,id|requested.get(name).is_some_and(|v|v.iter().any(|(_,i)|i==id)));
+        for (name,mut candidates) in requested{
+            candidates.sort_by(|a,b|b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            if let Some((_,id))=candidates.first(){self.cover_owners.entry(name).or_insert(*id);}
+        }
+    }
+    pub fn active_animation(&self,id:u32)->Option<(&str,u64,bool)>{
         let j=self.job(id)?;let a=self.active_logic.get(&id)?;
         let state=self.logic.get(&(j.terrain,j.name.clone()))?.states.get(&a.state)?;
         let name=state.animation.as_deref()?;
-        Some((name,a.epoch))
+        if let Some(cover)=&state.cover{
+            let c=self.covers.get(cover)?;let npc=self.agents.iter().find(|npc|npc.seed.id==id)?;
+            if self.cover_owner(cover)!=Some(id)||npc.node!=c.node||distance(npc.position,self.nav.position(c.node)?)>0.001{return None;}
+        }
+        Some((name,a.epoch,state.animation_loop))
     }
     /// Queue a signal only for an active state's authored signal rule.
     /// No animation or patrol completion signals are fabricated.
@@ -92,7 +116,7 @@ impl Simulation{
             let (state,age)=rows.iter().find(|r|r.0==id).map(|r|(r.2.clone(),r.3)).unwrap_or_else(||(s.initial.clone(),0.));
             a.patrol=s.states[&state].patrol.map(|p|(p,self.patrols[p].nodes.iter().position(|n|*n==a.node).unwrap_or(0)));
             a.route.clear();a.cursor=0;a.pause=0.;self.active_logic.insert(id,Active{state,age,epoch:0});
-        }Ok(())
+        }self.cover_owners.clear();self.refresh_cover_owners();Ok(())
     }
 }
 #[cfg(test)]
@@ -103,7 +127,7 @@ mod tests{
         let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[0,NONE,NONE,NONE]}]).unwrap();
         let mut s=Simulation::new(n,vec![Terrain{name:"home".into(),position:[0.;3],node:0}],vec![Patrol{name:"walk".into(),nodes:vec![0,1],links:vec![(0,1)]}],vec![Seed{id:1,squad:None,section:"npc".into(),visual:None,position:[0.;3],node:0}]);
         s.assign_terrain(1,0);s.install_jobs(vec![Job{name:"j".into(),terrain:0,section:"npc".into(),patrol:0,priority:1}]);
-        let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),cover:None,animation:None,rules:vec![Rule{target:"remark@wait".into(),after:0.5,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,cover:None,animation:None,rules:vec![]})].into_iter().collect()};
+        let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),cover:None,animation:None,animation_loop:false,rules:vec![Rule{target:"remark@wait".into(),after:0.5,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,cover:None,animation:None,animation_loop:false,rules:vec![]})].into_iter().collect()};
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
     }
     #[test]fn conditional_transition_and_save(){let mut s=sim();s.update_logic(0.25,|_|true);let save=s.logic_snapshot();let mut t=sim();t.restore_logic(&save).unwrap();t.update_logic(0.25,|_|false);assert_eq!(t.active_scheme(1),Some("walker@start"));t.update_logic(0.25,|_|true);assert_eq!(t.active_scheme(1),Some("remark@wait"));for _ in 0..30{t.advance(0.1,[0.;3]);}assert_eq!(t.agents[0].position,[0.;3]);}
@@ -114,6 +138,13 @@ mod tests{
         s.update_logic(0.25,|_|true);assert_eq!(s.active_scheme(1),Some("walker@start"));
         assert!(s.queue_signal(1,"start"));s.update_logic(0.25,|_|true);assert_eq!(s.active_scheme(1),Some("remark@wait"));
         assert!(!s.queue_signal(1,"start"));assert!(!s.pending_signals.contains_key(&1));
+    }
+    #[test]fn cover_reservation_released_on_transition(){
+        let mut s=sim();
+        s.covers.insert("point".into(),crate::SmartCover{name:"point".into(),description:"sit".into(),position:[0.;3],node:0,yaw:0.});
+        s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap().cover=Some("point".into());
+        s.refresh_cover_owners();assert_eq!(s.cover_owner("point"),Some(1));
+        s.update_logic(0.25,|_|true);s.update_logic(0.25,|_|true);s.refresh_cover_owners();assert_eq!(s.cover_owner("point"),None);
     }
     #[test]fn invalid_save_rejected(){let mut s=sim();let mut rows=s.logic_snapshot();rows[0].2="missing".into();assert!(s.restore_logic(&rows).is_err());assert_eq!(s.active_scheme(1),Some("walker@start"));}
 }
