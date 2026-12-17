@@ -65,7 +65,7 @@ impl Skinning{
     }
     pub(super) fn encode(&self,index:usize,palette:&[[f32;16]],origin:[f32;3],s:f32,c:f32,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder)->bool{
         let Some(part)=self.parts.get(&index)else{return false;};
-        if palette.len()!=part.joints||origin.iter().chain([s,c].iter()).any(|x|!x.is_finite()){return false;}
+        if palette.len()!=part.joints||!palette.iter().flatten().all(|x|x.is_finite())||origin.iter().chain([s,c].iter()).any(|x|!x.is_finite()){return false;}
         let settings=Settings{origin:[origin[0],origin[1],origin[2],0.],rotation:[s,c,0.,0.]};
         queue.write_buffer(&part.palette,0,bytemuck::cast_slice(palette));
         queue.write_buffer(&part.settings,0,bytemuck::bytes_of(&settings));

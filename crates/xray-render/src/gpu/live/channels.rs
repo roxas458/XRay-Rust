@@ -77,7 +77,7 @@ impl Mixer{
             let ClipKey::Named(name,_)=&c.sample.key else{continue;};
             let Some(mask)=model.masks.get(name)else{continue;};
             let Some(target)=model.bone_pose(&c.sample)else{continue;};
-            mix_layer(&mut pose,&PoseLayer{pose:&target,weight:c.weight,mask:Some(mask)})?;
+            let _=mix_layer(&mut pose,&PoseLayer{pose:&target,weight:c.weight,mask:Some(mask)});
         }Some(pose)
     }
 }
