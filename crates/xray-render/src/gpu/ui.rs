@@ -76,6 +76,7 @@ impl GameUi{
         s.apply_door_visuals();
         let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.restore_timers(&i.story,&data.campaign_timers)?;i.campaign.rebase_actor(data.feet)?;i.reset_lua();i.clear_last();i.refresh(&mut s.meshes,&s.queue);
         let live=s.live.as_mut().unwrap();live.sim.restore_nodes(&data.npc_nodes)?;live.sim.restore_logic(&data.npc_logic)?;live.restore_animations(&data.npc_animations)?;live.restore_graph_cycles(&data.npc_graph_cycles);live.sim.restore_exits(&data.npc_exits)?;live.restore_channels(&data.npc_channels);
+        if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
         self.panels.settings=data.settings;self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())

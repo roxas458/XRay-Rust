@@ -275,18 +275,20 @@ impl Simulation{
         if walk.is_none()&&run.is_none(){self.root_curves.remove(&id);return false;}
         self.root_curves.insert(id,[walk,run]);true
     }
-    pub fn advance(&mut self,elapsed:f32,observer:Point){self.advance_internal(elapsed,observer,false,|_,_|1.);}
+    pub fn advance(&mut self,elapsed:f32,observer:Point){self.advance_internal(elapsed,observer,false,|_,_,_|1.);}
     /// Collision callback returns the allowed fraction of a requested edge
     /// segment. Offline navigation retains the original graph-only path.
     pub fn advance_checked(&mut self,elapsed:f32,observer:Point,mut limit:impl FnMut(Point,Point)->f32){
-        self.advance_internal(elapsed,observer,true,&mut limit);
+        self.advance_internal(elapsed,observer,true,|_,from,to|limit(from,to));
     }
-    fn advance_internal(&mut self,elapsed:f32,observer:Point,crowd_enabled:bool,mut limit:impl FnMut(Point,Point)->f32){
+    pub fn advance_with_ids(&mut self,elapsed:f32,observer:Point,limit:impl FnMut(u32,Point,Point)->f32){self.advance_internal(elapsed,observer,true,limit);
+    }
+    fn advance_internal(&mut self,elapsed:f32,observer:Point,crowd_enabled:bool,mut limit:impl FnMut(u32,Point,Point)->f32){
         if !elapsed.is_finite()||elapsed<0.||!valid(observer){return;}
         self.accumulator=(self.accumulator+elapsed.min(0.25)).min(0.5);
         while self.accumulator>=0.1{self.accumulator-=0.1;self.step(observer,crowd_enabled,&mut limit);}
     }
-    fn step(&mut self,observer:Point,crowd_enabled:bool,limit:&mut impl FnMut(Point,Point)->f32){
+    fn step(&mut self,observer:Point,crowd_enabled:bool,limit:&mut impl FnMut(u32,Point,Point)->f32){
         self.job_refresh+=0.1;
         if self.job_refresh>=1.{self.job_refresh=(self.job_refresh-1.).max(0.);self.refill_jobs();}
         self.refresh_cover_owners();
@@ -343,7 +345,7 @@ impl Simulation{
                 let requested=travel.min(len);
                 let next=std::array::from_fn(|i|a.position[i]+delta[i]*requested/len);
                 let fraction=if a.online{
-                    let f=limit(a.position,next);let f=if f.is_finite(){f.clamp(0.,1.)}else{0.};
+                    let f=limit(a.seed.id,a.position,next);let f=if f.is_finite(){f.clamp(0.,1.)}else{0.};
                     if crowd_enabled{f.min(crowd::fraction(a.seed.id,a.position,next,&bodies))}else{f}
                 }else{1.};
                 if fraction<0.95{obstructed=true;}

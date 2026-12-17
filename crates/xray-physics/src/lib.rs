@@ -7,11 +7,16 @@ const RADIUS:f32=0.28;
 const STAND:f32=1.78;
 const CROUCH:f32=1.15;
 const GAP:f32=0.025;
+const NPC_TAG:u128=0x5852524e5043;
+const PLAYER_TAG:u128=0x585252504c52;
+mod npc;
+pub use npc::NpcContact;
 
 pub struct CollisionWorld {
     bodies:RigidBodySet,
     colliders:ColliderSet,
     queries:QueryPipeline,
+    npc:npc::Registry,
     min:[f32;3],
     max:[f32;3],
     pub triangles:usize,
@@ -39,33 +44,43 @@ impl CollisionWorld {
         let mut colliders=ColliderSet::new();
         colliders.insert(ColliderBuilder::trimesh(points,valid).build());
         let mut queries=QueryPipeline::new();queries.update(&colliders);
-        Ok(Self{bodies,colliders,queries,min,max,triangles,rejected:count-triangles})
+        Ok(Self{bodies,colliders,queries,npc:Default::default(),min,max,triangles,rejected:count-triangles})
     }
     fn clear(&self,feet:[f32;3],height:f32)->bool{
-        let pose=pose(feet,height);
-        self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose,&capsule(height),QueryFilter::default()).is_none()
+        self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG)).is_none()
+    }
+    fn clear_static(&self,feet:[f32;3],height:f32)->bool{
+        self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG)).is_none()
     }
     fn ground(&self,origin:[f32;3],distance:f32)->Option<[f32;3]>{
         let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
-        let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,distance,false,QueryFilter::default())?;
+        let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,distance,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))?;
         if hit.normal.y<0.65{return None;}
         let feet=[origin[0],origin[1]-hit.time_of_impact+GAP*2.,origin[2]];
-        self.clear(feet,STAND).then_some(feet)
+        self.clear_static(feet,STAND).then_some(feet)
     }
     /// Limit a graph edge by a capsule sweep. Keep navigation on the edge:
     /// no lateral sliding, no root-motion teleport or off-graph correction.
-    pub fn npc_edge_fraction(&self,from:[f32;3],to:[f32;3])->f32{
+    pub fn npc_edge_fraction(&self,from:[f32;3],to:[f32;3])->f32{self.npc_edge_fraction_for(None,from,to)}
+    pub fn npc_edge_fraction_for(&self,id:Option<u32>,from:[f32;3],to:[f32;3])->f32{
         if !finite(from)||!finite(to){return 0.;}
         let delta=vector![to[0]-from[0],to[1]-from[1],to[2]-from[2]];
         let len2=delta.norm_squared();
         if len2<=1.0e-8{return 1.;}if len2>36.{return 0.;}
-        let mut feet=from;feet[1]+=GAP*2.;
-        let controller=KinematicCharacterController{offset:CharacterLength::Absolute(GAP),slide:false,autostep:None,snap_to_ground:None,..Default::default()};
-        let moved=controller.move_shape(0.1,&self.bodies,&self.colliders,&self.queries,&capsule(STAND),&pose(feet,STAND),delta,QueryFilter::default(),|_|{}).translation;
-        let fraction=moved.dot(&delta)/len2;
+        let mut feet=from;feet[1]+=id.and_then(|id|self.npc_contact(id)).map_or(GAP*2.,|p|(p.feet[1]-p.anchor[1]).clamp(-0.3,0.3));
+        let grounded=id.and_then(|id|self.npc_contact(id)).is_some_and(|p|p.grounded);
+        let controller=KinematicCharacterController{offset:CharacterLength::Absolute(GAP),slide:false,
+            autostep:if grounded{Some(CharacterAutostep{max_height:CharacterLength::Absolute(0.22),min_width:CharacterLength::Absolute(0.2),include_dynamic_bodies:false})}else{None},
+            snap_to_ground:None,max_slope_climb_angle:45f32.to_radians(),..Default::default()};
+        // NPC crowd queries use current A-Life positions; registered NPC
+        // colliders are for the player, not stale duplicate NPC obstacles.
+        let moved=controller.move_shape(0.1,&self.bodies,&self.colliders,&self.queries,&capsule(STAND),&pose(feet,STAND),delta,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG),|_|{}).translation;
+        let horizontal=vector![delta.x,0.,delta.z];let h2=horizontal.norm_squared();
+        let fraction=if grounded&&h2>1.0e-8{moved.dot(&horizontal)/h2}else{moved.dot(&delta)/len2};
         if !fraction.is_finite(){return 0.;}
         let fraction=fraction.clamp(0.,1.);
-        if (moved-delta*fraction).norm()>0.05{return 0.;}
+        let error=moved-delta*fraction;
+        if vector![error.x,0.,error.z].norm()>0.05||error.y.abs()>if grounded{0.25}else{0.05}{return 0.;}
         if fraction>0.999{1.}else{fraction}
     }
     /// Local foot contact ray without player capsule-clearance requirement.
@@ -75,7 +90,7 @@ impl CollisionWorld {
         if !finite(point){return None;}
         let origin=[point[0],point[1]+0.18,point[2]];
         let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
-        let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.36,false,QueryFilter::default())?;
+        let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.36,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))?;
         if hit.normal.y<0.7{return None;}
         Some(([point[0],origin[1]-hit.time_of_impact,point[2]],[hit.normal.x,hit.normal.y,hit.normal.z]))
     }
@@ -129,7 +144,7 @@ impl Player{
             snap_to_ground:if self.vertical<=0.{Some(CharacterLength::Absolute(0.18))}else{None},
             ..Default::default()
         };
-        let movement=controller.move_shape(DT,&world.bodies,&world.colliders,&world.queries,&shape,&position,desired,QueryFilter::default(),|_|{});
+        let movement=controller.move_shape(DT,&world.bodies,&world.colliders,&world.queries,&shape,&position,desired,QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG),|_|{});
         for i in 0..3{self.feet[i]+=movement.translation[i];}
         self.grounded=movement.grounded&&self.vertical<=0.;
         if self.grounded || (self.vertical>0.&&movement.translation.y<desired.y*0.5){self.vertical=0.;}
@@ -141,9 +156,10 @@ impl Session{
         let spawn=world.spawn(candidates)?;
         Ok(Self{world,player:Player::new(spawn),accumulator:0.,pending_jump:false})
     }
-    pub fn reset(&mut self){self.player.reset();self.accumulator=0.;self.pending_jump=false;}
+    pub fn reset(&mut self){self.player.reset();self.accumulator=0.;self.pending_jump=false;self.world.clear_character_registry();}
     pub fn advance(&mut self,elapsed:f32,mut input:Input){
         if !elapsed.is_finite()||elapsed<0.{return;}
+        self.world.sync_player(self.player.feet,self.player.crouched);
         self.pending_jump|=input.jump;
         self.accumulator=(self.accumulator+elapsed.min(0.1)).min(0.1);
         while self.accumulator>=DT{
@@ -151,6 +167,7 @@ impl Session{
             self.player.step(&self.world,input);
             self.accumulator-=DT;
         }
+        self.world.sync_player(self.player.feet,self.player.crouched);
     }
 }
 
@@ -230,7 +247,7 @@ mod object_tests{
 impl Session{
     pub fn validate_restore(&self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
         let mut vitals=self.player.vitals;vitals.restore(health,stamina)?;
-        if self.world.below_world(feet)||!self.world.clear(feet,STAND){return Err("saved standing position is obstructed or invalid".into());}
+        if self.world.below_world(feet)||!self.world.clear_static(feet,STAND){return Err("saved standing position is obstructed or invalid".into());}
         Ok(())
     }
     pub fn restore(&mut self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
@@ -244,7 +261,7 @@ impl Session{
 impl Session{
     pub fn validate_pose(&self,feet:[f32;3],health:f32,stamina:f32,crouched:bool)->Result<(),String>{
         let mut v=self.player.vitals;v.restore(health,stamina)?;
-        if self.world.below_world(feet)||!self.world.clear(feet,if crouched{CROUCH}else{STAND}){return Err("saved capsule is obstructed or invalid".into());}
+        if self.world.below_world(feet)||!self.world.clear_static(feet,if crouched{CROUCH}else{STAND}){return Err("saved capsule is obstructed or invalid".into());}
         Ok(())
     }
     pub fn restore_pose(&mut self,feet:[f32;3],health:f32,stamina:f32,crouched:bool)->Result<(),String>{

@@ -306,3 +306,7 @@ RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, d
 ## 0.39.0 — Native Character Physics & Advanced A-Life Integration (experimental)
 
 Online NPC capsule separation, bounded graph-edge rerouting and sampled RootMover curves synchronized to accepted travel, epoch-checked marker boundaries and improved FX fade handling. See [runtime notes](docs/alife-0390.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
+
+## 0.40.0 — Native Character Controllers & Dynamic Physics Runtime (experimental)
+
+Persistent Rapier capsule query colliders for online NPCs, player/NPC collision queries and bounded vertical ground settling. See [runtime notes](docs/alife-0400.md). Windows workflow remains dispatch-only.

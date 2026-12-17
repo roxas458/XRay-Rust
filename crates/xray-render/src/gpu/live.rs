@@ -140,8 +140,9 @@ impl LivePreview{
         }Ok(())
     }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
-    pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>,world:&xray_physics::CollisionWorld){
-        self.sim.advance_checked(dt,observer,|from,to|world.npc_edge_fraction(from,to));
+    pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>,world:&mut xray_physics::CollisionWorld){
+        self.sim.advance_with_ids(dt,observer,|id,from,to|world.npc_edge_fraction_for(Some(id),from,to));
+        world.sync_npcs(self.sim.agents.iter().filter(|a|a.online).map(|a|(a.seed.id,a.position)),dt);
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
         let elapsed=self.upload_clock;self.upload_clock=0.;
@@ -186,6 +187,7 @@ impl LivePreview{
             };
             if visual.agent!=target||visual.actor_id!=self.sim.agents[target].seed.id{visual.agent=target;visual.actor_id=self.sim.agents[target].seed.id;visual.elapsed=0.;visual.blend.reset();}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
+            let feet=world.npc_contact(a.seed.id).map_or(a.position,|p|p.feet);
             if let Some(rows)=self.pending_channels.remove(&a.seed.id){visual.blend.channels.restore(&visual.model,&rows);}
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;visual.blend.base_clock=0.;}
             visual.elapsed+=elapsed;
@@ -277,7 +279,7 @@ impl LivePreview{
                     if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target}
                 };
                 if named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<(if a.motion==Motion::Run{10.}else{18.}){
-                    ik::apply(rig,&mut pose,a.position,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
+                    ik::apply(rig,&mut pose,feet,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
                 }else{visual.blend.ik=Default::default();}
                 rig.palette(&pose)
             });
@@ -289,8 +291,8 @@ impl LivePreview{
                 mesh.hidden=!a.online;
                 if mesh.hidden||mesh.base_vertices.len()!=local.len(){continue;}
                 if let (Some(skinning),Some(encoder),Some(palette))=(skinning,encoder.as_mut(),palette.as_ref()){
-                    if skinning.encode(visual.first+j,palette,a.position,s,c,queue,encoder){
-                        mesh.center=Vec3::from_array(a.position);dispatched=true;continue;
+                    if skinning.encode(visual.first+j,palette,feet,s,c,queue,encoder){
+                        mesh.center=Vec3::from_array(feet);dispatched=true;continue;
                     }
                 }
                 let other=next.get(j).filter(|p|p.len()==local.len()).unwrap_or(local);
@@ -300,9 +302,9 @@ impl LivePreview{
                         let target=p[k]+(q[k]-p[k])*blend;
                         if let Some((a,b,t))=from{let origin=a[i][k]+(b[i][k]-a[i][k])*t;origin+(target-origin)*alpha}else{target}
                     })};
-                    v.position=[a.position[0]+c*p[0]+s*p[2],a.position[1]+p[1],a.position[2]-s*p[0]+c*p[2]];
+                    v.position=[feet[0]+c*p[0]+s*p[2],feet[1]+p[1],feet[2]-s*p[0]+c*p[2]];
                 }
-                mesh.center=Vec3::from_array(a.position);
+                mesh.center=Vec3::from_array(feet);
                 queue.write_buffer(&mesh.vertices,0,bytemuck::cast_slice(&mesh.base_vertices));
             }
         }
