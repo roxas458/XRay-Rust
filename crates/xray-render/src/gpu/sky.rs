@@ -62,7 +62,7 @@ impl SkyRenderer{
         if a>=self.groups.len()||b>=self.groups.len(){return None;}
         let cloud=self.cloud_frames.get(s.key).copied().flatten().map_or(0,|i|i+1);
         let cloud=if cloud<self.cloud_groups.len(){cloud}else{0};
-        let right=forward.cross(Vec3::Y).normalize_or_zero();let up=right.cross(forward).normalize_or_zero();
+        let (right,up)=super::camera_basis::basis(forward);
         let scale=(35_f32.to_radians()).tan();
         let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],0.],s.clouds,[time,0.,0.,0.]];
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&values));Some((a,b,cloud))

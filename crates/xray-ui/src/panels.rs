@@ -52,7 +52,7 @@ impl Panels{
             if let Some(skin)=retail{skin.panel_art(ui,self.screen,ui.max_rect());}
             ui.add_space(12.);
             ui.label(RichText::new("X R A Y  /  R U S T").size(36.).strong().color(Color32::from_rgb(204,208,174)));
-            ui.label(RichText::new(tr("ENGINE PREVIEW  •  0.22.0","ПРОТОТИП ДВИЖКА  •  0.22.0")).color(Color32::GRAY));
+            ui.label(RichText::new(format!("{}  •  {}",tr("ENGINE PREVIEW","ПРОТОТИП ДВИЖКА"),env!("CARGO_PKG_VERSION"))).color(Color32::GRAY));
             ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{

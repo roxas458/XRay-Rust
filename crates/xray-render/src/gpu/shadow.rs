@@ -35,7 +35,7 @@ impl Shadow{
         let vp=if active{
             // Snap the camera-relative center to a small world grid.
             let center=(eye*4.).round()/4.;
-            Mat4::orthographic_rh(-60.,60.,-60.,60.,0.1,220.)*Mat4::look_at_rh(center-dir*100.,center,up)
+            Mat4::orthographic_lh(-60.,60.,-60.,60.,0.1,220.)*Mat4::look_at_lh(center-dir*100.,center,up)
         }else{Mat4::IDENTITY};
         let mut data=[0f32;20];data[..16].copy_from_slice(&vp.to_cols_array());data[16]=if active{1.}else{0.};data[17]=time;
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));active.then_some(vp)

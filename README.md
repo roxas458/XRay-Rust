@@ -314,3 +314,7 @@ Persistent Rapier capsule query colliders for online NPCs, player/NPC collision 
 ## 0.41.0 — Native Physics Bodies & Character Runtime Stability (experimental)
 
 Kinematic Rapier bodies with attached NPC capsules, bounded vertical sweeps, validated original OGF bone collision metadata and visual root-heading compensation. See [runtime notes](docs/alife-0410.md). Windows workflow remains dispatch-only on main.
+
+## 0.41.1 — Coordinate System Fix & Retail Runtime Stability
+
+Left-handed camera/projection in original world coordinates; aligned movement, sky basis, shadow projection, radar and audio listener. Main menu version follows the crate version. See [runtime notes](docs/runtime-0411.md). Manual Windows validation only.

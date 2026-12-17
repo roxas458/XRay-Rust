@@ -16,6 +16,7 @@ mod visibility;
 mod shadow;
 mod rain;
 mod skinning;
+mod camera_basis;
 
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
@@ -145,7 +146,7 @@ impl State {
             KeyCode::KeyW=>self.zoom=(self.zoom*0.9).max(1.4),KeyCode::KeyS=>self.zoom=(self.zoom*1.1).min(40.),_=>{}}
     }
     fn forward(&self)->Vec3{
-        Vec3::new(-self.yaw.sin()*self.pitch.cos(),-self.pitch.sin(),-self.yaw.cos()*self.pitch.cos())
+        camera_basis::forward(self.yaw,self.pitch)
     }
     fn tick(&mut self){
         let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
@@ -165,8 +166,8 @@ impl State {
         }
         if !self.free{return;}
         if let Some(session)=self.player.as_mut(){
-            let forward=Vec3::new(-self.yaw.sin(),0.,-self.yaw.cos());
-            let right=forward.cross(Vec3::Y);
+            let forward=camera_basis::forward(self.yaw,0.);
+            let right=camera_basis::right(forward);
             let mut direction=Vec3::ZERO;
             for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right)]{
                 if self.held.contains(&key){direction+=axis;}
@@ -179,7 +180,7 @@ impl State {
             if let Some(g)=self.grass.as_mut(){g.advance(dt,session,&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler);}
             return;
         }
-        let forward=self.forward();let right=forward.cross(Vec3::Y).normalize_or_zero();
+        let forward=self.forward();let right=camera_basis::right(forward);
         let mut move_dir=Vec3::ZERO;
         for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right),(KeyCode::Space,Vec3::Y),(KeyCode::ControlLeft,-Vec3::Y)]{
             if self.held.contains(&key){move_dir+=axis;}
@@ -220,11 +221,9 @@ impl State {
         let aspect=self.config.width as f32/self.config.height as f32;
         let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
         let vp=if self.free {
-            Mat4::perspective_rh(70f32.to_radians(),aspect,if self.player.is_some(){0.06}else{0.2},(self.radius*8.).max(2000.))
-                *Mat4::look_at_rh(self.eye,self.eye+self.forward(),Vec3::Y)
+            camera_basis::perspective(self.eye,self.eye+self.forward(),70f32.to_radians(),aspect,if self.player.is_some(){0.06}else{0.2},(self.radius*8.).max(2000.))
         }else{
-            Mat4::perspective_rh(50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
-                *Mat4::look_at_rh(eye,self.center,Vec3::Y)
+            camera_basis::perspective(eye,self.center,50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
         };
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let mut sky_index=None;

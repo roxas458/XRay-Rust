@@ -285,8 +285,9 @@ impl Animation{
 pub fn radar_uv(map:&MapImage,p:[f32;3],yaw:f32,offset:[f32;2])->Option<[f32;2]>{
     if !yaw.is_finite()||offset.iter().any(|v|!v.is_finite()){return None;}
     let (s,c)=yaw.sin_cos();
-    let x=p[0]+c*offset[0]+s*offset[1];
-    let z=p[2]-s*offset[0]+c*offset[1];
+    // Screen right follows the left-handed camera: (-cos(yaw), +sin(yaw)).
+    let x=p[0]-c*offset[0]+s*offset[1];
+    let z=p[2]+s*offset[0]+c*offset[1];
     let [x0,z0,x1,z1]=map.bounds;
     if !map.bounds.iter().chain(p.iter()).all(|v|v.is_finite())||x1<=x0||z1<=z0{return None;}
     Some([(x-x0)/(x1-x0),1.-(z-z0)/(z1-z0)])
@@ -296,6 +297,12 @@ mod fidelity_0200_tests{
     use super::*;
     #[test]fn animation_bounds(){let a=Animation{frames:4,columns:2,duration:1.};let r=Rect{x:0.,y:0.,w:40.,h:40.};assert_eq!(a.crop(r,0.75,80,80).unwrap().x,40.);assert!(a.crop(r,0.75,40,40).is_none());}
     #[test]fn radar_heading(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,100.]};assert_eq!(radar_uv(&m,[50.,0.,50.],0.,[0.,-10.]),Some([0.5,0.6]));}
+    #[test]fn radar_right_matches_retail_camera(){
+        let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,100.]};
+        assert_eq!(radar_uv(&m,[50.,0.,50.],0.,[10.,0.]),Some([0.4,0.5]));
+        let p=radar_uv(&m,[50.,0.,50.],std::f32::consts::FRAC_PI_2,[10.,0.]).unwrap();
+        assert!((p[0]-0.5).abs()<0.0001&&(p[1]-0.4).abs()<0.0001);
+    }
     #[test]fn equipment_anchor(){let l=parse_layout("x","<slot slot_id='3' x='10' y='20' width='40' height='80'/>").unwrap();assert_eq!(l.equipment[&3].h,80.);}
 }
 

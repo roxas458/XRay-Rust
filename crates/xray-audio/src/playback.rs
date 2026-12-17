@@ -12,7 +12,9 @@ impl Audio{
     }
     pub fn listener(&mut self,p:[f32;3],yaw:f32){
         self.listener.set_position(vector(p),Tween::default());
-        let (s,c)=(yaw*0.5).sin_cos();
+        // Reflect retail Z into the audio scene. Kira's identity listener faces -Z;
+        // retail yaw zero faces -Z before reflection, hence PI - yaw here.
+        let (s,c)=((std::f32::consts::PI-yaw)*0.5).sin_cos();
         self.listener.set_orientation(mint::Quaternion{v:mint::Vector3{x:0.,y:s,z:0.},s:c},Tween::default());
         self.voices.retain(|(v,_)|v.state()!=PlaybackState::Stopped);
     }
