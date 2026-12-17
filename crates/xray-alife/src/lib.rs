@@ -159,7 +159,7 @@ impl Simulation{
             if !ids.insert(seed.id){continue;}
             let Some(node)=nav.anchor(seed.node,seed.position) else{continue;};
             let Some(position)=nav.position(node) else{continue;};
-            let patrol=patrols.iter().enumerate().filter(|(_,p)|!p.name.starts_with("xrr.cover.")).flat_map(|(i,p)|p.nodes.iter().enumerate().map(move |(j,&n)|(i,j,n)))
+            let patrol=patrols.iter().enumerate().filter(|(_,p)|!p.name.starts_with("xrr.cover.")&&!p.name.starts_with("xrr.stationary.")).flat_map(|(i,p)|p.nodes.iter().enumerate().map(move |(j,&n)|(i,j,n)))
                 .filter_map(|(i,j,n)|nav.position(n).map(|p|(i,j,distance(position,p))))
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
@@ -263,7 +263,7 @@ impl Simulation{
                 if self.cover_owners.get(name)!=Some(&a.seed.id){a.pause=0.5;a.behavior=Behavior::Waiting;return;}
             }
             let path=match state{Some(s)=>s.patrol,None=>Some(job.patrol)};
-            if state.is_none()&&path.is_some_and(|i|self.patrols[i].name.starts_with("xrr.cover.")){a.pause=1.;a.behavior=Behavior::Waiting;return;}
+            if state.is_none()&&path.is_some_and(|i|(self.patrols[i].name.starts_with("xrr.cover.")||self.patrols[i].name.starts_with("xrr.stationary."))){a.pause=1.;a.behavior=Behavior::Waiting;return;}
             let Some(path)=path else{a.pause=1.;a.behavior=Behavior::AssignedJob;return;};
             let p=&self.patrols[path];let j=a.patrol.filter(|(i,j)|*i==path&&*j<p.nodes.len()).map(|(_,j)|j).unwrap_or(0);
             let mut next=j;

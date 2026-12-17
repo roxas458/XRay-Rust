@@ -1,5 +1,5 @@
 //! Small, level-local projection of authored non-combat logic states.
-//! No original animation, combat, cover or arbitrary script scheme emulation.
+//! Supported authored state, animation and signal projection; not a full retail Lua scheme interpreter.
 use super::{Simulation,distance};
 use std::collections::{BTreeMap,BTreeSet,HashMap};
 #[derive(Clone,Debug)]
@@ -29,14 +29,22 @@ impl Simulation{
         self.active_logic.clear();self.pending_signals.clear();self.exits.clear();self.exit_catalog.clear();self.logic_elapsed=0.;
         let ids=self.agents.iter().map(|a|a.seed.id).collect::<Vec<_>>();
         for id in ids{if let Some(job)=self.job(id){if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){let state=s.initial.clone();self.active_logic.insert(id,Active{state,age:0.,epoch:0});}}}
+        // Initial state, including a stationary remark, owns movement from
+        // the first tick. Do not retain a placeholder job's patrol.
+        for a in &mut self.agents{
+            let Some(j)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i))else{continue;};
+            let Some(s)=self.logic.get(&(j.terrain,j.name.clone()))else{continue;};
+            a.patrol=s.states[&s.initial].patrol.map(|p|(p,0));a.route.clear();a.cursor=0;a.pause=0.;
+        }
         self.cover_owners.clear();self.refresh_cover_owners();self.active_logic.len()
     }
     pub fn active_scheme(&self,id:u32)->Option<&str>{self.active_logic.get(&id).map(|a|a.state.as_str())}
+    pub fn state_age(&self,id:u32)->Option<f32>{self.active_logic.get(&id).map(|a|a.age)}
     pub fn animation_names(&self,id:u32)->Vec<String>{
         let Some(a)=self.agents.iter().find(|a|a.seed.id==id)else{return Vec::new();};
         let Some(home)=self.assigned.get(&id)else{return Vec::new();};
         // Include all compatible authored jobs, including currently vacant ones.
-        self.jobs.iter().filter(|j|j.terrain==*home&&j.section==a.seed.section)
+        self.jobs.iter().filter(|j|j.terrain==*home&&self.job_matches(a,j))
             .filter_map(|j|self.logic.get(&(j.terrain,j.name.clone())))
             .flat_map(|s|s.states.values().filter_map(|s|s.animation.clone()))
             .collect::<BTreeSet<_>>().into_iter().collect()
@@ -208,6 +216,19 @@ mod tests{
         s.assign_terrain(1,0);s.install_jobs(vec![Job{name:"j".into(),terrain:0,section:"npc".into(),patrol:0,priority:1}]);
         let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),cover:None,animation:None,animation_loop:false,rules:vec![Rule{target:"remark@wait".into(),after:0.5,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,cover:None,animation:None,animation_loop:false,rules:vec![]})].into_iter().collect()};
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
+    }
+    #[test]fn named_job_animation_catalog(){
+        let mut s=sim();s.set_job_names(1,vec!["named".into()]);
+        s.jobs[0].section="named".into();
+        s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("remark@wait").unwrap().animation=Some("idle_0_idle_1".into());
+        assert_eq!(s.animation_names(1),vec!["idle_0_idle_1"]);
+    }
+    #[test]fn initial_remark_does_not_move(){
+        let mut s=sim();let mut schemes=s.logic.clone();
+        schemes.get_mut(&(0,"j".into())).unwrap().initial="remark@wait".into();
+        s.install_logic(schemes);
+        for _ in 0..30{s.advance(0.1,[0.;3]);}
+        assert_eq!(s.agents[0].position,[0.;3]);assert_eq!(s.active_scheme(1),Some("remark@wait"));
     }
     #[test]fn conditional_transition_and_save(){let mut s=sim();s.update_logic(0.25,|_|true);let save=s.logic_snapshot();let mut t=sim();t.restore_logic(&save).unwrap();t.update_logic(0.25,|_|false);assert_eq!(t.active_scheme(1),Some("walker@start"));t.update_logic(0.25,|_|true);assert_eq!(t.active_scheme(1),Some("remark@wait"));for _ in 0..30{t.advance(0.1,[0.;3]);}assert_eq!(t.agents[0].position,[0.;3]);}
     #[test]fn boundary_dispatch_rejects_stale_epoch(){

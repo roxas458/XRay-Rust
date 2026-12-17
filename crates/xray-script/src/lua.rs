@@ -10,9 +10,9 @@ fn text_only(bytes:&[u8])->Result<(),String>{
     if bytes.len()>SOURCE_LIMIT||bytes.starts_with(b"\x1b")||bytes.contains(&0){return Err("script must be bounded Lua source, not bytecode".into());}Ok(())
 }
 #[derive(Clone,Debug)]
-pub struct Npc{pub id:u32,pub section:String,pub position:[f32;3],pub online:bool}
+pub struct Npc{pub id:u32,pub section:String,pub position:[f32;3],pub online:bool,pub identity:Option<xray_alife::character::Identity>,pub scheme:Option<String>,pub state_age:Option<f32>}
 pub fn snapshot(sim:&xray_alife::Simulation)->Vec<Npc>{
-    sim.agents.iter().take(128).map(|a|Npc{id:a.seed.id,section:a.seed.section.clone(),position:a.position,online:a.online}).collect()
+    sim.agents.iter().take(128).map(|a|Npc{id:a.seed.id,section:a.seed.section.clone(),position:a.position,online:a.online,identity:sim.characters.get(&a.seed.id).cloned(),scheme:sim.active_scheme(a.seed.id).map(str::to_owned),state_age:sim.state_age(a.seed.id)}).collect()
 }
 pub fn vm()->Result<Lua,String>{
     let lua=Lua::new_with(StdLib::TABLE|StdLib::STRING|StdLib::MATH|StdLib::JIT,LuaOptions::default()).map_err(err)?;

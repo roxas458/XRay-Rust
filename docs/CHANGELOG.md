@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.59.0 — Original NPC Behavior, State Manager & Lua Integration (initial milestone)
+
+- Authored stationary states, ordered simple LTX condition branches, named animation catalog and Lua character/state metadata. [Validation notes](alife-0590.md). Source only; tests not run.
+
 ## 0.58.0 — Original NPC Spawn, Squad Lifecycle & Smart Terrain Architecture (initial milestone)
 
 - Rank/reputation profile constraints, unused/default candidates, authored member and terrain links, exclusive home resolution, dialogue names and bounded online catch-up. [Validation notes](alife-0580.md). Source only; tests not run.

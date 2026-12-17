@@ -66,6 +66,30 @@ impl UserData for GameObject{
             ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).filter(|n|n.online).map(|n|n.section.clone()).ok_or_else(||runtime("NPC unavailable")),
             ObjectKey::Story(id)=>this.context.borrow().objects.get(&id).map(|o|o.section.clone()).ok_or_else(||runtime("story object unavailable")),
         });
+        methods.add_method("character_name",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).and_then(|v|v.name_key.clone()))
+        });
+        methods.add_method("character_community",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).and_then(|v|v.community.clone()))
+        });
+        methods.add_method("character_rank",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).and_then(|v|v.rank))
+        });
+        methods.add_method("character_reputation",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC identity unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.identity.as_ref()).and_then(|v|v.reputation))
+        });
+        methods.add_method("active_scheme",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC state unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.scheme.clone()))
+        });
+        methods.add_method("scheme_age",|_,this,()|{
+            let c=this.context.borrow();let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC state unavailable"));};
+            Ok(c.npcs.get(&id).and_then(|n|n.state_age))
+        });
         methods.add_method("position",|lua,this,()|{
             let c=this.context.borrow();
             let p=match this.key{ObjectKey::Actor=>c.feet,ObjectKey::Npc(id)=>c.npcs.get(&id).filter(|n|n.online).ok_or_else(||runtime("NPC offline or unavailable"))?.position,ObjectKey::Story(_)=>return Err(runtime("story object position unavailable"))};
@@ -283,6 +307,12 @@ mod tests{
         let mut s=Story::default();let mut r=Runtime::default();r.story_objects.insert(42,StoryObject{spawn_id:1,name:"npc".into(),section:"test".into()});r.tasks.insert("first".into(),crate::campaign::TaskMeta{title:"first".into(),description:String::new(),target:String::new()});
         let mut vm=SessionVm::new().unwrap();vm.load_program(&p,&s,&r,&[],[0.;3]).unwrap();vm.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert_eq!(s.task("first"),Some(TaskState::Active));
     }
+    #[test]fn npc_metadata_read_only(){
+        let p=program(b"function start() end; function allowed(a,n) return n:character_name()=='name_key' and n:character_rank()==100 and n:character_community()=='stalker' and n:active_scheme()=='remark@wait' and n:scheme_age()==2 end");
+        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true,identity:Some(xray_alife::character::Identity{name_key:Some("name_key".into()),rank:Some(100),community:Some("stalker".into()),..Default::default()}),scheme:Some("remark@wait".into()),state_age:Some(2.)}];
+        let r=Runtime::default();let s=Story::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();assert!(v.dialogue_predicate("intro.allowed",&s,&r,&n,[0.;3],7).unwrap());
+    }
     #[test]fn invalid_program(){let mut p=program(b"");p.modules.push(p.modules[0].clone());assert!(p.validate().is_err());}
 }
 
@@ -336,7 +366,7 @@ mod dialog_callback_tests{
     use super::*;
     #[test]fn speaker_predicate_and_action(){
         let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() end; function allowed(a,n) return n:id()==7 end; function act(a,n) a:give_info_portion('talked') end".to_vec()}],entry:"intro.start".into()};
-        let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true}];
+        let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true,identity:None,scheme:None,state_age:None}];
         v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();assert!(v.dialogue_predicate("intro.allowed",&s,&r,&n,[0.;3],7).unwrap());
         v.dialogue_action("intro.act",&mut s,&r,&n,[0.;3],7).unwrap();assert!(s.has("talked"));
     }
@@ -347,7 +377,7 @@ mod registry_tests{
     use super::*;
     #[test]fn offline_handle_and_signal_transaction(){
         let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"local handle; function start() handle=alife():object(7); assert(handle:registered() and not handle:online()); xray.npc_signal(7,'ready') end; function missing() return not handle:registered() end; function bad(dt) xray.npc_signal(7,'bad'); error('rollback') end".to_vec()}],entry:"intro.start".into()};
-        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:false}];let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();
+        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:false,identity:None,scheme:None,state_age:None}];let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();
         v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&n,[0.;3]).unwrap();
         assert_eq!(s.drain_npc_signals(),vec![(7,"ready".into())]);
         assert!(v.predicate("intro.missing",&s,&r,&[],[0.;3]).unwrap());

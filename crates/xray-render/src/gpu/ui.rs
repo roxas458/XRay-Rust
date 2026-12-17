@@ -90,15 +90,36 @@ impl GameUi{
         self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.reset_session_ui();self.notices.clear();self.capture_slot=None;self.task_states=s.inventory.as_ref().map(|i|i.story.tasks().map(|(key,state)|(key.to_owned(),state)).collect()).unwrap_or_default();self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
     }
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
-        let (speaker,d)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
-        let d=d.clone();
-        d.validate()?;
-        let p=d.phrases.get("0").ok_or("missing entry phrase")?;
+        let (speaker,first)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
+        let mut candidates=vec![first.clone()];
+        // A false predicate does not block the other authored dialogs of
+        // this speaker. Do not retry after an execution or action error.
+        if self.config.dialog.is_none(){
+            if let Some(i)=s.inventory.as_ref(){
+                if let Some(ids)=i.campaign.npc_dialogues.by_npc.get(&speaker){
+                    for key in ids.iter().take(64){
+                        if key==&first.id||candidates.iter().any(|d|&d.id==key){continue;}
+                        if let Some(d)=i.campaign.npc_dialogues.dialogs.get(key){
+                            if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){candidates.push(d.clone());}
+                        }
+                    }
+                }
+            }
+        }
         let feet=s.player.as_ref().ok_or("no player")?.player.feet;
         let npcs=s.live.as_ref().map(|l|xray_script::lua::snapshot(&l.sim)).unwrap_or_default();
-        s.inventory.as_mut().ok_or("no story")?.dialogue_apply(&[&d.gate,&p.gate],&p.effects,speaker,&npcs,feet)?;
-        self.current=Some(p.id.clone());self.finished=p.final_line||p.next.is_empty();
-        self.active_dialog=Some(d);self.speaker=Some(speaker);self.dialogue_history.clear();self.record_phrase();Ok(())
+        for d in candidates{
+            d.validate()?;
+            let p=d.phrases.get("0").ok_or("missing entry phrase")?;
+            match s.inventory.as_mut().ok_or("no story")?.dialogue_apply(&[&d.gate,&p.gate],&p.effects,speaker,&npcs,feet){
+                Ok(())=>{},
+                Err(e) if e=="dialogue predicate denied"=>continue,
+                Err(e)=>return Err(e),
+            }
+            self.current=Some(p.id.clone());self.finished=p.final_line||p.next.is_empty();
+            self.active_dialog=Some(d);self.speaker=Some(speaker);self.dialogue_history.clear();self.record_phrase();return Ok(());
+        }
+        Err("no authored dialogue passed its conditions".into())
     }
     fn choose(&mut self,s:&mut State,id:&str)->Result<(),String>{
         if self.finished{return Err("dialogue finished".into());}

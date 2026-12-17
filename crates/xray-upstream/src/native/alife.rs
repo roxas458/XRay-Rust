@@ -275,7 +275,12 @@ impl Installation{
             if let Some(node)=seed.squad.and_then(|id|group_terrain.get(&id)).and_then(|id|terrain_packets.get(id)){assignments.push((seed.id,*node));}
         }
         println!("XRAY_SQUAD_LINKS: linked={}; unique_references={}; conflicting={}; explicit_or_startup_assignments={}",linked_members.len(),member_groups.len(),conflicting_members.len(),assignments.len());
-        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers);
+        // Stationary jobs need a valid bookkeeping anchor, not an invented path.
+        let mut stationary_paths=std::collections::BTreeMap::new();
+        for t in &terrains{
+            stationary_paths.entry(t.node).or_insert_with(||{let i=patrols.len();patrols.push(Patrol{name:format!("xrr.stationary.{}",t.name),nodes:vec![t.node],links:vec![]});i});
+        }
+        let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers,&stationary_paths);
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;
         for a in &simulation.agents{spawn_yaws.entry(a.seed.id).or_insert_with(||xray_alife::animation::individual_phase(a.seed.id)*std::f32::consts::TAU);}
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
@@ -338,9 +343,9 @@ fn exact_suitable(value:&str)->Option<&str>{
 impl Installation{
     /// Initial walker-only jobs with an exact NPC-name condition and an
     /// unambiguous original path. No dynamic scheme or suitability guessing.
-    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol],cover_paths:&std::collections::BTreeMap<String,usize>,covers:&std::collections::BTreeMap<String,xray_alife::SmartCover>)->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
+    fn smart_jobs(&self,level:&str,terrains:&[Terrain],patrols:&[Patrol],cover_paths:&std::collections::BTreeMap<String,usize>,covers:&std::collections::BTreeMap<String,xray_alife::SmartCover>,stationary_paths:&std::collections::BTreeMap<u32,usize>)->(Vec<xray_alife::Job>,std::collections::HashMap<(u32,String),xray_alife::logic::Scheme>){
         let Ok(project)=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default())else{return Default::default();};
-        let mut jobs=Vec::new();let mut schemes=std::collections::HashMap::new();let mut inspected=0usize;
+        let mut jobs=Vec::new();let mut schemes=std::collections::HashMap::new();let mut inspected=0usize;let mut unsupported=0usize;
         for terrain in terrains.iter().take(512){
             if !safe_component(&terrain.name){continue;}
             let path=format!("scripts\\{level}\\smart\\{}.ltx",terrain.name);
@@ -354,8 +359,10 @@ impl Installation{
                 let Ok(c)=project.config_path(&path).and_then(|p|project.read_resolution(&p))else{continue;};
                 let logic=format!("logic@{key}");
                 let Some(section)=c.ltx.get_from(&logic,"suitable").and_then(exact_suitable)else{continue;};
-                let Some(active)=c.ltx.get_from(&logic,"active").map(str::trim).filter(|v|v.starts_with("walker@")||v.starts_with("camper@")||v.starts_with("animpoint@"))else{continue;};
-                let patrol=if active.starts_with("animpoint@"){
+                let Some(active)=c.ltx.get_from(&logic,"active").map(str::trim).filter(|v|v.starts_with("walker@")||v.starts_with("camper@")||v.starts_with("animpoint@")||v.starts_with("remark@"))else{continue;};
+                let patrol=if active.starts_with("remark@"){
+                    let Some(&i)=stationary_paths.get(&terrain.node)else{continue;};i
+                }else if active.starts_with("animpoint@"){
                     let Some(name)=c.ltx.get_from(active,"cover_name").map(str::trim)else{continue;};
                     let Some(&i)=cover_paths.get(name)else{continue;};i
                 }else{
@@ -399,15 +406,21 @@ impl Installation{
                     let mut rules=Vec::new();
                     for (k,v) in rows.iter(){
                         if !k.starts_with("on_"){continue;}
-                        let Some(rule)=parse_npc_rule(k,v)else{valid=false;break;};
-                        if rules.len()>=32{valid=false;break;}pending.push(rule.target.clone());rules.push(rule);
+                        // An unknown branch must not become an unconditional
+                        // transition. Retain the supported state and omit this
+                        // entire rule group, reporting the lost behavior.
+                        let Some(branches)=parse_npc_rules(k,v)else{unsupported+=1;continue;};
+                        if rules.len()+branches.len()>32{valid=false;break;}
+                        for rule in branches{pending.push(rule.target.clone());rules.push(rule);}
                     }
                     if !valid{break;}
                     states.insert(state,xray_alife::logic::State{patrol:path,rules,cover,animation,animation_loop});
                 }
                 if valid{let scheme=xray_alife::logic::Scheme{initial:active.to_owned(),states};if scheme.valid(patrols.len()){schemes.insert((terrain.node,key.to_owned()),scheme);}}
             }
-        }(jobs,schemes)
+        }
+        println!("XRAY_NPC_SCHEMES: supported={}; unsupported_rule_groups={unsupported}",schemes.len());
+        (jobs,schemes)
     }
 }
 #[cfg(test)]
@@ -448,5 +461,40 @@ mod signal_import_tests{
     use super::*;
     #[test]fn authored_signal_gate(){
         let r=parse_npc_rule("on_signal2","arrived | {+ready} remark@wait").unwrap();assert_eq!(r.signal.as_deref(),Some("arrived"));assert_eq!(r.required,vec!["ready"]);
+    }
+}
+
+ // First matching branch wins; unsupported conditions/effects invalidate
+ // the whole group. Only simple comma-separated state destinations.
+fn parse_npc_rules(key:&str,value:&str)->Option<Vec<xray_alife::logic::Rule>>{
+    if value.len()>4096{return None;}
+    if !value.contains(','){return Some(vec![parse_npc_rule(key,value)?]);}
+    let numbered=|prefix:&str|key.strip_prefix(prefix).is_some_and(|s|s.bytes().all(|b|b.is_ascii_digit()));
+    let (prefix,body)=if numbered("on_info"){(String::new(),value)}else if numbered("on_timer")||numbered("on_signal"){
+        let (head,body)=value.split_once('|')?;(format!("{head}|"),body)
+    }else{return None;};
+    let mut rules=Vec::new();
+    for branch in body.split(','){
+        if rules.len()>=16{return None;}
+        let r=parse_npc_rule(key,&format!("{prefix}{}",branch.trim()))?;
+        if rules.last().is_some_and(|previous:&xray_alife::logic::Rule|previous.required.is_empty()&&previous.absent.is_empty()){return None;}
+        rules.push(r);
+    }
+    Some(rules)
+}
+#[cfg(test)]
+mod condlist_0590_tests{
+    use super::*;
+    #[test]fn ordered_branches(){
+        let rules=parse_npc_rules("on_info","{+ready} remark@ready, {-ready} walker@wait").unwrap();
+        assert_eq!(rules[0].required,vec!["ready"]);assert_eq!(rules[1].target,"walker@wait");
+    }
+    #[test]fn timer_shared_by_branches(){
+        let rules=parse_npc_rules("on_timer","500 | {+ready} remark@ready, walker@wait").unwrap();
+        assert_eq!(rules.len(),2);assert!(rules.iter().all(|r|r.after==0.5));
+    }
+    #[test]fn unknown_branch_fails_closed(){
+        assert!(parse_npc_rules("on_info","{=unknown} remark@ready, walker@wait").is_none());
+        assert!(parse_npc_rules("on_info","walker@wait, {+ready} remark@ready").is_none());
     }
 }
