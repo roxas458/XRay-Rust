@@ -1,0 +1,6 @@
+# 0.42.0 — Native Retail Rendering & Lighting Overhaul
+
+- Resolve authored bump/correction pairs through the pinned XRF material descriptor, unpack channels into a linear normal/gloss texture, and reconstruct a derivative tangent basis in WGSL. No upstream shader code copied. No parallax or full retail deferred lighting. Only opaque/cutout world materials initially; terrain, foliage and animated models retain flat shading. Missing or invalid pairs fall back to flat. XRAY_DISABLE_BUMP=1 disables loading.
+- Shared decoded normal maps counted once in scene budget; unique GPU normal allocations counted in payload. Low/medium/high limits 8/16/24 MiB, 128/256/512 px. Existing vertex layout stays unchanged for GPU skinning. Distance fades reduce visible high-frequency normals.
+- Bilinear hemisphere lightmap alpha sampling instead of nearest-neighbor at vertices. Not a full per-pixel lightmap implementation.
+- Manual Windows validation retained. Two tests authored, not run; WGSL validation not run.

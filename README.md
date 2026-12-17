@@ -318,3 +318,7 @@ Kinematic Rapier bodies with attached NPC capsules, bounded vertical sweeps, val
 ## 0.41.1 — Coordinate System Fix & Retail Runtime Stability
 
 Left-handed camera/projection in original world coordinates; aligned movement, sky basis, shadow projection, radar and audio listener. Main menu version follows the crate version. Root-motion selection diagnostics distinguish missing clips, flags, displacement and curve eligibility. See [runtime notes](docs/runtime-0411.md). Manual Windows validation only.
+
+## 0.42.0 — Native Retail Rendering & Lighting Overhaul (experimental)
+
+Original material bump pairs resolved by XRF, linear normal/gloss decoding and derivative tangent shading; bounded normal-map budgets and bilinear vertex lightmap sampling. See [runtime notes](docs/render-0420.md). Windows workflow remains dispatch-only.

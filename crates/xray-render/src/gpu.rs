@@ -21,7 +21,7 @@ mod camera_basis;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,
 }
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
@@ -29,6 +29,11 @@ struct State {
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup, atmosphere:wgpu::Buffer,
     shadow:shadow::Shadow,rain:rain::Rain,submitted:(usize,u64,u64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
+}
+fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{
+    let size=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
+    let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("linear tangent normal"),size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+    queue.write_texture(wgpu::ImageCopyTexture{texture:&tex,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},size);tex
 }
 fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
@@ -59,7 +64,8 @@ impl State {
         let material_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("material layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
-            wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
+            wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
+            wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}]});
         let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
         let shadow=shadow::Shadow::new(&device,&material_layout);
         let rain=rain::Rain::new(&device,config.format);
@@ -75,15 +81,23 @@ impl State {
         let mut payload=crate::diagnostics::GpuPayload::default();
         let mut meshes=Vec::new();
         let mut texture_cache=std::collections::HashMap::<(u32,u32,u64),Arc<wgpu::Texture>>::new();
+        let flat=Arc::new(upload_normal(&device,&queue,&crate::normal::flat()));
+        let mut normal_cache=std::collections::HashMap::<*const crate::Texture,Arc<wgpu::Texture>>::new();
         for m in scene.meshes {
             let transparent=m.material.mode.transparent();
             let mut values=m.material.mode.params(free);
             if m.material.name.starts_with("foliage:"){values[3]=2.;}
-            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&values),usage:wgpu::BufferUsages::UNIFORM});
+            let n=scene.normal_maps.get(&m.material.name);
+            let normal=if let Some(n)=n{
+                let key=Arc::as_ptr(n);
+                normal_cache.entry(key).or_insert_with(||{payload.textures+=n.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,n))}).clone()
+            }else{flat.clone()};
+            let params_data=[values,[if n.is_some(){1.}else{0.},0.,0.,0.]];
+            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&params_data),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;
             payload.indices+=(m.indices.len()*4) as u64;
-            payload.uniforms+=16;
+            payload.uniforms+=32;
             let t=m.material.texture;
             if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
@@ -98,10 +112,10 @@ impl State {
                 &t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
             payload.textures+=t.rgba.len() as u64;
             texture_cache.insert(key,Arc::clone(&texture));texture};
-            let view=texture.create_view(&Default::default());
+            let view=texture.create_view(&Default::default());let normal_view=normal.create_view(&Default::default());
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&material_layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
-                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&sampler)},wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()}]});
+                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&sampler)},wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)}]});
             let live_mesh=live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()));
             let usage=wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST|if live_mesh{wgpu::BufferUsages::STORAGE}else{wgpu::BufferUsages::empty()};
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage});
@@ -109,11 +123,12 @@ impl State {
             let dynamic=animation.is_some()||live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()))||inventory.as_ref().is_some_and(|i|i.owns_mesh(meshes.len()));
             let bounds=visibility::Bounds::from_vertices(&m.vertices);
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_params:params,transparent,center:mesh_center,bounds,dynamic});
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:normal,_params:params,transparent,center:mesh_center,bounds,dynamic});
         }
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
-        drop(texture_cache);
+        println!("XRAY_GPU_NORMALS: unique={}",normal_cache.len());
+        drop(texture_cache);drop(normal_cache);
         // Isolate compute initialization validation from the existing renderer.
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut skinning=live.as_ref().and_then(|l|skinning::Skinning::new(&device,l,&meshes));
@@ -302,7 +317,7 @@ pub struct DeferredLoader{
 enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
-    run_mode_inner(Scene{meshes:vec![]},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+    run_mode_inner(Scene{meshes:vec![],normal_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)

@@ -44,10 +44,14 @@ impl Mesh {
     }
 }
 pub const SCENE_BUDGET:usize=384*1024*1024;
-pub struct Scene { pub meshes:Vec<Mesh> }
+pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>> }
 impl Scene {
     pub fn estimated_bytes(&self)->usize{
-        self.meshes.iter().fold(0usize,|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
+        self.meshes.iter().fold(self.normal_bytes(),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
+    }
+    fn normal_bytes(&self)->usize{
+        let mut seen=std::collections::BTreeSet::new();
+        self.normal_maps.values().filter(|t|seen.insert(std::sync::Arc::as_ptr(t))).map(|t|t.rgba.len()).sum()
     }
     pub fn remaining_bytes(&self)->usize{SCENE_BUDGET.saturating_sub(self.estimated_bytes())}
 }
@@ -55,7 +59,8 @@ impl Scene {
     pub fn bounds(&self) -> Result<([f32;3],f32),String> {
         if self.meshes.is_empty() || self.meshes.len()>4096 { return Err("invalid scene mesh count".into()); }
         let mut min=[f32::INFINITY;3]; let mut max=[f32::NEG_INFINITY;3];
-        let mut total=0usize;
+        let mut total=self.normal_bytes();
+        for t in self.normal_maps.values(){t.validate()?;}
         for m in &self.meshes {
             m.validate()?;
             total=total.checked_add(m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
@@ -67,7 +72,7 @@ impl Scene {
         Ok((center,radius.max(0.01)))
     }
     pub fn demo() -> Self {
-        Self { meshes:vec![Mesh { vertices:vec![
+        Self { normal_maps:Default::default(),meshes:vec![Mesh { vertices:vec![
             Vertex{position:[-1.,-1.,0.],uv:[0.,1.],light:1.},Vertex{position:[1.,-1.,0.],uv:[1.,1.],light:1.},
             Vertex{position:[0.,1.,0.],uv:[0.5,0.],light:1.},Vertex{position:[0.,0.,1.],uv:[0.5,0.5],light:1.}],
             indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
@@ -81,11 +86,12 @@ mod tests {
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
     #[test] fn bad_texture(){assert!(Texture{width:u32::MAX,height:u32::MAX,rgba:vec![]}.validate().is_err());}
-    #[test] fn empty_scene(){assert!(Scene{meshes:vec![]}.bounds().is_err());}
+    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default()}.bounds().is_err());}
     #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
 }
 
 pub mod world;
+pub mod normal;
 
 #[cfg(test)]
 mod budget_tests{

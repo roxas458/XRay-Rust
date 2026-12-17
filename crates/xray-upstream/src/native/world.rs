@@ -18,7 +18,7 @@ pub struct WorldStats {
 #[derive(Clone,Debug)]
 pub struct Surface {
     pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
-    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub mode:u8, pub cutoff:u8,
+    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>, pub mode:u8, pub cutoff:u8,
 }
 pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>> }
 pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats }
@@ -97,10 +97,11 @@ impl Installation {
                 let terrain=desc.terrain.is_some() || key.1.first().is_some_and(|s|s.replace('\\',"/").to_ascii_lowercase().starts_with("terrain/"));
                 let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask));
                 let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)));
+                let bump=desc.bump.as_ref().and_then(|b|Some((locate(&b.bump.reference)?,locate(&b.companion.reference)?)));
                 let name=key.1.first().cloned().unwrap_or_default();
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0);
-                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,mode,cutoff});
+                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,mode,cutoff});
                 cache.insert(key,id);id
             };
             if surfaces[surface].mode==3{stats.invisible+=1;continue;}

@@ -5,9 +5,9 @@ use xray_physics::Session;
 use wgpu::util::DeviceExt;
 use std::{collections::BTreeMap,sync::Arc};
 type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>>;
-pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<String,Arc<wgpu::Texture>>}
+pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<String,Arc<wgpu::Texture>>,flat:Option<Arc<wgpu::Texture>>}
 impl GrassStream{
-    pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new()}}
+    pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None}}
     pub(super) fn set_first(&mut self,first:usize){self.first=first;}
     pub(super) fn advance(&mut self,dt:f32,session:&Session,meshes:&mut Vec<GpuMesh>,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler){
         self.cooldown=(self.cooldown-dt).max(0.);
@@ -17,6 +17,8 @@ impl GrassStream{
         let started=std::time::Instant::now();
         let data=match (self.build)(session){Ok(m)=>m,Err(e)=>{eprintln!("XRAY_GRASS: {e}");self.cooldown=5.;return;}};
         if self.first+data.len()>4096{return;}
+        let flat=self.flat.get_or_insert_with(||Arc::new(super::upload_normal(device,queue,&crate::normal::flat()))).clone();
+        let normal_view=flat.create_view(&Default::default());
         let mut next=Vec::with_capacity(data.len());
         let mut triangles=0usize;
         for m in data{
@@ -30,17 +32,17 @@ impl GrassStream{
             }).clone();
             let view=texture.create_view(&Default::default());
             let mut values=m.material.mode.params(true);values[3]=1.;
-            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&values),usage:wgpu::BufferUsages::UNIFORM});
+            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&[values,[0.0_f32;4]]),usage:wgpu::BufferUsages::UNIFORM});
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
                 wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(sampler)},
-                wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()}]});
+                wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)}]});
             let center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage:wgpu::BufferUsages::VERTEX});
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&m.indices),usage:wgpu::BufferUsages::INDEX});
             triangles+=m.indices.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
-            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_params:params,transparent:false,center,bounds,dynamic:false});
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:flat.clone(),_params:params,transparent:false,center,bounds,dynamic:false});
         }
         meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
         println!("XRAY_GRASS: batches={}; triangles={triangles}; rebuild_ms={:.1}",meshes.len()-self.first,started.elapsed().as_secs_f64()*1000.);

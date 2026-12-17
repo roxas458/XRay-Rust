@@ -30,6 +30,8 @@ impl Quality {
     pub fn parse(s:&str)->Result<Self,String>{match s{"low"=>Ok(Self::Low),"medium"=>Ok(Self::Medium),"high"=>Ok(Self::High),_=>Err("quality must be low, medium or high".into())}}
     pub fn side(self)->u32{match self{Self::Low=>256,Self::Medium=>512,Self::High=>1024}}
     pub fn terrain_side(self)->u32{match self{Self::Low=>512,Self::Medium|Self::High=>1024}}
+    pub fn normal_side(self)->u32{match self{Self::Low=>128,Self::Medium=>256,Self::High=>512}}
+    pub fn normal_budget(self)->usize{(match self{Self::Low=>8,Self::Medium=>16,Self::High=>24})*1024*1024}
     pub fn budget(self)->usize{(match self{Self::Low=>96,Self::Medium=>128,Self::High=>160})*1024*1024}
 }
 pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
@@ -66,7 +68,7 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
         tex_bytes+=texture.rgba.len();
         meshes.push(Mesh{vertices,indices,material:Material{name,texture,mode}});
     }
-    let scene=Scene{meshes};scene.bounds()?;
+    let scene=Scene{meshes,normal_maps:Default::default()};scene.bounds()?;
     println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}; downscaled materials: {resized}",scene.meshes.len());
     Ok((scene,missing))
 }
@@ -92,7 +94,14 @@ fn pixel(t:&Texture,uv:[f32;2],repeat:bool)->[u8;4]{
 }
 /// Preview approximation of hemisphere occlusion; not the retail light equation.
 pub fn hemi(t:&Texture,uv:[f32;2])->f32{
-    0.35+0.65*f32::from(pixel(t,uv,false)[3])/255.
+    // Interpolate texel centers in the original lightmap coordinate domain.
+    let x=uv[0].clamp(0.,1.)*t.width as f32-0.5;
+    let y=uv[1].clamp(0.,1.)*t.height as f32-0.5;
+    let i=x.floor() as i32;let j=y.floor() as i32;
+    let a=x-x.floor();let b=y-y.floor();
+    let at=|xx:i32,yy:i32|f32::from(t.rgba[((yy.clamp(0,t.height as i32-1) as u32*t.width+xx.clamp(0,t.width as i32-1) as u32)*4+3) as usize]);
+    let v=(at(i,j)*(1.-a)+at(i+1,j)*a)*(1.-b)+(at(i,j+1)*(1.-a)+at(i+1,j+1)*a)*b;
+    0.35+0.65*v/255.
 }
 /// Bake an RGBA terrain mask and up to four original diffuse layers into one texture.
 /// Tiling is a preview approximation; no normal maps or retail shader evaluation.

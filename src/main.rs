@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{meshes};
+            let scene=Scene{meshes,normal_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -507,7 +507,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             report(0.40,"materials and lightmaps");
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
-            let (scene,missing)=batch_quality(parts,quality,|key|{
+            let (mut scene,missing)=batch_quality(parts,quality,|key|{
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
                 let base=s.base.as_deref().and_then(|p|read(p).ok());
@@ -522,6 +522,26 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            // Optional linear normal maps: bounded by both quality and remaining scene budget.
+            let normal_cap=quality.normal_budget().min(scene.remaining_bytes());
+            let mut used=0usize;let mut pairs=BTreeMap::<(String,String),Option<std::sync::Arc<Texture>>>::new();
+            if std::env::var("XRAY_DISABLE_BUMP").as_deref()!=Ok("1"){
+                for mesh in &scene.meshes{
+                    let key=&mesh.material.name;
+                    if mesh.material.mode.transparent()||key.starts_with("terrain:")||key.starts_with("foliage:"){continue;}
+                    let Some(pair)=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).and_then(|s|s.bump.as_ref())else{continue;};
+                    if !pairs.contains_key(pair){
+                        let data=if normal_cap.saturating_sub(used)<4{None}else{
+                            read(&pair.0).and_then(|n|read(&pair.1).and_then(|e|xray_rust::render::normal::decode_pair(&n,&e)))
+                                .and_then(|t|shrink(t,quality.normal_side())).ok().filter(|t|used+t.rgba.len()<=normal_cap).map(std::sync::Arc::new)
+                        };
+                        if let Some(t)=&data{used+=t.rgba.len();}
+                        pairs.insert(pair.clone(),data);
+                    }
+                    if let Some(t)=pairs.get(pair).and_then(Option::as_ref){scene.normal_maps.insert(key.clone(),t.clone());}
+                }
+            }
+            println!("XRAY_BUMP: surfaces={}; unique_pairs={}; bytes={used}; budget={normal_cap}",scene.normal_maps.len(),pairs.values().filter(|p|p.is_some()).count());
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
 

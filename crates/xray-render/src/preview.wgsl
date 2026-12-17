@@ -1,11 +1,12 @@
 struct Camera { view_proj: mat4x4<f32>, }
-struct MaterialParams { values: vec4<f32>, }
+struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
 struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 @group(1) @binding(0) var color_tex: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var<uniform> material: MaterialParams;
+@group(1) @binding(3) var normal_tex:texture_2d<f32>;
 struct ShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
 @group(2) @binding(0) var<uniform> shadow:ShadowParams;
 @group(2) @binding(1) var shadow_depth:texture_depth_2d;
@@ -33,9 +34,31 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     return o;
 }
 @fragment fn fs_main(v: Out) -> @location(0) vec4<f32> {
-    let n = cross(dpdx(v.world_pos), dpdy(v.world_pos));
-    let normal = n / max(length(n), 0.000001);
-    let texel = textureSample(color_tex,color_sampler,v.uv);
+    let dx=dpdx(v.world_pos);
+    let dy=dpdy(v.world_pos);
+    let ux=dpdx(v.uv);
+    let uy=dpdy(v.uv);
+    let n=cross(dx,dy);
+    var normal=n/max(length(n),0.000001);
+    let texel=textureSample(color_tex,color_sampler,v.uv);
+    var gloss=0.0;
+    let det=ux.x*uy.y-ux.y*uy.x;
+    if material.surface.x>0.5 && abs(det)>0.00000001 && length(n)>0.000001 {
+        let map=textureSampleGrad(normal_tex,color_sampler,v.uv,ux,uy);
+        let t=(dx*uy.y-dy*ux.y)/det;
+        let b=(dy*ux.x-dx*uy.x)/det;
+        let tangent=t/max(length(t),0.000001);
+        let bitangent=b-tangent*dot(tangent,b);
+        let bit=bitangent/max(length(bitangent),0.000001);
+        let local=map.rgb*2.0-vec3<f32>(1.0);
+        let mapped=tangent*local.x+bit*local.y+normal*local.z;
+        if length(mapped)>0.001 {
+            let fade=1.0-smoothstep(35.0,90.0,v.depth);
+            let mixed=mix(normal,mapped/length(mapped),fade*0.8);
+            normal=mixed/max(length(mixed),0.000001);
+            gloss=map.a*map.a*fade;
+        }
+    }
     let mode = material.values.x;
     if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(v.light,0.0,1.0);
@@ -54,7 +77,7 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         if shadow.settings.x>0.5 && all(suv>=vec2<f32>(0.0)) && all(suv<=vec2<f32>(1.0)) && sc.z>=0.0 && sc.z<=1.0 {
             visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,suv,sc.z-0.0015);
         }
-        let direct=atmosphere.sun.rgb*sun*ao*ao*mix(0.18,1.0,visibility);
+        let direct=atmosphere.sun.rgb*(sun+gloss*0.12*pow(sun,8.0))*ao*ao*mix(0.18,1.0,visibility);
         rgb=texel.rgb*max(indirect+direct,vec3<f32>(0.045));
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
