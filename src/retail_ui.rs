@@ -149,9 +149,13 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     for (key,sp) in &catalog.sprites{if xray_rust::ui::retail_draw::CONTROL_SPRITES.iter().any(|base|key==*base||key.starts_with(&format!("{base}_"))){essential.insert(sp.texture.clone());}}
     essential.extend(catalog.map.iter().map(|m|m.texture.clone()));essential.extend(catalog.global_map.iter().cloned());
     if !menu_only{essential.insert(icon_path.to_owned());essential.extend(catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")||l.source.contains("actor_menu")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)));}
-    // Main menu art and its selector are required in both startup and pause.
-    let priority=|p:&String|if menu.contains(p){0}else if essential.contains(p){1}else{2};
-    wanted.sort_by_key(priority);
+    // Reserve ordering for core UI data before optional animated decoration.
+    let mut critical=catalog.fonts.values().map(|f|f.texture.clone()).collect::<std::collections::BTreeSet<_>>();
+    if let Some(s)=catalog.sprites.get("retail_cursor"){critical.insert(s.texture.clone());}
+    if let Some(m)=&catalog.map{critical.insert(m.texture.clone());}
+    if !menu_only{critical.insert(icon_path.to_owned());}
+    let hud=catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
+    wanted.sort_by_key(|p|xray_rust::ui::retail_draw::texture_priority(critical.contains(p),menu.contains(p)||hud.contains(p),essential.contains(p),false));
     let mut seq_frames=std::collections::BTreeSet::new();
     for path in wanted.clone().into_iter().take(128){
         let seq=format!("{}.seq",path.trim_end_matches(".dds"));
@@ -159,8 +163,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         let parsed=install.read(actual,128*1024).and_then(|b|String::from_utf8(b).map_err(|e|e.to_string())).and_then(|s|xray_rust::ui::retail::Sequence::parse(&s));
         match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
     }
-    for frame in seq_frames{menu.insert(frame.clone());if !wanted.contains(&frame){wanted.push(frame);}}
-    wanted.sort_by_key(|p|if menu.contains(p){0}else if essential.contains(p){1}else{2});
+    for frame in &seq_frames{if !wanted.contains(frame){wanted.push(frame.clone());}}
+    wanted.sort_by_key(|p|xray_rust::ui::retail_draw::texture_priority(critical.contains(p),menu.contains(p)||hud.contains(p),essential.contains(p),seq_frames.contains(p)));
     for path in wanted.into_iter().take(128){
         let actual=index.exact(&path).or_else(||index.ui_texture(&path)).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{
@@ -173,14 +177,16 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
                 if t.width.max(t.height)>4096||bytes.saturating_add(t.pixels.len())>ui_budget{failed+=1;println!("XRAY_UI_TEXTURE_BUDGET_SKIP: {path}; {}x{}; bytes={}",t.width,t.height,t.pixels.len());continue;}
                 let mut rgba=t.pixels;
                 // The original font shader uses the alpha channel as the glyph mask.
-                if catalog.fonts.values().any(|f|f.texture==path){for p in rgba.chunks_exact_mut(4){p[0]=255;p[1]=255;p[2]=255;}}
+                if catalog.fonts.values().any(|f|f.texture==path){xray_rust::ui::retail_draw::font_mask(&mut rgba);}
                 let image=Texture{width:t.width,height:t.height,rgba};
                 if image.validate().is_ok(){bytes+=image.rgba.len();println!("XRAY_UI_TEXTURE: {path} -> {actual}; {}x{}",image.width,image.height);images.insert(path,image);}
             },
             Err(e)=>{failed+=1;if failed<=12{println!("XRAY_UI_TEXTURE_SKIP: {path}: {e}");}}
         }
     }
+    let before=catalog.sequences.len();
     catalog.sequences.retain(|_,s|s.frames.iter().all(|p|images.contains_key(p)));
+    println!("XRAY_UI_RESOURCE_PRIORITY: critical_ready={}/{}; hud_ready={}/{}; menu_ready={}/{}; complete_sequences={}/{}",critical.iter().filter(|p|images.contains_key(*p)).count(),critical.len(),hud.iter().filter(|p|images.contains_key(*p)).count(),hud.len(),menu.iter().filter(|p|images.contains_key(*p)).count(),menu.len(),catalog.sequences.len(),before);
     catalog.fonts.retain(|_,font|images.contains_key(&font.texture));
     if catalog.menu_font.as_ref().is_some_and(|font|!images.contains_key(&font.texture)){catalog.menu_font=catalog.fonts.values().next().cloned();}
     if catalog.map.as_ref().is_some_and(|map|!images.contains_key(&map.texture)){println!("XRAY_UI_MAP_NOT_UPLOADED");catalog.map=None;}

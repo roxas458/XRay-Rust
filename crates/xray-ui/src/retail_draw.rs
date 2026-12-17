@@ -26,9 +26,32 @@ pub fn fit_glyph_height(requested:f32,width:f32,advance_at_unit_height:f32)->f32
     if ![requested,width,advance_at_unit_height].into_iter().all(f32::is_finite)||requested<=0.||width<=0.||advance_at_unit_height<=0.{return 0.;}
     requested.min(width/advance_at_unit_height)
 }
+/// Normalize a real alpha mask, or an opaque grayscale font sheet.
+ // Do not turn an opaque colored texture into an opaque white rectangle.
+pub fn font_mask(rgba:&mut [u8]){
+    if rgba.is_empty()||rgba.len()%4!=0{return;}
+    let alpha=rgba.chunks_exact(4).any(|p|p[3]!=255);
+    let gray=rgba.chunks_exact(4).all(|p|p[0]==p[1]&&p[1]==p[2]);
+    if !alpha&&!gray{return;}
+    for p in rgba.chunks_exact_mut(4){
+        if !alpha{p[3]=p[0];}
+        p[0]=255;p[1]=255;p[2]=255;
+    }
+}
+/// Prioritize required small shared resources, then base menu/HUD and panels,
+/// before optional sequence frames. Budget stays owned by the loader.
+pub fn texture_priority(critical:bool,base:bool,panel:bool,sequence:bool)->u8{
+    if critical{0}else if base{1}else if panel{2}else if sequence{3}else{4}
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn opaque_font_uses_luminance_as_mask(){
+        let mut p=[0,0,0,255,128,128,128,255,255,255,255,255];font_mask(&mut p);
+        assert_eq!(p,[255,255,255,0,255,255,255,128,255,255,255,255]);
+        let mut p=[40,50,60,100];font_mask(&mut p);assert_eq!(p,[255,255,255,100]);
+    }
+    #[test]fn required_textures_precede_optional_sequences(){assert!(texture_priority(true,false,false,false)<texture_priority(false,true,false,false));assert!(texture_priority(false,false,true,false)<texture_priority(false,false,false,true));}
     #[test]fn projected_16_9(){assert_eq!(project(Rect{x:20.,y:0.,w:1920.,h:1080.},Rect{x:512.,y:384.,w:100.,h:20.}),Rect{x:980.,y:540.,w:187.5,h:28.125});}
     #[test]fn strip_small_destination(){let r=strip(Rect{x:0.,y:0.,w:10.,h:4.},8.,12.);assert_eq!(r[0].w,4.);assert!(r[1].w.abs()<0.0001);assert!((r[2].x-4.).abs()<0.0001);}
     #[test]fn slider_clamps_and_snaps(){assert_eq!(slider_value(52.,0.,100.,0.,1.,0.1),Some(0.5));assert_eq!(slider_value(200.,0.,100.,0.,1.,0.1),Some(1.));assert!(slider_value(0.,0.,0.,0.,1.,0.1).is_none());}

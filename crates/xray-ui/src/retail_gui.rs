@@ -81,7 +81,8 @@ impl Skin{
         let Some(s)=self.catalog.sprites.get("retail_cursor")else{return false;};let Some((tex,w,h))=self.images.get(&s.texture)else{return false;};let crop=self.catalog.layouts.values().flat_map(|l|l.pictures.iter()).find(|p|p.reference.contains("ui_ani_cursor")).and_then(|p|p.animation).and_then(|a|a.crop(s.rect?,ctx.input(|i|i.time),*w,*h)).or(s.rect);
         let Some(u)=uv(crop,*w,*h)else{return false;};
         let Some(pos)=ctx.pointer_hover_pos()else{return false;};ctx.set_cursor_icon(egui::CursorIcon::None);
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("retail_cursor"))).image(tex.id(),egui::Rect::from_min_size(pos,Vec2::splat(40.*ctx.screen_rect().height()/768.)),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
+        let size=self.layout("ui_cursor",ctx.screen_rect()).and_then(|l|l.pictures.iter().find(|p|p.reference.contains("cursor")).map(|p|Vec2::new(p.rect.w,p.rect.h))).filter(|s|s.x>=4.&&s.x<=128.&&s.y>=4.&&s.y<=128.).unwrap_or(Vec2::splat(40.));
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("retail_cursor"))).image(tex.id(),egui::Rect::from_min_size(pos,size*(ctx.screen_rect().height()/768.)),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
     }
     pub fn map(&self,ui:&mut egui::Ui,m:&Model,size:Vec2)->bool{
         let Some(map)=&self.catalog.map else{return false;};let Some((tex,w,h))=self.images.get(&map.texture)else{return false;};let Some([u,v])=map.position(m.position)else{return false;};
@@ -497,19 +498,20 @@ impl Skin{
             }
         }
         let zone=self.layout("zone_map",ctx.screen_rect());
-        let radar=zone.and_then(|z|z.anchor("level_frame")).filter(|r|r.w>=16.&&r.h>=16.).or_else(||layout.hud_anchor(&["minimap","minimap_rect","map_area","map_frame","zone_map"]));
-        let radar_rect=radar.map(|r|place(canvas,r)).unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
-        let radar_size=radar_rect.width().min(radar_rect.height());
-        let radar_rect=egui::Rect::from_center_size(radar_rect.center(),Vec2::splat(radar_size));
+        let zone_canvas=zone.map(|z|fitted_canvas(ctx.screen_rect(),z)).unwrap_or(canvas);
+        let radar_rect=zone.and_then(|z|z.scoped_anchor("minimap","level_frame").or_else(||z.anchor("level_frame"))).filter(|r|r.w>=16.&&r.h>=16.).map(|r|place(zone_canvas,r))
+            .or_else(||layout.hud_anchor(&["minimap","minimap_rect","map_area","map_frame","zone_map"]).map(|r|place(canvas,r)))
+            .unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
+        // Keep authored frame extent, including non-square XML variants.
         // Some authored map frames are opaque. Paint the frame first so the
         // actual map cannot disappear underneath its background.
-        if let Some(z)=zone{if let Some(pic)=z.hud_picture(&["background"]){if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}}}
+        if let Some(z)=zone{if let Some(pic)=z.scoped_picture("minimap","background").or_else(||z.hud_picture(&["background"])){if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(zone_canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}}}
         let radar_ready=self.hud_radar(&painter,radar_rect,m,language);
         if radar_ready{
             if let Some(z)=zone{
-                if let Some(pic)=z.hud_picture(&["compass"]).filter(|p|p.rect.w>=8.&&p.rect.h>=8.){
+                if let Some(pic)=z.scoped_picture("minimap","compass").or_else(||z.hud_picture(&["compass"])).filter(|p|p.rect.w>=8.&&p.rect.h>=8.){
                     if let Some((t,uv))=self.picture(pic){
-                        let r=place(canvas,pic.rect);let center=r.center();let (s,c)=(-m.yaw).sin_cos();
+                        let r=place(zone_canvas,pic.rect);let center=r.center();let (s,c)=(-m.yaw).sin_cos();
                         let mut mesh=egui::Mesh::with_texture(t.id());
                         for (pos,uv) in [(r.left_top(),uv.left_top()),(r.right_top(),uv.right_top()),(r.right_bottom(),uv.right_bottom()),(r.left_bottom(),uv.left_bottom())]{
                             let d=pos-center;mesh.vertices.push(egui::epaint::Vertex{pos:center+Vec2::new(c*d.x-s*d.y,s*d.x+c*d.y),uv,color:Color32::from_white_alpha(pic.opacity)});
@@ -517,11 +519,11 @@ impl Skin{
                         mesh.indices.extend_from_slice(&[0,1,2,0,2,3]);painter.add(egui::Shape::mesh(mesh));
                     }
                 }
-                if let Some(pic)=z.hud_picture(&["center"]){if let Some((t,uv))=self.picture(pic){
-                    let r=egui::Rect::from_center_size(radar_rect.center(),place(canvas,pic.rect).size());
+                if let Some(pic)=z.scoped_picture("minimap","center").or_else(||z.hud_picture(&["center"])){if let Some((t,uv))=self.picture(pic){
+                    let r=egui::Rect::from_center_size(radar_rect.center(),place(zone_canvas,pic.rect).size());
                     painter.image(t.id(),r,uv,Color32::WHITE);
                 }}
-                if let Some(r)=z.anchor("clock_wnd"){self.hud_text(&painter,place(canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
+                if let Some(r)=z.scoped_anchor("minimap","clock_wnd").or_else(||z.anchor("clock_wnd")){self.hud_text(&painter,place(zone_canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
             }else if let Some((t,uv))=layout.hud_picture(&["map_frame","minimap_frame"]).and_then(|p|self.picture(p)){painter.image(t.id(),radar_rect,uv,Color32::WHITE);}
         }
         for (names,value) in [(&["clock","time","clock_value","static_clock"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60)),(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity))]{
@@ -631,12 +633,13 @@ impl Skin{
         p.order.retain(|id|m.rows.iter().any(|r|r.id==*id));for r in &m.rows{if !p.order.contains(&r.id){p.order.push(r.id);}}
         if p.partner.is_some_and(|id|!m.partners.iter().any(|v|v.id==id)){p.partner=None;p.partner_selected=None;p.drag=None;}
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(22,25,20))).show(ctx,|ui|{
-            for pic in l.pictures.iter().filter(|pic|pic.rect.w>=220.&&pic.rect.h>=100.&&!pic.name.contains("hint")&&!pic.name.contains("trade")&&!pic.name.contains("upgrade")&&!pic.name.contains("deadbody")){
+            let partner=m.partners.iter().find(|v|Some(v.id)==p.partner);
+            let trade=partner.is_some_and(|v|v.trader);let container=partner.is_some_and(|v|!v.trader);
+            for pic in l.pictures.iter().filter(|pic|pic.rect.w>=220.&&pic.rect.h>=100.&&l.inventory_art_visible(pic,trade,container)){
                 if let Some((t,uv))=self.picture(pic){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
             }
             let top=place(canvas,Rect{x:12.,y:18.,w:312.,h:98.});
             ui.allocate_ui_at_rect(top,|ui|{ui.set_clip_rect(top);p.partner_controls(ui,m,&mut actions);});
-            let partner=m.partners.iter().find(|v|Some(v.id)==p.partner);
             let player_spec=if partner.is_some_and(|v|v.trader){l.inventory_grid(&["dragdrop_actor_trade_bag"]).unwrap_or(bag)}else{bag};
             let player_area=place(canvas,player_spec.rect);
             let released_player=self.inventory_cells(ui,player_area,player_spec,&m.rows,&p.order,&mut p.selected,&mut p.drag,"player");
@@ -757,7 +760,13 @@ impl Skin{
                 ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));p.dialogue_log(ui,m,area.height());});
                 let area=place(canvas,choices);
                 ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);egui::ScrollArea::vertical().id_source("retail_questions").max_height(area.height()).show(ui,|ui|{
-                    for (id,line) in &m.choices{if ui.add(egui::Button::new(line).wrap(true)).clicked(){actions.push(Action::Choose(id.clone()));}}
+                    for (index,(id,line)) in m.choices.iter().enumerate(){
+                        let width=ui.available_width().max(1.);let label=format!("{}. {}",index+1,line);
+                        // Preserve multiline wrapping and accessible input, but avoid
+                        // the temporary filled button chrome.
+                        let response=ui.add_sized([width,24.],egui::Button::new(label).wrap(true).frame(false));
+                        if response.clicked(){actions.push(Action::Choose(id.clone()));}
+                    }
                     if m.choices.is_empty(){ui.label(tr("No available replies","Нет доступных реплик"));}
                     if !p.status.is_empty(){ui.label(&p.status);}
                 });});
@@ -770,14 +779,18 @@ impl Skin{
                 for pic in l.pictures.iter().filter(|pic|matches!(pic.name.as_str(),"background_static"|"noice_static"|"caption_static"|"anim_static")){
                     if let Some((t,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
                 }
-                if let Some(r)=l.anchor("eptTasks"){if self.dialog_button(ui,l,"eptTasks",place(canvas,r),&loc("pda_btn_quests",tr("Tasks","Задания")),true,p.pda_tab==0){p.pda_tab=0;}}
-                if let Some(r)=l.anchor("eptMap"){if self.dialog_button(ui,l,"eptMap",place(canvas,r),&loc("pda_btn_map",tr("Map","Карта")),true,p.pda_tab==1){p.pda_tab=1;}}
-                let tabs=place(canvas,Rect{x:55.,y:49.,w:790.,h:36.});
-                ui.allocate_ui_at_rect(tabs,|ui|{ui.horizontal_wrapped(|ui|{
-                    ui.selectable_value(&mut p.pda_tab,0,tr("Tasks","Задания"));
-                    ui.selectable_value(&mut p.pda_tab,1,tr("Map","Карта"));
-                    ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
-                });});
+                let task_tab=l.scoped_anchor("tab","eptTasks").or_else(||l.anchor("eptTasks"));
+                let map_tab=l.scoped_anchor("tab","eptMap").or_else(||l.anchor("eptMap"));
+                if let (Some(task),Some(map))=(task_tab,map_tab){
+                    if self.dialog_button(ui,l,"eptTasks",place(canvas,task),&loc("pda_btn_quests",tr("Tasks","Задания")),true,p.pda_tab==0){p.pda_tab=0;}
+                    if self.dialog_button(ui,l,"eptMap",place(canvas,map),&loc("pda_btn_map",tr("Map","Карта")),true,p.pda_tab==1){p.pda_tab=1;}
+                }else{
+                    let tabs=place(canvas,Rect{x:55.,y:49.,w:790.,h:36.});
+                    ui.allocate_ui_at_rect(tabs,|ui|{ui.horizontal_wrapped(|ui|{
+                        ui.selectable_value(&mut p.pda_tab,0,tr("Tasks","Задания"));
+                        ui.selectable_value(&mut p.pda_tab,1,tr("Map","Карта"));
+                    });});
+                }
                 let area=if p.pda_tab==1{
                     if let Some(t)=task_layout{
                         // The map frame is a sibling of the authored subwindow.

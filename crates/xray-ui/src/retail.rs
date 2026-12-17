@@ -1,6 +1,7 @@
 //! Read-only layout and atlas interpretation for original UI assets.
 use std::collections::{BTreeMap,BTreeSet};
 use roxmltree::{Document,Node};
+mod tree;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Rect{pub x:f32,pub y:f32,pub w:f32,pub h:f32}
@@ -472,6 +473,7 @@ impl Layout{
     }
     pub fn menu_rows(&self,page:&str,count:usize)->Vec<Rect>{
         if count==0{return vec![];}
+        if let Some(rows)=self.explicit_menu_rows(page).filter(|r|r.len()==count){return rows;}
         let h=self.page_styles.get(page).and_then(|s|s.height).unwrap_or(self.row_height).max(10.);
         let gap=self.page_styles.get(page).and_then(|s|s.spacing).unwrap_or(self.row_gap);
         let need=h*count as f32+gap*count.saturating_sub(1) as f32;
@@ -535,12 +537,7 @@ impl Layout{
     // Main-dialog controls are attached to the dialog by retail scripts, not
     // necessarily nested in its XML node.
     pub fn dialog_anchor(&self,name:&str)->Option<Rect>{
-        let r=self.anchor(name)?;
-        let d=self.anchor("dialog")?;
-        let node=self.nodes.iter().find(|n|n.name==name)?;
-        let mut parent=node.parent;
-        while let Some(i)=parent{let n=self.nodes.get(i)?;if n.name=="dialog"{return Some(r);}parent=n.parent;}
-        Some(Rect{x:r.x+d.x,y:r.y+d.y,..r})
+        self.attached_geometry(name,"dialog")
     }
 }
 #[cfg(test)]
@@ -611,11 +608,7 @@ impl Layout{
         Some(r)
     }
     pub fn attached_anchor(&self,name:&str,parent:&str)->Option<Rect>{
-        let r=self.anchor(name)?;
-        let index=self.nodes.iter().position(|n|n.name==name&&n.rect.is_some())?;
-        if self.node_within(index,parent){return Some(r);}
-        let p=self.anchor(parent)?;
-        Some(Rect{x:r.x+p.x,y:r.y+p.y,..r})
+        self.attached_geometry(name,parent)
     }
 }
 #[cfg(test)]
@@ -648,7 +641,9 @@ pub fn action_sounds(text:&str)->Result<BTreeMap<String,String>,String>{
 }
 pub fn canvas_size(width:f32,height:f32,wide:bool)->[f32;2]{
     if !width.is_finite()||!height.is_finite()||width<=0.||height<=0.{return [0.;2];}
-    let aspect=if wide{16./9.}else{4./3.};
+    // Wide authored layouts use the actual aspect between 16:10 and 16:9.
+    // Outside that range, retain a bounded fitted canvas.
+    let aspect=if wide{(width/height).clamp(16./10.,16./9.)}else{4./3.};
     [width.min(height*aspect),height.min(width/aspect)]
 }
 #[cfg(test)]
@@ -658,6 +653,7 @@ mod stability_055_tests{
         let l=parse_layout("pda","<anim_static x='0' y='0' width='32' height='32' frames='16' duration='1000' columns='8' frame_width='32' frame_height='32'><texture>ui/test</texture></anim_static>").unwrap();
         let p=&l.pictures[0];let a=p.animation.unwrap();assert_eq!(a.duration,1.);assert_eq!(a.crop(p.crop.unwrap(),0.5,256,64).unwrap().y,32.);
     }
+    #[test]fn aspect_fit_16_10_uses_full_viewport(){assert_eq!(canvas_size(1600.,1000.,true),[1600.,1000.]);}
     #[test]fn aspect_fit_does_not_stretch_ultrawide(){assert_eq!(canvas_size(2560.,1080.,true),[1920.,1080.]);assert_eq!(canvas_size(1920.,1080.,false),[1440.,1080.]);assert_eq!(canvas_size(800.,1200.,false),[800.,600.]);}
     #[test]fn sound_whitelist(){let a=action_sounds("<action_sounds><snd_open>interface/inv_open</snd_open><snd_close>../bad</snd_close><unknown>other</unknown></action_sounds>").unwrap();assert_eq!(a.len(),1);}
 }

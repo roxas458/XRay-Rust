@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.69.0 — Native Original GUI, HUD & Interface Architecture (widget geometry foundation)
+
+- Resolve scoped authored windows, use explicit menu rows where present, correct 16:10 fitting and minimap transforms, remove duplicate PDA tabs, select inventory mode backgrounds, prioritize core textures and handle opaque grayscale font masks. Seven tests added; not run. [UI migration notes](gui-0690.md).
+
 ## 0.68.0 — Native Quest System & Original Campaign Runtime (task lifecycle foundation)
 
 - Import supported CoP task condlists and actions, preserve ambiguous/unsupported task metadata without executing it, atomically commit terminal states and static money rewards, resolve exact live NPC targets and guard native task transitions in Lua. Four tests added; not run. [Quest migration notes](quest-0680.md).
