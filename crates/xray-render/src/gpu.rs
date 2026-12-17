@@ -368,14 +368,14 @@ impl State {
         };
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let mut sky_index=None;
-        let mut sky_tint=[0.;3];let mut sky_blend=0.;let mut hemi_color=[0.;3];
+        let mut sky_tint=[0.;3];let mut sky_blend=0.;let mut hemi_color=[0.;3];let mut sun_shafts=0.;
         let sky_forward=self.forward();
         let atmospheric=std::env::var("XRAY_ATMOSPHERE").as_deref()==Ok("1");
         let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
         let camera_pos=if self.free{self.eye}else{eye};
         let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         if let Some(e)=self.environment.as_mut(){
-            e.set_observer(self.eye.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;hemi_color=s.hemi;
+            e.set_observer(self.eye.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;hemi_color=s.hemi;sun_shafts=s.sun_shafts;
             if self.free{sky_index=self.sky.as_ref().and_then(|sky|sky.prepare(&self.queue,s,sky_forward,aspect,self.wind_time,atmospheric));}
             // The authored sky color is a multiplier, so use a neutral sky base.
             clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
@@ -405,7 +405,12 @@ impl State {
         data[32]=if std::env::var("XRAY_IBL").as_deref()==Ok("1"){1.}else{0.};
         data[33]=if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){1.}else{0.};
         data[34]=if pair.is_some_and(|(a,b)|a==b){1.}else{0.};
+        // Experimental fidelity paths preserve the previous baseline unless explicitly requested.
+        static SHAFTS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        static RETAIL_LIGHTING:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        data[35]=if *SHAFTS.get_or_init(||std::env::var("XRAY_SUN_SHAFTS").as_deref()==Ok("1")){sun_shafts}else{0.};
         data[36..39].copy_from_slice(&hemi_color);
+        data[39]=if *RETAIL_LIGHTING.get_or_init(||std::env::var("XRAY_RETAIL_LIGHTING").as_deref()==Ok("1")){1.}else{0.};
         let probes=if data[33]>0.5{self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()))}else{[[[0f32;4];2];8]};
         self.queue.write_buffer(&self.probes,0,bytemuck::cast_slice(&probes));
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));

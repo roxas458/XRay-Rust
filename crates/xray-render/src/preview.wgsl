@@ -356,7 +356,12 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
         
         let ambient=probe_ambient(position);
         let hemisphere=atmosphere.hemi.rgb*(0.35+0.65*clamp(normal.y*0.5+0.5,0.0,1.0))*ao;
-        let indirect=(ambient+hemisphere)*contact_ao;
+        let retail_lighting=atmosphere.hemi.w>0.5;
+        let baked=clamp(ao,0.0,1.0);
+        // Keep local/direct illumination independent from the baked
+        // hemisphere term; modulated ambient avoids bright indoor leaks.
+        let ambient_factor=select(1.0,0.25+0.75*baked,retail_lighting);
+        let indirect=(ambient*ambient_factor+hemisphere)*contact_ao;
         let visibility=sun_visibility(position,sun);
         let to_eye=atmosphere.eye.xyz-position;
         let view_dir=to_eye/max(length(to_eye),0.0001);
@@ -378,7 +383,20 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
         let sky_reflection=reflect(-view_dir,select(-normal,normal,dot(normal,view_dir)>=0.0));
         
         let fresnel=0.04+0.96*pow(1.0-clamp(facing,0.0,1.0),5.0);
-        rgb=rgb*(1.0-wet*0.25)+environment_color(sky_reflection)*shine*fresnel*(0.12+wet*0.28)*contact_ao;
+        if retail_lighting&&profile.x>0.5{
+            let metal=clamp(profile.x,0.0,1.0);
+            let f0=mix(vec3<f32>(0.04),albedo,metal);
+            let f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-clamp(facing,0.0,1.0),5.0);
+            let rough=legacy_roughness(gloss,profile.y);
+            let reflected=environment_lod(sky_reflection,rough);
+            // Separate tinted specular from the diffuse response; this is
+            // an independent legacy approximation, not the retail LUT.
+            rgb=albedo*(indirect+local+atmosphere.sun.rgb*sun*sun_access*mix(0.18,1.0,visibility))*(1.0-metal*0.65);
+            rgb+=f*atmosphere.sun.rgb*highlight*sun_access*mix(0.18,1.0,visibility);
+            rgb+=reflected*f*(0.15+0.5*shine)*baked*contact_ao;
+        }else{
+            rgb=rgb*(1.0-wet*0.25)+environment_color(sky_reflection)*shine*fresnel*(0.12+wet*0.28)*contact_ao;
+        }
         if atmosphere.controls.x>0.5{
             let n=select(-normal,normal,dot(normal,view_dir)>=0.0);
             let rough=mix(mix(legacy_roughness(gloss,profile.y),0.24,wet),0.08,puddle);
@@ -413,13 +431,44 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
     }
     return rgb;
 }
+// Authored weather intensity controls a bounded shadowed near-volume integral.
+// The extra term is independent of the existing fog approximation. Only
+// points covered by active sun maps contribute, preventing unshadowed leaks
+// outside the cascade coverage. Eight midpoint samples, no new GPU targets.
+fn sun_shafts(position:vec3<f32>)->vec3<f32>{
+    if atmosphere.gi.w<=0.0||atmosphere.distance.w<0.5||shadow.layers[0].settings.x<0.5{return vec3<f32>(0.0);}
+    let delta=position-atmosphere.eye.xyz;
+    let distance=length(delta);
+    if distance<0.01{return vec3<f32>(0.0);}
+    let ray=delta/distance;let sun=-normalize(atmosphere.direction.xyz);
+    if sun.y<=0.02{return vec3<f32>(0.0);}
+    let phase=pow(max(dot(ray,sun),0.0),6.0);
+    if phase<0.001{return vec3<f32>(0.0);}
+    let path=min(distance,48.0);
+    var sum=0.0;
+    for(var i=0u;i<8u;i+=1u){
+        let t=(f32(i)+0.5)*path/8.0;
+        let p=atmosphere.eye.xyz+ray*t;
+        var coverage=0.0;
+        for(var j=0u;j<3u;j+=1u){
+            let layer=shadow.layers[j];
+            if layer.settings.x<0.5{continue;}
+            let sc=layer.matrix*vec4<f32>(p,1.0);
+            let edge=min(1.0-abs(sc.x),1.0-abs(sc.y));
+            if sc.z>=0.0&&sc.z<=1.0{coverage=max(coverage,smoothstep(0.0,0.16,edge));}
+        }
+        if coverage>0.0{sum+=coverage*sun_visibility(p,1.0)*exp(-t/64.0);}
+    }
+    return atmosphere.sun.rgb*phase*(sum/8.0)*(1.0-exp(-path/32.0))*atmosphere.gi.w*0.18*(1.0-atmosphere.distance.z*0.7);
+}
 // Bounded height-dependent optical depth and four shadowed scattering samples.
 // The observer-relative height profile is an approximation, not retail fog volumes.
 fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     let start=atmosphere.distance.x;let finish=max(start+1.0,atmosphere.distance.y);
     let linear_fog=clamp((max(depth,0.0)-start)/(finish-start),0.0,1.0);
     let base=select(linear_fog*atmosphere.fog.w,linear_fog,atmosphere.distance.w>0.5);
-    if atmosphere.eye.w<0.5||atmosphere.distance.w<0.5{return mix(rgb,atmosphere.fog.rgb,base);}
+    let shafts=sun_shafts(position);
+    if atmosphere.eye.w<0.5||atmosphere.distance.w<0.5{return mix(rgb,atmosphere.fog.rgb,base)+shafts;}
     let delta=position-atmosphere.eye.xyz;
     let distance=length(delta);
     let ray=delta/max(distance,0.0001);
@@ -444,7 +493,7 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     let aerosol=pow(max(mu,0.0),8.0);
     let phase=molecular+0.76*aerosol;
     let scattering=atmosphere.sun.rgb*phase*lit/max(optical,0.001)*extinction*0.28*(1.0-atmosphere.distance.z*0.7);
-    return mix(rgb,atmosphere.fog.rgb,fog)+scattering;
+    return mix(rgb,atmosphere.fog.rgb,fog)+scattering+shafts;
 }
 fn water_normal_at(v:Out)->vec3<f32>{
     let t=atmosphere.direction.w;

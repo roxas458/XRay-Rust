@@ -55,7 +55,7 @@ impl Installation{
                 }
             }
             keys.push(Keyframe{time:d.time as f32,sky_texture:d.sky_texture,clouds_texture:d.clouds_texture,clouds:d.clouds_color,sky:d.sky_color,fog:d.fog_color,fog_density:d.fog_density,fog_distance:d.fog_distance,
-                ambient:[d.ambient_color[0],d.ambient_color[1],d.ambient_color[2]],hemi:[d.hemi_color[0],d.hemi_color[1],d.hemi_color[2]],sun:d.sun_color,direction:d.sun_direction.unwrap_or([0.,-1.,0.]),rain:d.rain_density,sounds});
+                ambient:[d.ambient_color[0],d.ambient_color[1],d.ambient_color[2]],hemi:[d.hemi_color[0],d.hemi_color[1],d.hemi_color[2]],sun:d.sun_color,direction:d.sun_direction.unwrap_or([0.,-1.,0.]),rain:d.rain_density,sun_shafts:d.sun_shafts_intensity,sounds});
         }
         Cycle::new(name.into(),keys)
     }
