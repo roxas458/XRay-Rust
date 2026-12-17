@@ -18,7 +18,7 @@ pub fn check()->Result<(),String>{
     campaign.validate_task_plans();
     let mut story=Story::default();story.install_info_disables(campaign.info_disables.clone());story.set_info("waiting",true)?;
     let program=Program{modules:vec![
-        Source{name:"intro".into(),bytes:b"local h=helper; function start() assert(h.ok and db.actor:id()==42 and db.actor:canonical_id()==3); xray.give_info('ready') end; function status(id) if id=='sample_task' and xray.has_info('ready') and xray.item_count('sample')==1 then return 'complete' end end".to_vec()},
+        Source{name:"intro".into(),bytes:b"local h=helper; function start() assert(h.ok and db.actor:id()==42 and db.actor:canonical_id()==3); xray.give_info('ready') end; function status(id) if id=='sample_task' and xray.has_info('ready') and xray.inventory_count('sample')==1 then return 'complete' end end".to_vec()},
         Source{name:"helper".into(),bytes:b"return {ok=true}".to_vec()}
     ],entry:"intro.start".into()};
     let mut vm=SessionVm::new()?;vm.set_inventory_snapshot(&inventory);
