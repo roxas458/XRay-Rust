@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.4 — Resource Residency & Memory Stability
+
+- Correct retained staging accounting, reclaim unused high-resolution textures under pressure, limit promotions, validate archive response content and preserve previous vegetation on invalid refresh. Three regression fixtures; build and measurements deferred for consolidated validation. [Notes](stability-0804.md).
+
 ## 0.80.3 — Consolidated Loading & Runtime Stability
 
 - Reuse parsed OMF across models by resolved asset identity, bound legacy frame allocation before baking, share level chunk parsing and skip optional diagnostic reads during session startup. Harden DDS record integrity and save NPC roster checks. Two added regression fixtures and extended cache test; build and retail validation deferred for consolidated testing. [Notes](stability-0803.md).

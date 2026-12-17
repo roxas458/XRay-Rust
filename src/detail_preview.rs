@@ -8,7 +8,7 @@ pub fn create(install:&Installation,level:&str,quality:Quality,remaining:usize)-
     let mut bend_bounds=BTreeMap::new();
     for (id,m) in data.models.iter().enumerate(){
         let Some(path)=m.as_ref().and_then(|m|m.texture.as_deref()) else{continue;};
-        let Ok(t)=install.read(path,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)).and_then(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},128)) else{continue;};
+        let Ok(t)=install.decoded_texture(path,0).and_then(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},128)) else{continue;};
         if texture_bytes+t.rgba.len()>4*1024*1024||texture_bytes+t.rgba.len()>budget/3{continue;}
         let Some(model)=m.as_ref() else{continue;};
         let min_y=model.positions.iter().map(|v|v[1]).fold(f32::INFINITY,f32::min);
@@ -21,7 +21,7 @@ pub fn create(install:&Installation,level:&str,quality:Quality,remaining:usize)-
         let plants=data.sample(session.player.feet,radius,count)?;
         let mut groups=BTreeMap::<usize,(Vec<Vertex>,Vec<u32>)>::new();let mut geometry=0usize;
         for p in &plants{
-            let Some(m)=data.models[p.model].as_ref() else{continue;};
+            let Some(m)=data.models.get(p.model).and_then(Option::as_ref) else{continue;};
             let Some(&(min_y,height))=bend_bounds.get(&p.model) else{continue;};
             let cost=m.positions.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4;
             if geometry+cost>budget.saturating_sub(texture_bytes){break;}
@@ -40,7 +40,7 @@ pub fn create(install:&Installation,level:&str,quality:Quality,remaining:usize)-
         }
         let mut meshes=Vec::new();
         for (id,(vertices,indices)) in groups{
-            let t=&textures[&id];
+            let Some(t)=textures.get(&id)else{continue;};
             let m=Mesh{vertices,indices,material:Material{name:format!("grass:{id}"),texture:Texture{width:t.width,height:t.height,rgba:t.rgba.clone()},mode:DrawMode::Cutout(96)}};
             m.validate()?;meshes.push(m);
         }

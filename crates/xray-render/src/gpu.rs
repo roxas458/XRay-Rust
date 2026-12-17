@@ -181,7 +181,9 @@ impl State {
             payload.indices+=(m.indices.len()*4) as u64;
             payload.uniforms+=48;
             let t=m.material.texture;
-            let (t,source)=if stream_enabled&&matches!(m.material.mode,crate::DrawMode::Opaque)&&m.material.name.parse::<usize>().is_ok(){streaming::stage(t,&mut staging_bytes)}else{(t,None)};
+            let archive_path=scene.archive.as_ref().and_then(|a|a.path(&m.material.name)).map(str::to_owned);
+            let dynamic=animation.is_some()||live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()))||inventory.as_ref().is_some_and(|i|i.owns_mesh(meshes.len()));
+            let (t,source)=if stream_enabled&&!dynamic&&matches!(m.material.mode,crate::DrawMode::Opaque)&&m.material.name.parse::<usize>().is_ok(){streaming::stage(t,&mut staging_bytes,archive_path.is_some())}else{(t,None)};
             if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
             use std::hash::{Hash,Hasher};
@@ -214,7 +216,6 @@ impl State {
             let live_mesh=live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()));
             let usage=wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST|if live_mesh{wgpu::BufferUsages::STORAGE}else{wgpu::BufferUsages::empty()};
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage});
-            let dynamic=animation.is_some()||live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()))||inventory.as_ref().is_some_and(|i|i.owns_mesh(meshes.len()));
             let mut index_data=m.indices;
             let count=index_data.len() as u32;
             let bounds=visibility::Bounds::from_vertices(&m.vertices);
@@ -225,7 +226,6 @@ impl State {
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
             let sectors=scene.mesh_sectors.remove(&meshes.len()).unwrap_or_default();
-            let archive_path=scene.archive.as_ref().and_then(|a|a.path(&m.material.name)).map(str::to_owned);
             let stream=source.map(|source|streaming::Entry::new(source,archive_path,texture.clone(),properties.clamped));
             meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor,facet_cache:std::cell::Cell::new(None)});
         }
@@ -715,7 +715,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                     if let Some(l)=state.live.as_ref(){println!("XRAY_NPC_VISIBILITY: online={}; allocated_slots={}; visible_slots={}",l.sim.agents.iter().filter(|a|a.online).count(),l.visuals.len(),l.visuals.iter().filter(|a|state.meshes.get(a.first).is_some_and(|m|!m.hidden)).count());}
 
                                     println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; shadow_triangles={shadow_triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
-                                    println!("XRAY_STREAM: resident={}; resident_bytes={}; uploaded_bytes={}; evicted={}; archive_loaded={}; archive_failed={}",state.stream_stats.resident,state.stream_stats.bytes,state.stream_stats.uploaded,state.stream_stats.evicted,state.stream_stats.archive_loaded,state.stream_stats.archive_failed);
+                                    println!("XRAY_STREAM: resident={}; resident_bytes={}; uploaded_bytes={}; evicted={}; archive_loaded={}; archive_failed={}; pressure_evicted={}; staged_bytes={}; promotions={}",state.stream_stats.resident,state.stream_stats.bytes,state.stream_stats.uploaded,state.stream_stats.evicted,state.stream_stats.archive_loaded,state.stream_stats.archive_failed,state.stream_stats.pressure_evicted,state.stream_stats.staged_bytes,state.stream_stats.promotions);
                                     if let Some(timer)=state.gpu_timer.as_ref(){println!("XRAY_GPU_TIME: samples={}; last_scene_ms={:?}; mean_scene_ms={:?}",timer.samples(),timer.last_ms(),timer.mean_ms());}
                                     println!("XRAY_HOM_RUNTIME: candidates={}; hidden_batches={}; cpu_visibility_ms={:.2}",state.hom_stats.0,state.hom_stats.1,state.hom_stats.2);
                                     println!("XRAY_PORTAL_RUNTIME: enabled={}; sector={:?}; reachable={}/{}",state.portal_enabled,state.portal_stats.0,state.portal_stats.1,state.portal_stats.2);

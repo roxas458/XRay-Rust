@@ -1,0 +1,11 @@
+# 0.80.4 — Resource Residency & Memory Stability
+
+Source stabilization, no automatic dispatch. Experimental streaming remains disabled by default.
+
+- Archive-backed diffuse entries release the prepared source immediately; do not charge their source bytes against the 16 MiB retained RAM staging limit. Non-archive entries remain bounded. Do not stream dynamic meshes. Keep the existing 8 MiB high-resolution residency and 1 MiB upload-per-frame limits; additionally cap successful promotions to four per frame.
+- Ordinary eviction retains the three-second grace period. Under pressure, reclaim oldest unused high-resolution entries only when their combined bytes can admit a candidate. Needed entries are not evicted by pressure. Coarse textures remain available. Account separately for resident, uploaded, staged, pressure-evicted and promotion counts in XRAY_STREAM. These are logical payload counts, not total driver allocations.
+- Verify archive response dimensions, byte cost and session-local content fingerprint against prepared pixels, rejecting changed/mismatched sources and preserving coarse texture. Noncryptographic fingerprint is for consistency, not authentication. A scene treats its mounted resources as immutable; no live mod reload. Streaming uploads still generate mips on the render thread. Archive results arriving outside the needed range or budget can be discarded and requested again.
+- Vegetation refresh rejects nonfinite input, invalid batch bounds and textures before replacement; previous region survives validation failure. Reuse installation DDS cache for detail textures, skip missing model/texture indices rather than panic. Saturate mip size estimates on extreme dimensions.
+- Three regression fixtures added: archive staging accounting, admission pressure and texture content identity. Tests not run. No measured improvement in FPS, RAM or VRAM yet. True distant-NPC streaming and asynchronous GPU creation remain future work.
+
+Consolidated validation: default fresh session, then separately XRAY_TEXTURE_STREAM=1 and XRAY_ARCHIVE_STREAM=1 with same route; compare XRAY_STREAM fields, XRAY_PERF, visual fidelity and grass refresh. Do not enable experimental options by default before testing. Last confirmed Windows build 0.80.1. Accumulate changes for one final build.

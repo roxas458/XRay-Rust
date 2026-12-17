@@ -3,7 +3,7 @@
 use crate::Texture;
 pub fn cost(w:u32,h:u32)->usize{
     let (mut w,mut h)=(w,h);let mut sum=0usize;
-    while w>1||h>1{w=(w/2).max(1);h=(h/2).max(1);sum=sum.saturating_add(w as usize*h as usize*4);}
+    while w>1||h>1{w=(w/2).max(1);h=(h/2).max(1);sum=sum.saturating_add((w as usize).saturating_mul(h as usize).saturating_mul(4));}
     sum
 }
 pub fn chain(base:&Texture)->Result<Vec<Texture>,String>{chain_budgeted(base,usize::MAX)}

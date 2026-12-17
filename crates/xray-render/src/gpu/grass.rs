@@ -10,19 +10,22 @@ impl GrassStream{
     pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None}}
     pub(super) fn set_first(&mut self,first:usize){self.first=first;}
     pub(super) fn advance(&mut self,dt:f32,session:&Session,meshes:&mut Vec<GpuMesh>,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler){
+        if !dt.is_finite()||dt<0.||!self.distance.is_finite()||self.distance<=0.{return;}
         self.cooldown=(self.cooldown-dt).max(0.);
-        let feet=session.player.feet;
+        let feet=session.player.feet;if feet.iter().any(|v|!v.is_finite()){return;}
         if self.cooldown>0.||self.last.is_some_and(|p|!needs_refresh(p,feet,self.distance)){return;}
         self.cooldown=0.75;
         let started=std::time::Instant::now();
         let data=match (self.build)(session){Ok(m)=>m,Err(e)=>{eprintln!("XRAY_GRASS: {e}");self.cooldown=5.;return;}};
-        if self.first+data.len()>4096{return;}
+        if self.first>meshes.len()||self.first.saturating_add(data.len())>4096{self.cooldown=5.;return;}
+        // Validate the complete replacement before allocating GPU resources.
+        // Keep the previous grass region on a failed rebuild.
+        if data.iter().any(|m|m.validate().is_err()||m.material.texture.width>device.limits().max_texture_dimension_2d||m.material.texture.height>device.limits().max_texture_dimension_2d){self.cooldown=5.;return;}
         let flat=self.flat.get_or_insert_with(||Arc::new(super::upload_normal(device,queue,&crate::normal::flat()))).clone();
         let normal_view=flat.create_view(&Default::default());
         let mut next=Vec::with_capacity(data.len());
         let mut triangles=0usize;
         for m in data{
-            if m.validate().is_err(){continue;}
             let name=m.material.name;let t=m.material.texture;
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
             let texture=self.textures.entry(name.clone()).or_insert_with(||{
