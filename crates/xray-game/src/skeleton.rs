@@ -170,12 +170,17 @@ impl Rig{
         let mut roots=self.parents.iter().enumerate().filter(|(_,p)|p.is_none());
         let (i,_)=roots.next()?;roots.next().is_none().then_some(i)
     }
-    pub fn root_speed(&self,clip:&BoneClip,seconds:f32)->Option<f32>{
+    /// Raw net horizontal root speed for diagnostics, including in-place clips.
+    /// No locomotion eligibility inferred from this number alone.
+    pub fn measured_root_speed(&self,clip:&BoneClip,seconds:f32)->Option<f32>{
         if !seconds.is_finite()||seconds<=0.||clip.frames.len()<2{return None;}
         let i=self.single_root()?;
         let d=clip.frames.last()?.get(i)?.translation-clip.frames.first()?.get(i)?.translation;
         let speed=Vec3::new(d.x,0.,d.z).length()/seconds;
-        (speed.is_finite()&&(0.1..=12.).contains(&speed)).then_some(speed)
+        speed.is_finite().then_some(speed)
+    }
+    pub fn root_speed(&self,clip:&BoneClip,seconds:f32)->Option<f32>{
+        self.measured_root_speed(clip,seconds).filter(|s|(0.1..=12.).contains(s))
     }
     /// Measure cumulative yaw from sampled root orientations; reject nearly
     /// vertical forward axes. Diagnostic metadata, not world-space rotation.
@@ -395,6 +400,12 @@ mod tests{
         let row=BonePhysics{bone:0,mass:2.,center_of_mass:[0.;3],shape:BoneShape::Sphere{center:[0.;3],radius:0.1}};
         let mut bad=row.clone();bad.bone=99;let mut bad_size=row.clone();bad_size.shape=BoneShape::Sphere{center:[0.;3],radius:f32::NAN};
         let rig=rig().with_physics(vec![bad,bad_size,row.clone(),row]);assert_eq!(rig.physics_shapes().len(),1);
+    }
+    #[test]fn in_place_root_speed_is_diagnostic_not_locomotion(){
+        let r=rig();let pose=r.bind_pose();let clip=BoneClip{frames:vec![pose.clone(),pose]};
+        assert_eq!(r.measured_root_speed(&clip,1.),Some(0.));
+        assert_eq!(r.root_speed(&clip,1.),None);
+        assert!(r.root_curve(&clip,1.).is_none());
     }
     #[test]fn root_yaw_measures_short_turn(){
         let r=rig();let start=r.bind_pose();let mut end=start.clone();

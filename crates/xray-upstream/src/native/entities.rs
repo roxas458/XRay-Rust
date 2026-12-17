@@ -250,6 +250,19 @@ impl Installation{
                         }
                     }
                 }
+                if matches!(key.as_str(),"auto-walk"|"auto-run"){
+                    if let Some((clip,seconds))=clips.get(key){
+                        let measured=rig.measured_root_speed(clip,*seconds);
+                        let range=if key=="auto-walk"{0.5..=2.5}else{2.5..=6.};
+                        let reason=if d.flags&(1<<5)==0{"no_rootmover_flag"}
+                            else if measured.is_none(){"missing_root_samples"}
+                            else if meta.root_speed.is_none(){"in_place_or_speed_outside_limits"}
+                            else if !meta.root_speed.is_some_and(|s|range.contains(&s)){"navigation_speed_outside_limits"}
+                            else if meta.root_curve.is_none(){"mean_speed_only_curve_rejected_or_budget"}
+                            else{"curve_ready"};
+                        println!("XRAY_ROOT_CLIP: model={path}; slot={key}; motion={name}; flags=0x{:08x}; measured_speed={measured:?}; samples={}; status={reason}",d.flags,clip.frames.len());
+                    }
+                }
                 metadata.insert(key.clone(),meta);
                 // Original FX targets a bone subtree; cycle targets a partition.
                 // NoMix and auto-selected base cycles keep their previous path.
@@ -263,6 +276,10 @@ impl Installation{
                 }
             }
             if seen.len()==sources.len(){break;}
+        }
+        for key in ["auto-walk","auto-run"]{
+            if !clips.contains_key(key){println!("XRAY_ROOT_CLIP: model={path}; slot={key}; status=clip_missing_or_rejected");}
+            else if !metadata.contains_key(key){println!("XRAY_ROOT_CLIP: model={path}; slot={key}; status=definition_unresolved");}
         }
         Ok(SkeletalModel{rig,clips,bytes,masks,metadata})
     }

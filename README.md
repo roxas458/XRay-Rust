@@ -317,4 +317,4 @@ Kinematic Rapier bodies with attached NPC capsules, bounded vertical sweeps, val
 
 ## 0.41.1 — Coordinate System Fix & Retail Runtime Stability
 
-Left-handed camera/projection in original world coordinates; aligned movement, sky basis, shadow projection, radar and audio listener. Main menu version follows the crate version. See [runtime notes](docs/runtime-0411.md). Manual Windows validation only.
+Left-handed camera/projection in original world coordinates; aligned movement, sky basis, shadow projection, radar and audio listener. Main menu version follows the crate version. Root-motion selection diagnostics distinguish missing clips, flags, displacement and curve eligibility. See [runtime notes](docs/runtime-0411.md). Manual Windows validation only.
