@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.74.0-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.75.0-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.74.0:** Native A-Life switching policy with authored distance thresholds, unambiguous smart-terrain startup/home resolution and job conflict handling. Full population simulation and original campaign remain incomplete. 0.71–0.74 require compilation and retail validation. [Migration notes](docs/alife-0740.md).
+> **Development status — 0.75.0:** Selected Lua namespace loading, packet-aware actor/NPC lookup and table-backed actor binder integration. Full original Lua class/API and campaign compatibility remain incomplete. 0.71–0.75 require compilation and retail validation. [Migration notes](docs/lua-0750.md).
 
 ## Features
 
@@ -138,7 +138,7 @@ Built with Rust, wgpu/WGSL, Rapier, Lua bindings, Kira and egui. The optional na
 | Core resource and gameplay architecture | Experimental implementation |
 | Modern rendering & lighting (0.42–0.49) | Experimental implementation |
 | Retail UI reconstruction (0.50–0.55) | Integrated in source |
-| Windows 0.74.0 compilation & retail testing | Next priority |
+| Windows 0.75.0 compilation & retail testing | Next priority |
 | Full campaign compatibility and remaining gameplay mechanics | In development |
 | Additional games and platforms | Planned |
 

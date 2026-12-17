@@ -232,7 +232,9 @@ impl Installation{
             use xray_script::lua::persistent::{name,literal_dependencies};
             if !name(module){return Err("invalid campaign module name".into());}
             if done.contains(module){return Ok(());}
-            if visiting.len()+done.len()>=32||!visiting.insert(module.to_owned()){return Err("module dependency cycle or budget".into());}
+            if visiting.contains(module){return Ok(());}
+            if visiting.len()+done.len()>=32{return Err("module dependency budget".into());}
+            visiting.insert(module.to_owned());
             let logical=format!("scripts\\{module}.script");
             let mut matches=catalog.scripts.iter().filter(|p|norm(p)==norm(&logical));
             let path=matches.next().ok_or_else(||format!("mounted module not found: {module}"))?;
@@ -242,6 +244,9 @@ impl Installation{
             visiting.remove(module);done.insert(module.to_owned());sources.push(Source{name:module.to_owned(),bytes});Ok(())
         }
         for module in modules.split(',').map(str::trim){visit(self,&catalog,module,&mut sources,&mut visiting,&mut done,&mut total)?;}
+        // The entry module is a root even when it was omitted from the explicit list.
+        let (entry_module,_)=xray_script::lua::persistent::callback(entry.trim()).ok_or("invalid campaign entry")?;
+        visit(self,&catalog,entry_module,&mut sources,&mut visiting,&mut done,&mut total)?;
         let program=Program{modules:sources,entry:entry.trim().to_owned()};program.validate()?;Ok(program)
     }
 }

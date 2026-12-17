@@ -6,6 +6,8 @@ struct Bound{key:RegistryKey,elapsed:f32}
 #[derive(Default)]
 pub(super) struct Binders{
     live:BTreeMap<u32,Bound>,
+    actor:Option<(xray_game::objects::ObjectId,String,Bound)>,
+    actor_declined:Option<(xray_game::objects::ObjectId,String)>,
     declined:BTreeSet<u32>,
     cursor:Option<u32>,
 }
@@ -15,12 +17,11 @@ fn method<'lua>(table:&Table<'lua>,name:&str)->Result<Option<Function<'lua>>,Str
     }
 }
 impl SessionVm{
-    fn binder_factory(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],npc:&Npc)->Result<Option<RegistryKey>,String>{
+    fn binder_factory(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],key:ObjectKey,canonical:xray_game::objects::ObjectId,section:&str,legacy_id:Option<u32>)->Result<Option<RegistryKey>,String>{
         self.prepare(story,campaign,npcs,feet,true)?;
         let result=(||->Result<Option<RegistryKey>,String>{
-            let canonical=campaign.objects.npc(npc.id).ok_or("NPC has no canonical identity")?;
-            self.context.borrow_mut().binding_target=Some(npc.id);
-            let owner=self.lua.create_userdata(GameObject{key:ObjectKey::Npc(npc.id),context:self.context.clone()}).map_err(err)?;
+            self.context.borrow_mut().binding_target=Some(key);
+            let owner=self.lua.create_userdata(GameObject{key,context:self.context.clone()}).map_err(err)?;
             let returned=self.function(path)?.call::<_,Value>(owner).map_err(err)?;
             let attached=self.context.borrow_mut().pending_binder.take();
             self.context.borrow_mut().binding_target=None;
@@ -31,13 +32,14 @@ impl SessionVm{
                 _=>return Err("factory must attach or return exactly one binder table".into()),
             };
             let instance:Table=self.lua.registry_value(&key).map_err(err)?;
-            if let Some(f)=method(&instance,"reload")?{f.call::<_,()>((instance.clone(),npc.section.as_str())).map_err(err)?;}
+            if let Some(f)=method(&instance,"reload")?{f.call::<_,()>((instance.clone(),section)).map_err(err)?;}
             if let Some(f)=method(&instance,"reinit")?{f.call::<_,()>(instance.clone()).map_err(err)?;}
             if let Some(f)=method(&instance,"net_spawn")?{
                 // Read-only by convention: detached metadata, not a CSE_Abstract.
                 let spawn=self.lua.create_table().map_err(err)?;
-                spawn.set("id",npc.id).map_err(err)?;spawn.set("canonical_id",canonical.encoded()).map_err(err)?;
-                spawn.set("section",npc.section.as_str()).map_err(err)?;
+                spawn.set("id",legacy_id).map_err(err)?;spawn.set("canonical_id",canonical.encoded()).map_err(err)?;
+                spawn.set("packet_id",self.context.borrow().packet_id(key)).map_err(err)?;
+                spawn.set("section",section).map_err(err)?;
                 match f.call::<_,Value>((instance.clone(),spawn)).map_err(err)?{
                     Value::Boolean(true)=>{},Value::Boolean(false)=>return Ok(None),
                     _=>return Err("net_spawn must return a boolean".into()),
@@ -67,6 +69,30 @@ impl SessionVm{
 }
 impl Binders{
     pub(super) fn tick(&mut self,vm:&mut SessionVm,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],dt:f32)->Result<(),String>{
+        // Actor is not an A-Life NPC and must not consume NPC admission slots.
+        let desired_actor=campaign.actor_binding.as_ref().and_then(|path|{
+            let id=campaign.objects.unique_root_actor()?;let record=campaign.objects.record(id)?;
+            Some((id,path.as_str(),record))
+        });
+        if self.actor.as_ref().is_some_and(|(id,path,_)|!desired_actor.is_some_and(|(next,p,_)|*id==next&&path.as_str()==p)){
+            let (_,_,b)=self.actor.take().unwrap();vm.binder_call(&b.key,"net_destroy",None,story,campaign,npcs,feet)?;vm.lua.remove_registry_value(b.key).map_err(err)?;
+        }
+        if self.actor_declined.as_ref().is_some_and(|(id,path)|!desired_actor.is_some_and(|(next,p,_)|*id==next&&path.as_str()==p)){self.actor_declined=None;}
+        if let Some((id,path,record))=desired_actor{
+            if self.actor.is_none()&&self.actor_declined.is_none(){
+                let packet=record.packet_id.filter(|p|campaign.objects.packet(*p)==Some(id)).map(u32::from);
+                if vm.has_callback(path){
+                    match vm.binder_factory(path,story,campaign,npcs,feet,ObjectKey::Actor,id,&record.section,packet)?{
+                        Some(key)=>{self.actor=Some((id,path.to_owned(),Bound{key,elapsed:0.}));println!("XRAY_ACTOR_BINDER: net_spawn; factory={path}");},
+                        None=>{self.actor_declined=Some((id,path.to_owned()));eprintln!("XRAY_ACTOR_BINDER_SKIP: declined {path}");}
+                    }
+                }else{self.actor_declined=Some((id,path.to_owned()));eprintln!("XRAY_ACTOR_BINDER_SKIP: unloaded callback {path}");}
+            }
+        }
+        if let Some((_,_,b))=self.actor.as_mut(){
+            b.elapsed=(b.elapsed+dt).min(1.);
+            if b.elapsed>=0.1{let ms=(b.elapsed*1000.).round() as u32;b.elapsed=0.;vm.binder_call(&b.key,"update",Some(ms),story,campaign,npcs,feet)?;}
+        }
         // Snapshot reconciliation: offline release precedes new admissions.
         let desired=npcs.iter().filter(|n|n.online&&campaign.objects.npc(n.id).is_some()&&campaign.npc_bindings.contains_key(&n.id)).map(|n|(n.id,n)).collect::<BTreeMap<_,_>>();
         self.declined.retain(|id|desired.contains_key(id));
@@ -85,7 +111,8 @@ impl Binders{
             if !vm.has_callback(path){
                 self.declined.insert(id);eprintln!("XRAY_SCRIPT_BINDER_SKIP: npc={id}; unloaded callback {path}");continue;
             }
-            match vm.binder_factory(path,story,campaign,npcs,feet,npc)?{
+            let canonical=campaign.objects.npc(id).ok_or("NPC has no canonical identity")?;
+            match vm.binder_factory(path,story,campaign,npcs,feet,ObjectKey::Npc(id),canonical,&npc.section,Some(id))?{
                 Some(key)=>{self.live.insert(id,Bound{key,elapsed:0.});println!("XRAY_SCRIPT_BINDER: npc={id}; net_spawn; factory={path}");},
                 None=>{self.declined.insert(id);eprintln!("XRAY_SCRIPT_BINDER_SKIP: npc={id}; no instance or spawn declined");}
             }
@@ -133,6 +160,23 @@ mod tests{
         npc.online=false;vm.binder_tick(&mut story,&campaign,&[npc.clone()],[0.;3],0.1).unwrap();
         assert!(story.has("destroyed"));assert!(vm.binders.live.is_empty());
         npc.online=true;vm.binder_tick(&mut story,&campaign,&[npc],[0.;3],0.1).unwrap();assert_eq!(vm.binders.live.len(),1);
+    }
+    #[test]fn actor_binder_runs_without_npcs_and_destroys_on_unbind(){
+        use xray_game::objects::{SpawnRow,Class};
+        let code=br#"function start() end
+            function bind(o)
+                assert(o:server_id()==42)
+                o:bind_object({reload=function(self,s) assert(s=='actor') end,
+                  net_spawn=function(self,p) assert(p.id==42 and p.canonical_id==3); xray.give_info('actor_spawn'); return true end,
+                  update=function(self,ms) xray.give_info('actor_update') end,
+                  net_destroy=function(self) xray.give_info('actor_destroy') end})
+            end"#;
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:code.to_vec()}],entry:"intro.start".into()};
+        let mut campaign=Runtime::default();campaign.actor_binding=Some("intro.bind".into());
+        campaign.objects=std::sync::Arc::new(Catalog::from_rows([SpawnRow{index:3,packet_id:42,spawn_id:1,parent_packet:None,story_id:None,section:"actor".into(),name:"actor".into(),class:Class::Actor}]).unwrap());
+        let mut s=Story::default();let mut vm=SessionVm::new().unwrap();vm.load_program(&p,&s,&campaign,&[],[0.;3]).unwrap();
+        vm.binder_tick(&mut s,&campaign,&[],[0.;3],0.1).unwrap();assert!(s.has("actor_spawn")&&s.has("actor_update"));
+        campaign.actor_binding=None;vm.binder_tick(&mut s,&campaign,&[],[0.;3],0.1).unwrap();assert!(s.has("actor_destroy"));assert!(vm.binders.actor.is_none());
     }
     #[test]fn declined_spawn_does_not_commit(){
         let code=b"function start() end; function bind(o) return {net_spawn=function(self,p) xray.give_info('bad'); return false end} end";

@@ -38,6 +38,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.story_objects=data.story_objects;
         campaign.story_npcs=data.simulation.story_npcs.clone();
         campaign.npc_bindings=data.npc_bindings;
+        campaign.actor_binding=data.actor_binding;
         inv.validate_object_catalog(&mut data.objects)?;
         if let Some(actor)=data.objects.unique_root_actor().and_then(|id|data.objects.record(id)){
             match install.actor_condition(&actor.section){

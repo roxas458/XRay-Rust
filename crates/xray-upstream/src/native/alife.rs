@@ -11,7 +11,7 @@ pub struct AlifeData{
     pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
     pub zones:std::collections::BTreeMap<String,xray_script::campaign::Zone>,
     pub npc_profiles:std::collections::BTreeMap<u32,(String,String)>,
-    pub npc_bindings:std::collections::BTreeMap<u32,String>,
+    pub npc_bindings:std::collections::BTreeMap<u32,String>,pub actor_binding:Option<String>,
     pub story_objects:std::collections::BTreeMap<u32,xray_script::campaign::StoryObject>,
 }
 fn list(value:&str)->Vec<String>{value.split(',').map(|s|s.trim().trim_matches('"')).filter(|s|!s.is_empty()).map(str::to_owned).take(16).collect()}
@@ -372,7 +372,9 @@ impl Installation{
             Some((a.seed.id,binding.to_owned()))
         }).collect::<std::collections::BTreeMap<_,_>>();
         println!("XRAY_SCRIPT_BINDINGS: declared_npcs={}; modules={}",npc_bindings.len(),npc_bindings.values().filter_map(|p|xray_script::lua::persistent::callback(p).map(|(m,_)|m)).collect::<std::collections::BTreeSet<_>>().len());
-        Ok(AlifeData{game,simulation,level_id,objects,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,npc_bindings,story_objects})
+        let actor_binding=objects.unique_root_actor().and_then(|id|objects.record(id)).and_then(|r|field(&r.section,"script_binding")).map(|v|v.trim().trim_matches('"').to_owned()).filter(|v|xray_script::lua::persistent::callback(v).is_some());
+        println!("XRAY_ACTOR_SCRIPT_BINDING: {:?}",actor_binding);
+        Ok(AlifeData{game,simulation,level_id,objects,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,npc_bindings,actor_binding,story_objects})
     }
 }
 #[cfg(test)]

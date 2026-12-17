@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.75.0 — Native Lua API & Original Script Engine Architecture (namespace and binder foundation)
+
+- Selected namespace loader with recursive lookup/cycle checks, byte-oriented literal dependency scanning, actor binder from authored script_binding, and packet-aware level/alife lookup. Five regression fixtures added; compilation and retail validation pending. [Migration notes](lua-0750.md).
+
 ## 0.74.0 — Native A-Life Simulator & Original Smart Terrain Architecture (switching and allocation)
 
 - Authored switch distance/factor from resolved LTX, deterministic switch transitions, separated online collision proxies and offline graph movement, conflict-aware startup terrain/home and job resolution. Six regression fixtures; compilation and retail validation pending. [Migration notes](alife-0740.md).

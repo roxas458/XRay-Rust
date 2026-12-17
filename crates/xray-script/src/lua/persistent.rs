@@ -5,6 +5,7 @@ use crate::{Story,TaskState,campaign::{Runtime,StoryObject}};
 use std::{cell::{Cell,RefCell},rc::Rc,collections::{BTreeMap,BTreeSet}};
 use mlua::{Lua,Value,Table,Function,HookTriggers,ChunkMode,UserData,UserDataMethods,RegistryKey};
 mod binder;
+mod modules;
 
 #[derive(Clone,Debug)]
 pub struct Source{pub name:String,pub bytes:Vec<u8>}
@@ -36,7 +37,7 @@ impl Program{
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
     npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,catalog:std::sync::Arc<xray_game::objects::Catalog>,declared_info:std::sync::Arc<BTreeSet<String>>,feet:[f32;3],writable:bool,
-    binding_target:Option<u32>,pending_binder:Option<RegistryKey>,native_tasks:BTreeSet<String>,
+    binding_target:Option<ObjectKey>,pending_binder:Option<RegistryKey>,native_tasks:BTreeSet<String>,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
@@ -48,28 +49,46 @@ impl Context{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
     }
 }
-#[derive(Clone,Copy)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum ObjectKey{Actor,Npc(u32),Story(u32)}
+impl Context{
+    fn canonical(&self,key:ObjectKey)->Option<xray_game::objects::ObjectId>{
+        match key{ObjectKey::Actor=>self.catalog.unique_root_actor(),ObjectKey::Npc(id)=>self.catalog.npc(id),ObjectKey::Story(id)=>self.catalog.story(id)}
+    }
+    fn packet_id(&self,key:ObjectKey)->Option<u16>{
+        let id=self.canonical(key)?;let packet=self.catalog.record(id)?.packet_id?;
+        (self.catalog.packet(packet)==Some(id)).then_some(packet)
+    }
+    /// Retail lookup uses packet IDs, not generated simulation indices.
+    /// Empty catalogs retain the existing synthetic diagnostic fixture API.
+    fn packet_key(&self,id:u32,online:bool)->Option<ObjectKey>{
+        if self.catalog.is_empty(){return self.npcs.get(&id).filter(|n|!online||n.online).map(|_|ObjectKey::Npc(id));}
+        let canonical=self.catalog.packet(u16::try_from(id).ok()?)?;
+        if self.catalog.unique_root_actor()==Some(canonical){return Some(ObjectKey::Actor);}
+        self.npcs.values().find(|n|(!online||n.online)&&self.catalog.npc(n.id)==Some(canonical)).map(|n|ObjectKey::Npc(n.id))
+    }
+}
 struct GameObject{key:ObjectKey,context:Rc<RefCell<Context>>}
 impl UserData for GameObject{
     fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
         methods.add_method("id",|_,this,()|match this.key{
-            ObjectKey::Actor=>{let c=this.context.borrow();c.catalog.unique_root_actor().and_then(|id|c.catalog.record(id)).and_then(|r|r.packet_id).filter(|&id|c.catalog.packet(id)==c.catalog.unique_root_actor()).map(u32::from).ok_or_else(||runtime("actor packet ID unavailable"))},
+            ObjectKey::Actor=>this.context.borrow().packet_id(this.key).map(u32::from).ok_or_else(||runtime("actor packet ID unavailable")),
             ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).map(|_|id).ok_or_else(||runtime("NPC no longer registered")),
             _=>Err(runtime("native object id unavailable")),
         });
         // Table-backed subset of CScriptGameObject::bind_object.
         // Only the active factory may attach one instance to its own NPC.
         methods.add_method("bind_object",|lua,this,instance:Table|{
-            let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC binder only"));};
+            if matches!(this.key,ObjectKey::Story(_)){return Err(runtime("story record cannot attach a binder"));}
             let mut c=this.context.borrow_mut();
-            if c.binding_target!=Some(id)||c.pending_binder.is_some(){return Err(runtime("binder attachment outside factory or duplicate binding"));}
+            if c.binding_target!=Some(this.key)||c.pending_binder.is_some(){return Err(runtime("binder attachment outside factory or duplicate binding"));}
             c.pending_binder=Some(lua.create_registry_value(instance)?);Ok(())
         });
         methods.add_method("canonical_id",|_,this,()|{
             let c=this.context.borrow();
-            Ok(match this.key{ObjectKey::Actor=>c.catalog.unique_root_actor().map(|v|v.encoded()),ObjectKey::Npc(id)=>c.catalog.npc(id).map(|v|v.encoded()),_=>None})
+            Ok(c.canonical(this.key).map(|v|v.encoded()))
         });
+        methods.add_method("server_id",|_,this,()|Ok(this.context.borrow().packet_id(this.key)));
         methods.add_method("registered",|_,this,()|{
             let c=this.context.borrow();Ok(match this.key{ObjectKey::Actor=>true,ObjectKey::Npc(id)=>c.npcs.contains_key(&id),ObjectKey::Story(id)=>c.objects.contains_key(&id)})
         });
@@ -137,8 +156,8 @@ struct AlifeView(Rc<RefCell<Context>>);
 impl UserData for AlifeView{
     fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
         methods.add_method("object",|lua,this,id:u32|{
-            if !this.0.borrow().npcs.contains_key(&id){return Ok(None);}
-            Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:this.0.clone()})?))
+            let Some(key)=this.0.borrow().packet_key(id,false)else{return Ok(None);};
+            Ok(Some(lua.create_userdata(GameObject{key,context:this.0.clone()})?))
         });
         methods.add_method("story_object",|lua,this,id:u32|{
             if !this.0.borrow().objects.contains_key(&id){return Ok(None);}
@@ -147,7 +166,7 @@ impl UserData for AlifeView{
     }
 }
 pub struct SessionVm{
-    lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,loaded:BTreeSet<String>,failed:bool,
+    lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,modules:Rc<RefCell<modules::Modules>>,failed:bool,
     binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,inventory_owners:Rc<RefCell<(Option<u32>,BTreeMap<u64,xray_game::inventory::Owner>)>>,
 }
 impl SessionVm{
@@ -232,12 +251,12 @@ impl SessionVm{
             if state!=TaskState::Active&&c.native_tasks.contains(&id){return Err(runtime("native-managed task must finish through authored conditions"));}
             c.story.set_task(&id,state).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
-        // Original API name; only session-local imported NPC IDs are
-        // supported. This is not a full native 16-bit server object registry.
+        // Original packet lookup for the supported actor and NPC classes.
+        // Generated simulation IDs remain accessible via xray.game_object.
         let level=lua.create_table().map_err(err)?;
         let c=context.clone();level.set("object_by_id",lua.create_function(move |lua,id:u32|{
-            if !c.borrow().npcs.get(&id).is_some_and(|n|n.online){return Ok(None);}
-            Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?))
+            let Some(key)=c.borrow().packet_key(id,true)else{return Ok(None);};
+            Ok(Some(lua.create_userdata(GameObject{key,context:c.clone()})?))
         }).map_err(err)?).map_err(err)?;
         lua.globals().set("level",level).map_err(err)?;
         lua.globals().set("xray",api).map_err(err)?;
@@ -246,46 +265,34 @@ impl SessionVm{
         lua.globals().set("db",db).map_err(err)?;
         let c=context.clone();lua.globals().set("alife",lua.create_function(move |lua,()|lua.create_userdata(AlifeView(c.clone()))).map_err(err)?).map_err(err)?;
         lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
-        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false,binders:Default::default(),inventory_counts,inventory_owners})
+        Ok(Self{lua,context,steps,modules:Default::default(),failed:false,binders:Default::default(),inventory_counts,inventory_owners})
     }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
         if self.failed{return Err("Lua session disabled after callback failure".into());}
         if feet.iter().any(|v|!v.is_finite()){return Err("invalid actor position".into());}
         *self.context.borrow_mut()=Context::new(story,campaign,npcs,feet,writable);self.steps.set(0);Ok(())
     }
-    fn load_one(&mut self,source:&Source)->Result<(),String>{
-        if self.loaded.contains(&source.name){return Err("module already loaded".into());}
-        self.steps.set(0);
-        let result=(||->Result<(),String>{
-            let env=self.lua.create_table().map_err(err)?;
-            let mt=self.lua.create_table().map_err(err)?;
-            mt.set("__index",self.lua.globals()).map_err(err)?;env.set_metatable(Some(mt));
-            // Namespace declarations and module-local state persist in this environment.
-            let value=self.lua.load(source.bytes.as_slice()).set_name(source.name.as_str()).set_mode(ChunkMode::Text).set_environment(env.clone()).eval::<Value>().map_err(err)?;
-            let table=match value{Value::Nil=>env,Value::Table(t)=>t,_=>return Err("module must return a table or no value".into())};
-            self.lua.globals().set(source.name.as_str(),table).map_err(err)?;
-            Ok(())
-        })();
-        if result.is_err(){self.failed=true;}else{self.loaded.insert(source.name.clone());}
-        result
-    }
     fn function(&self,path:&str)->Result<Function<'_>,String>{
         let (module,fun)=callback(path).ok_or("invalid callback name")?;
-        if !self.loaded.contains(module){return Err("module not loaded".into());}
+        if !self.modules.borrow().loaded(module){return Err("module not loaded".into());}
         let table:Table=self.lua.globals().raw_get(module).map_err(err)?;
         table.raw_get::<_,Function>(fun).map_err(err)
     }
     /// Module initialization is read-only with respect to game story state.
     pub fn load_program(&mut self,program:&Program,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3])->Result<(),String>{
         program.validate()?;self.prepare(story,campaign,npcs,feet,false)?;
-        let allowed=program.modules.iter().map(|m|m.name.clone()).collect::<BTreeSet<_>>();
-        self.lua.globals().set("require",self.lua.create_function(move |lua,id:String|{
-            if !allowed.contains(&id){return Err(runtime("unselected module"));}
-            let value:Value=lua.globals().raw_get(id.as_str())?;
-            match value{Value::Table(t)=>Ok(t),_=>Err(runtime("module dependency not loaded"))}
-        }).map_err(err)?).map_err(err)?;
-        for source in &program.modules{self.load_one(source)?;}
-        Ok(())
+        if self.modules.borrow().loaded(program.modules[0].name.as_str()){return Err("program already initialized".into());}
+        self.modules=Rc::new(RefCell::new(modules::Modules::from_program(program)));
+        let result=(||->Result<(),String>{
+            modules::install(&self.lua,&self.modules).map_err(err)?;
+            for source in &program.modules{
+                self.steps.set(0);
+                modules::load(&self.lua,&self.modules,&source.name).map_err(err)?;
+            }
+            Ok(())
+        })();
+        if result.is_err(){self.failed=true;}
+        result
     }
     /// Call an explicitly named initializer once per saved campaign. Failed
     /// calls discard native story writes and disable this VM (Lua locals cannot roll back).
@@ -430,23 +437,36 @@ mod tests{
 }
 
 // Narrow literal require discovery. No arbitrary host module access.
-pub fn literal_dependencies(bytes:&[u8])->Vec<String>{
-    let Ok(s)=std::str::from_utf8(bytes)else{return Vec::new();};
-    let b=s.as_bytes();let mut i=0;let mut out=Vec::new();
+pub fn literal_dependencies(b:&[u8])->Vec<String>{
+    // Scan ASCII identifiers directly: Cyrillic comments in retail scripts
+    // are not necessarily UTF-8. Skip quoted and Lua long-bracket literals.
+    fn long_end(b:&[u8],i:usize)->Option<usize>{
+        if b.get(i)!=Some(&b'['){return None;}
+        let mut j=i+1;while b.get(j)==Some(&b'='){j+=1;}
+        if b.get(j)!=Some(&b'['){return None;}
+        let eq=j-i-1;j+=1;
+        while j<b.len(){
+            if b[j]==b']'&&b.get(j+1..j+1+eq).is_some_and(|s|s.iter().all(|v|*v==b'='))&&b.get(j+1+eq)==Some(&b']'){return Some(j+eq+2);}
+            j+=1;
+        }Some(b.len())
+    }
+    let mut i=0;let mut out=Vec::new();
     while i<b.len(){
-        if b[i..].starts_with(b"--["){return out;}
-        if b[i..].starts_with(b"--"){while i<b.len()&&b[i]!=b'\n'{i+=1;}continue;}
-        if b[i]==b'['&&b.get(i+1).is_some_and(|c|*c==b'['||*c==b'='){return out;}
+        if b[i..].starts_with(b"--"){
+            if let Some(end)=long_end(b,i+2){i=end;}else{while i<b.len()&&b[i]!=b'\n'{i+=1;}}
+            continue;
+        }
+        if let Some(end)=long_end(b,i){i=end;continue;}
         if b[i]==b'\''||b[i]==b'"'{let q=b[i];i+=1;while i<b.len(){let c=b[i];i+=1;if c==q{break;}if c==b'\\'{i=(i+1).min(b.len());}}continue;}
         if b[i].is_ascii_alphabetic()||b[i]==b'_'{
             let start=i;i+=1;while i<b.len()&&(b[i].is_ascii_alphanumeric()||b[i]==b'_'){i+=1;}
-            if &b[start..i]!=b"require"||start>0&&matches!(b[start-1],b'.'|b':'){continue;}
+            if &b[start..i]!=b"require"||start>0&&matches!(b[start-1],b'.'|b':'|b'0'..=b'9'){continue;}
             let mut j=i;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}
             let paren=b.get(j)==Some(&b'(');if paren{j+=1;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}}
             let Some(&q)=b.get(j)else{continue;};if q!=b'\''&&q!=b'"'{continue;}j+=1;let begin=j;
             while j<b.len()&&b[j]!=q&&b[j]!=b'\\'{j+=1;}
             if b.get(j)!=Some(&q){continue;}
-            let id=&s[begin..j];j+=1;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}
+            let Ok(id)=std::str::from_utf8(&b[begin..j])else{continue;};j+=1;while j<b.len()&&b[j].is_ascii_whitespace(){j+=1;}
             if paren&&b.get(j)!=Some(&b')'){continue;}
             if name(id)&&!out.iter().any(|v|v==id){out.push(id.to_owned());}
             continue;
@@ -456,6 +476,9 @@ pub fn literal_dependencies(bytes:&[u8])->Vec<String>{
 #[cfg(test)]
 mod integration_tests{
     use super::*;
+    #[test]fn dependencies_survive_legacy_encoding_and_long_comments(){
+        assert_eq!(literal_dependencies(b"--\xff\n--[=[ require('fake') ]=]\nlocal s=[[require('bad')]]; require('real')"),vec!["real"]);
+    }
     #[test]fn literal_requires(){assert_eq!(literal_dependencies(b"-- require('fake')\nlocal x=require('one'); require \"two\"; local s=\"require('bad')\""),vec!["one","two"]);}
     #[test]fn lua_object_record_reports_live_owner_without_rewriting_origin(){
         use xray_game::{objects::{Catalog,SpawnRow,Class},inventory::{Inventory,ItemDef,Owner}};
@@ -489,6 +512,27 @@ mod integration_tests{
         let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() end; function tick(dt) db.actor:give_info_portion('bad'); error('failed') end".to_vec()}],entry:"intro.start".into()};
         let r=Runtime::default();let mut s=Story::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();
         assert!(v.update("intro.tick",&mut s,&r,&[],[0.;3],0.25).is_err());assert!(!s.has("bad"));
+    }
+    #[test]fn namespace_dependencies_load_before_declared_order(){
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"local a=helper; local b=require('helper'); assert(a==b); function start() assert(a.ok); xray.give_info('ready') end".to_vec()},Source{name:"helper".into(),bytes:b"return {ok=true}".to_vec()}],entry:"intro.start".into()};
+        let mut s=Story::default();let r=Runtime::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert!(s.has("ready"));
+    }
+    #[test]fn cyclic_namespaces_and_unselected_require_fail(){
+        for helper in [b"local a=intro; return {}".as_slice(),b"require('not_selected'); return {}".as_slice()]{
+            let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"local h=helper; function start() end".to_vec()},Source{name:"helper".into(),bytes:helper.to_vec()}],entry:"intro.start".into()};
+            let mut v=SessionVm::new().unwrap();assert!(v.load_program(&p,&Story::default(),&Runtime::default(),&[],[0.;3]).is_err());assert!(v.failed);
+        }
+    }
+    #[test]fn retail_packet_lookup_distinguishes_online_from_offline(){
+        use xray_game::objects::{Catalog,SpawnRow,Class};
+        let row=|index,packet_id,class|SpawnRow{index,packet_id,spawn_id:0,parent_packet:None,story_id:None,section:"npc".into(),name:"npc".into(),class};
+        let mut c=Catalog::from_rows([row(0,42,Class::Actor),row(1,43,Class::Npc),row(2,44,Class::Npc)]).unwrap();
+        c.bind_npc(16,"npc",Some(1),None).unwrap();c.bind_npc(32,"npc",Some(2),None).unwrap();
+        let npc=|id,online|Npc{id,section:"npc".into(),position:[0.;3],online,identity:None,scheme:None,state_age:None};
+        let npcs=[npc(16,true),npc(32,false)];let mut r=Runtime::default();r.objects=std::sync::Arc::new(c);
+        let p=program(b"function start() end; function allowed() return level.object_by_id(42):canonical_id()==0 and level.object_by_id(43):server_id()==43 and level.object_by_id(44)==nil and alife():object(44):canonical_id()==2 and level.object_by_id(16)==nil end");
+        let s=Story::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&npcs,[0.;3]).unwrap();assert!(v.predicate("intro.allowed",&s,&r,&npcs,[0.;3]).unwrap());
     }
     #[test]fn require_selected_dependency(){
         let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=true}".to_vec()},Source{name:"intro".into(),bytes:b"local h=require('helper'); function start() assert(h.ok); db.actor:give_info_portion('ready') end".to_vec()}],entry:"intro.start".into()};
