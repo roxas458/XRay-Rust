@@ -357,3 +357,10 @@ Authored weather sky cubemaps are reused for material reflections and water; no 
 ## 0.48.0 — Native Advanced Materials & Physically Based Lighting
 
 Optional `XRAY_PBR=1` selects GGX/Smith/Schlick direct lighting for sun and local lights with legacy gloss-derived roughness and conservative name-based metallic defaults. `XRAY_WATER_SSR=1` traces water reflections against the shared opaque HDR snapshot. `XRAY_PUDDLES=1` enables procedural wet patches and `XRAY_RAIN_OCCLUSION=1` adds a bounded top-down rain depth pass. See [runtime notes](docs/render-0480.md). Manual Windows validation only.
+
+
+## 0.49.0 — Native Global Illumination & Advanced Environment Lighting
+
+Optional `XRAY_SSGI=1` adds a bounded 12-sample screen-space diffuse bounce using the existing immutable HDR snapshot. `XRAY_IBL=1` with `XRAY_PBR=1` uses linear-light sky face mip filtering and a generated split-sum BRDF LUT. `XRAY_LIGHT_PROBES=1` blends up to eight authored local ambient volumes at surface positions. `XRAY_SSAO_HIGH=1` enables 16 rotated AO samples. Existing XRF lightmap hemisphere input is retained. See [runtime notes](docs/render-0490.md). Windows validation remains manual-only.
+
+Next development milestone: [0.50.0 — original Call of Pripyat main menu and interface reconstruction](docs/ui-0500-roadmap.md).

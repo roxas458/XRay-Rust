@@ -51,5 +51,15 @@ pub(super) fn select_probes(mods:&[LocalEnvironment],p:[f32;3])->[[[f32;4];2];8]
 mod tests{
     use super::*;
     #[test]fn lut_is_finite_and_bounded(){for r in [0.08,0.5,1.]{for nv in [0.001,0.5,1.]{assert!(integrate(nv,r).iter().all(|v|v.is_finite()&&(0.0..=1.0).contains(v)));}}}
+    #[test]fn ambient_probes_filter_and_bound_authored_volumes(){
+        let m=LocalEnvironment{position:[0.;3],radius:10.,power:1.,distance:100.,fog:[0.;3],density:0.,ambient:[0.2,0.3,0.4],sky:[0.;3],hemi:[0.;3],flags:8};
+        let mut ignored=m.clone();ignored.flags=1;
+        let mut far=m.clone();far.position=[100.,0.,0.];
+        let out=select_probes(&[ignored,far,m],[0.;3]);
+        assert_eq!(out[0][0],[0.,0.,0.,10.]);
+        assert_eq!(out[0][1],[0.2,0.3,0.4,1.]);
+        assert_eq!(out[1][0][0],100.);
+        assert_eq!(out[2],[[0.;4];2]);
+    }
     #[test]fn empty_probes_are_disabled(){assert_eq!(select_probes(&[],[0.;3]),[[[0.;4];2];8]);}
 }

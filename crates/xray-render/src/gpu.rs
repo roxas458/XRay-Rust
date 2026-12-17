@@ -350,7 +350,7 @@ impl State {
         data[31]=if std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1"){1.}else{0.};
         data[32]=if std::env::var("XRAY_IBL").as_deref()==Ok("1"){1.}else{0.};
         data[33]=if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){1.}else{0.};
-        let probes=self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()));
+        let probes=if data[33]>0.5{self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()))}else{[[[0f32;4];2];8]};
         self.queue.write_buffer(&self.probes,0,bytemuck::cast_slice(&probes));
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));
         let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
