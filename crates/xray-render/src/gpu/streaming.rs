@@ -22,7 +22,7 @@ impl Entry{
 fn cost(t:&Texture)->usize{t.rgba.len().saturating_add(crate::mip::cost(t.width,t.height))}
 pub(super) fn stage(t:Texture,used:&mut usize)->(Texture,Option<Texture>){
     if t.width.max(t.height)<=64||cost(&t)>PER_FRAME||t.rgba.len()>STAGING.saturating_sub(*used){return (t,None);}
-    let Ok(low)=crate::world::shrink(Texture{width:t.width,height:t.height,rgba:t.rgba.clone()},64)else{return (t,None);};
+    let Ok(low)=crate::world::shrink_ref(&t,64)else{return (t,None);};
     *used+=t.rgba.len();(low,Some(t))
 }
 fn distance(m:&GpuMesh,eye:Vec3)->f32{(m.bounds.center.distance(eye)-m.bounds.radius).max(0.)}

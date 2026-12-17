@@ -13,6 +13,12 @@ pub fn shrink(t:Texture,max_side:u32)->Result<Texture,String>{
     t.validate()?;
     if max_side==0{return Err("zero texture limit".into());}
     if t.width.max(t.height)<=max_side{return Ok(t);}
+    shrink_ref(&t,max_side)
+}
+pub fn shrink_ref(t:&Texture,max_side:u32)->Result<Texture,String>{
+    t.validate()?;
+    if max_side==0{return Err("zero texture limit".into());}
+    if t.width.max(t.height)<=max_side{return Ok(Texture{width:t.width,height:t.height,rgba:t.rgba.clone()});}
     let w=(u64::from(t.width)*u64::from(max_side)/u64::from(t.width.max(t.height))).max(1) as u32;
     let h=(u64::from(t.height)*u64::from(max_side)/u64::from(t.width.max(t.height))).max(1) as u32;
     let mut rgba=Vec::with_capacity((w*h*4) as usize);
@@ -86,6 +92,7 @@ mod tests{
     fn part()->Part{Part{impostor:None,sectors:Vec::new(),vertices:vec![Vertex{position:[0.,0.,0.],uv:[0.,0.],light:1.};3],indices:vec![0,1,2],texture:"x".into(),mode:DrawMode::Opaque,far_indices:None}}
     #[test]fn batches_rebase(){let(s,_)=batch(vec![part(),part()],|_|Ok(Texture::white())).unwrap();assert_eq!(s.meshes[0].indices,[0,1,2,3,4,5]);}
     #[test]fn bad_index(){let mut p=part();p.indices[1]=5;assert!(batch(vec![p],|_|Ok(Texture::white())).is_err());}
+    #[test]fn borrowed_shrink_preserves_source(){let t=Texture{width:128,height:64,rgba:vec![7;128*64*4]};let low=shrink_ref(&t,64).unwrap();assert_eq!((low.width,low.height),(64,32));assert_eq!(t.rgba.len(),128*64*4);assert!(low.rgba.iter().all(|&b|b==7));}
     #[test]fn shrink_preserves_aspect(){let t=shrink(Texture{width:8,height:4,rgba:vec![1;128]},4).unwrap();assert_eq!((t.width,t.height,t.rgba.len()),(4,2,32));}
     #[test]fn path_normalization(){assert_eq!(texture_path("Textures\\A.DDS"),"textures/a.dds");}
 }

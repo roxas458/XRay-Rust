@@ -14,6 +14,7 @@ pub mod grass;
 pub mod sky;
 mod visibility;
 mod advanced_visibility;
+mod gpu_timer;
 mod streaming;
 mod shadow;
 mod rain;
@@ -41,7 +42,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline,hdr_transparent:Option<wgpu::RenderPipeline>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
-    shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,hom:Vec<[[f32;3];3]>,hom_stats:(usize,usize,f64),portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,archive:Option<crate::archive::Client>,submitted:(usize,u64,u64),perf_cull:(u64,f64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
+    shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,hom:Vec<[[f32;3];3]>,hom_stats:(usize,usize,f64),portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,gpu_timer:Option<gpu_timer::Timer>,archive:Option<crate::archive::Client>,submitted:(usize,u64,u64),perf_cull:(u64,f64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{upload_aux(device,queue,t,wgpu::TextureFormat::Rgba8Unorm)}
@@ -78,8 +79,13 @@ impl State {
             compatible_surface:Some(&surface),force_fallback_adapter:false}).await.ok_or("no compatible GPU")?;
         eprintln!("GPU: {:?}",adapter.get_info());
         let info=adapter.get_info();println!("XRAY_GPU_CAPS: backend={:?}; timestamp_query_supported={}; max_buffer_size={}; max_texture_side={}",info.backend,adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),adapter.limits().max_buffer_size,adapter.limits().max_texture_dimension_2d);
-        let (device,queue)=adapter.request_device(&wgpu::DeviceDescriptor{label:Some("XRay GPU"),
-            required_features:wgpu::Features::empty(),required_limits:wgpu::Limits::default().using_resolution(adapter.limits())},None).await.map_err(|e|e.to_string())?;
+        let timestamp=std::env::var("XRAY_GPU_TIMING").as_deref()==Ok("1")&&adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let features=if timestamp{wgpu::Features::TIMESTAMP_QUERY}else{wgpu::Features::empty()};
+        let mut descriptor=wgpu::DeviceDescriptor{label:Some("XRay GPU"),required_features:features,required_limits:wgpu::Limits::default().using_resolution(adapter.limits())};
+        // Keep the existing renderer available if the optional feature cannot be enabled.
+        let (device,queue)=match adapter.request_device(&descriptor,None).await{Ok(pair)=>pair,Err(e) if timestamp=>{eprintln!("XRAY_GPU_TIMING: optional feature unavailable: {e}");descriptor.required_features=wgpu::Features::empty();adapter.request_device(&descriptor,None).await.map_err(|e|e.to_string())?},Err(e)=>return Err(e.to_string())};
+        let gpu_timer=device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(||gpu_timer::Timer::new(&device,&queue));
+        println!("XRAY_GPU_TIMING: enabled={}",gpu_timer.is_some());
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let size=window.inner_size();
         let max_side=device.limits().max_texture_dimension_2d;
@@ -248,7 +254,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&std::env::var("XRAY_PORTAL_CULL").as_deref()==Ok("1"),portal_stats:(None,0,0),stream_stats:Default::default(),archive:scene.archive,submitted:(0,0,0),perf_cull:(0,0.),sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&std::env::var("XRAY_PORTAL_CULL").as_deref()==Ok("1"),portal_stats:(None,0,0),stream_stats:Default::default(),gpu_timer,archive:scene.archive,submitted:(0,0,0),perf_cull:(0,0.),sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -395,6 +401,7 @@ impl State {
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
         let mut enc=self.device.create_command_encoder(&Default::default());
+        let timed=self.gpu_timer.as_mut().is_some_and(|timer|timer.begin(&self.device,&mut enc));
         let sun=Vec3::new(env[2][0],env[2][1],env[2][2]);
         let shadow_vp=self.shadow.prepare(&self.queue,camera_pos,sun,self.wind_time,self.player.is_some()&&env[3][0]+env[3][1]+env[3][2]>0.05);
         let spot=self.shadow.prepare_spot(&self.queue,&lights,self.wind_time);
@@ -454,12 +461,15 @@ impl State {
             self.rain.draw(rain_count,&mut pass,hdr.is_some());
         }
         if let Some(d)=active_deferred{d.finish_post(&mut enc,&self.queue,&view);}
+        if timed{if let Some(timer)=self.gpu_timer.as_ref(){timer.end(&mut enc);}}
         self.submitted=submitted;
         self.perf_cull.0=eligible_triangles.saturating_sub(submitted.1);
         let capture=self.ui.as_mut().and_then(|u|u.capture_slot.take()).and_then(|slot|thumbnail::encode(&self.device,&mut enc,&frame.texture,&self.config).map(|b|(slot,b)));
         let mut commands=Vec::new();
         if let Some(mut ui)=self.ui.take(){commands=ui.frame(self,window,&view,&mut enc);self.ui=Some(ui);}
-        commands.push(enc.finish());self.queue.submit(commands);frame.present();
+        commands.push(enc.finish());self.queue.submit(commands);
+        if timed{if let Some(timer)=self.gpu_timer.as_mut(){timer.submitted();}}
+        frame.present();
         if let Some((slot,capture))=capture{if let Some(b)=thumbnail::read(&self.device,capture){if let Some(u)=self.ui.as_mut(){u.store_thumbnail(slot,&b);}}}
         if let Some(mode)=self.pending_present.take(){if self.config.present_mode!=mode{self.config.present_mode=mode;self.surface.configure(&self.device,&self.config);}}
         self.perf_cull.1=draw_start.elapsed().as_secs_f64()*1000.;
@@ -663,6 +673,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
 
                                     println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; shadow_triangles={shadow_triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
                                     println!("XRAY_STREAM: resident={}; resident_bytes={}; uploaded_bytes={}; evicted={}; archive_loaded={}; archive_failed={}",state.stream_stats.resident,state.stream_stats.bytes,state.stream_stats.uploaded,state.stream_stats.evicted,state.stream_stats.archive_loaded,state.stream_stats.archive_failed);
+                                    if let Some(timer)=state.gpu_timer.as_ref(){println!("XRAY_GPU_TIME: samples={}; last_scene_ms={:?}; mean_scene_ms={:?}",timer.samples(),timer.last_ms(),timer.mean_ms());}
                                     println!("XRAY_HOM_RUNTIME: candidates={}; hidden_batches={}; cpu_visibility_ms={:.2}",state.hom_stats.0,state.hom_stats.1,state.hom_stats.2);
                                     println!("XRAY_PORTAL_RUNTIME: enabled={}; sector={:?}; reachable={}/{}",state.portal_enabled,state.portal_stats.0,state.portal_stats.1,state.portal_stats.2);
                                     println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);

@@ -86,7 +86,7 @@ impl Installation {
         let geom=LevelGeomSource::open_from_bytes(self.level_bytes(&format!("{base}\\level.geom"))?).map_err(err)?;
         let mut stats=WorldStats{visuals:visuals.visuals.len(),drawable:visuals.count_drawable(),sectors:sector_count,portals:portal_count,invalid_portals,sector_drawables,unresolved_sector_links,impostor_visuals:visuals.visuals.iter().filter(|v|v.lod.as_ref().is_some_and(|l|l.is_ok())).count(),..Default::default()};
         println!("XRAY_SECTORS: sectors={sector_count}; portals={portal_count}; invalid_portals={invalid_portals}; mapped_drawables={sector_drawables}; unresolved_links={unresolved_sector_links}; visibility=frustum_fallback");
-        let mut lod_bytes=0usize;
+        let mut lod_bytes=0usize;let authored_lod=std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0");
         let fast=format!("{base}\\level.geomx");
         if self.search.read_size(&fast).is_some(){
             match self.level_bytes(&fast).and_then(|b|xrf_level::LevelGeomFile::read_from_bytes(b).map_err(err)){
@@ -106,7 +106,7 @@ impl Installation {
             }
         }
         let mut meshes=Vec::new();let mut used=0usize;
-        let mut vertex_cache=BTreeMap::new();let mut vertex_cache_bytes=0usize;let mut vertex_cache_hits=0usize;
+        let mut vertex_cache:BTreeMap<(u32,u32,u32),std::sync::Arc<Vec<xrf_level::LevelVertex>>>=BTreeMap::new();let mut vertex_cache_bytes=0usize;let mut vertex_cache_hits=0usize;
         for (id,v) in visuals.visuals.iter().enumerate(){
             let Some(g)=v.geometry.as_ref() else {continue;};
             let table=match shaders.entries.get(usize::from(v.header.shader_id)){Some(LevelShaderEntry::Reference(r))=>Some((r.shader.clone(),r.textures.clone())),_=>None};
@@ -180,7 +180,7 @@ impl Installation {
                     positions.push(p);uv.push(t);vertex_light.push((vertex.hemi,vertex.color.as_ref().map(|c|c.sun)));
                     light_uv.push(vertex.lightmap_coordinate.as_ref().map(|t|[t.x,t.y]).filter(|t|t.iter().all(|x|x.is_finite())));
                 }
-                let far_indices=if surfaces[surface].mode<=1&&!surfaces[surface].terrain&&lod_bytes<8*1024*1024&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0"){
+                let far_indices=if surfaces[surface].mode<=1&&!surfaces[surface].terrain&&lod_bytes<8*1024*1024&&authored_lod{
                     v.get_windows(geom.get_file()).ok().flatten().and_then(|windows|{
                         let window=windows.iter().skip(1).filter(|w|w.triangles>0&&usize::from(w.triangles)*3<indices.len()&&usize::from(w.vertices)<=positions.len()&&w.vertices>0).min_by_key(|w|w.triangles)?;
                         let count=u32::from(window.triangles)*3;

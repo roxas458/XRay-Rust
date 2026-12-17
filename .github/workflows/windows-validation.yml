@@ -38,13 +38,17 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force validation | Out-Null
-          cargo metadata --format-version 1 --all-features | Set-Content -Encoding utf8 validation/cargo-metadata.json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo tree --workspace --all-features | Set-Content -Encoding utf8 validation/cargo-tree.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo tree --workspace --all-features --duplicates | Set-Content -Encoding utf8 validation/cargo-duplicates.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path Cargo.lock)) {
+            cargo generate-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           Copy-Item Cargo.lock validation/
+          cargo metadata --locked --format-version 1 --all-features | Set-Content -Encoding utf8 validation/cargo-metadata.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo tree --locked --workspace --all-features | Set-Content -Encoding utf8 validation/cargo-tree.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo tree --locked --workspace --all-features --duplicates | Set-Content -Encoding utf8 validation/cargo-duplicates.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check all native targets
         shell: pwsh
         run: |
@@ -108,6 +112,6 @@ jobs:
       - name: Upload experimental Windows x64
         uses: actions/upload-artifact@v4
         with:
-          name: XRay-Rust-0.55.8-Windows-x64-experimental
+          name: XRay-Rust-0.55.9-Windows-x64-experimental
           path: package/
           if-no-files-found: error

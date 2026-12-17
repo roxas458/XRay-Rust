@@ -1,7 +1,7 @@
 //! GPU deformation for validated NPC rigs. Compute writes the existing
 //! interleaved render vertex buffer, shared by color and shadow passes.
 use super::{GpuMesh,live::LivePreview};
-use std::{collections::BTreeMap,sync::Arc};
+use std::{cell::RefCell,collections::BTreeMap,sync::Arc};
 use wgpu::util::DeviceExt;
 const BUDGET:u64=32*1024*1024;
 #[repr(C)]
@@ -14,7 +14,7 @@ struct Part{
     _rest:Arc<wgpu::Buffer>,palette:wgpu::Buffer,settings:wgpu::Buffer,
     group:wgpu::BindGroup,count:u32,joints:usize,
 }
-pub(super) struct Skinning{pipeline:wgpu::ComputePipeline,parts:BTreeMap<usize,Part>}
+pub(super) struct Skinning{pipeline:wgpu::ComputePipeline,parts:BTreeMap<usize,Part>,palette_scratch:RefCell<Vec<[f32;16]>>}
 fn groups(count:u32)->u32{count.div_ceil(64)}
 impl Skinning{
     pub(super) fn part_count(&self)->usize{self.parts.len()}
@@ -37,7 +37,7 @@ impl Skinning{
                 let Some(weights)=rig.influences(j)else{continue;};
                 let Ok(count)=u32::try_from(rest.len())else{continue;};
                 if count==0||rest.len()!=weights.len()||rest.len()!=mesh.base_vertices.len()||groups(count)>limits.max_compute_workgroups_per_dimension{continue;}
-                let joints=rig.joint_count();
+                let joints=rig.joint_count();if joints==0{continue;}
                 let input_bytes=u64::from(count)*64;let palette_bytes=joints as u64*64;
                 let output_bytes=u64::from(count)*24;
                 let key=(visual.key.clone(),j);
@@ -61,14 +61,14 @@ impl Skinning{
             }
         }
         eprintln!("XRAY_GPU_SKINNING_ALLOC: parts={}; unique_rest_buffers={}; extra_payload_bytes={bytes}",parts.len(),shared.len());
-        (!parts.is_empty()).then_some(Self{pipeline,parts})
+        (!parts.is_empty()).then_some(Self{pipeline,parts,palette_scratch:RefCell::new(Vec::new())})
     }
     pub(super) fn encode(&self,index:usize,palette:&[glam::Mat4],origin:[f32;3],s:f32,c:f32,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder)->bool{
         let Some(part)=self.parts.get(&index)else{return false;};
         if palette.len()!=part.joints||palette.iter().any(|m|!m.is_finite())||origin.iter().chain([s,c].iter()).any(|x|!x.is_finite()){return false;}
-        let matrices=palette.iter().map(|m|m.to_cols_array()).collect::<Vec<_>>();
+        let mut matrices=self.palette_scratch.borrow_mut();matrices.clear();matrices.extend(palette.iter().map(|m|m.to_cols_array()));
         let settings=Settings{origin:[origin[0],origin[1],origin[2],0.],rotation:[s,c,0.,0.]};
-        queue.write_buffer(&part.palette,0,bytemuck::cast_slice(&matrices));
+        queue.write_buffer(&part.palette,0,bytemuck::cast_slice(matrices.as_slice()));
         queue.write_buffer(&part.settings,0,bytemuck::bytes_of(&settings));
         let mut pass=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor{label:Some("NPC skinning"),timestamp_writes:None});
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&part.group,&[]);pass.dispatch_workgroups(groups(part.count),1,1);
