@@ -425,11 +425,12 @@ impl State {
         let hom_hidden=if hom.count()==0{HashSet::new()}else{self.meshes.iter().filter(|m|!m.dynamic&&!m.transparent&&!m.sectors.is_empty()&&!m.hidden&&frustum.visible(m.bounds)&&hom.occluded(m.bounds)).map(|m|m as *const GpuMesh).collect::<HashSet<_>>()};
         self.hom_stats=(hom.count(),hom_hidden.len(),visibility_started.elapsed().as_secs_f64()*1000.);
         let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&!hom_hidden.contains(&(*m as *const GpuMesh));
-        let active_deferred=self.deferred.as_ref().filter(|_|vp.inverse().is_finite());
+        let inverse_vp=self.deferred.as_ref().map(|_|vp.inverse()).filter(|m|m.is_finite());
+        let active_deferred=self.deferred.as_ref().filter(|_|inverse_vp.is_some());
         let hdr=active_deferred.and_then(|d|d.hdr_view());
         let scene_view=hdr.unwrap_or(&view);
         if let Some(d)=active_deferred{
-            d.prepare(&self.queue,vp);
+            d.prepare(&self.queue,vp,inverse_vp.expect("validated inverse camera"));
             let (draws,triangles)=d.geometry(&mut enc,&self.depth,&self.camera_group,self.meshes.iter().filter(|m|!m.transparent).filter(visible),&frustum,camera_pos);
             submitted.0+=draws;submitted.1+=triangles;
             {

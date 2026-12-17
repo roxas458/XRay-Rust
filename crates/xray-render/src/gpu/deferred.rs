@@ -10,7 +10,7 @@ fn fits_reflection(w:u32,h:u32)->bool{bytes(w,h).saturating_add(super::post::byt
 struct Targets{_textures:[wgpu::Texture;3],views:[wgpu::TextureView;3],group:wgpu::BindGroup}
 pub(super) struct Deferred{
     geometry:wgpu::RenderPipeline,resolve:wgpu::RenderPipeline,layout:wgpu::BindGroupLayout,
-    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,ssao:bool,reflection:Option<super::reflection::Reflection>,last:std::cell::Cell<std::time::Instant>,
+    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,ssao:bool,ssao_high:bool,reflection:Option<super::reflection::Reflection>,last:std::cell::Cell<std::time::Instant>,
 }
 impl Targets{
     fn new(device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView,layout:&wgpu::BindGroupLayout,uniform:&wgpu::Buffer)->Self{
@@ -52,9 +52,10 @@ impl Deferred{
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
         let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,shadow,water_layout,w,h,p.view(),depth,&targets.views[1],&targets.views[2],&targets.views[0],&uniform));
         println!("XRAY_REFLECTIONS: enabled={}",reflection.is_some());
-        let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1")||std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1");
+        let ssao_high=std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1");
+        let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1")||ssao_high;
         println!("XRAY_HDR: enabled={}; ssao={ssao}",post.is_some());
-        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,ssao,reflection,last:std::cell::Cell::new(std::time::Instant::now())})
+        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,ssao,ssao_high,reflection,last:std::cell::Cell::new(std::time::Instant::now())})
     }
     pub fn resize(&mut self,device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView,water_layout:&wgpu::BindGroupLayout)->bool{
         if !fits(w,h,device.limits().max_texture_dimension_2d){return false;}
@@ -66,8 +67,8 @@ impl Deferred{
             if let Some(r)=self.reflection.as_mut(){r.resize(device,water_layout,w,h,p.view(),depth,&self.targets.views[1],&self.targets.views[2],&self.targets.views[0],&self.uniform);}
         }true
     }
-    pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4){
-        let mut data=[0.0_f32;36];data[..16].copy_from_slice(&vp.inverse().to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};data[33]=if std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1"){1.}else{0.};
+    pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4,inverse:Mat4){
+        let mut data=[0.0_f32;36];data[..16].copy_from_slice(&inverse.to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};data[33]=if self.ssao_high{1.}else{0.};
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));
     }
     pub fn geometry<'a>(&'a self,encoder:&mut wgpu::CommandEncoder,depth:&wgpu::TextureView,camera:&'a wgpu::BindGroup,meshes:impl Iterator<Item=&'a GpuMesh>,frustum:&super::visibility::Frustum,eye:super::Vec3)->(usize,u64){

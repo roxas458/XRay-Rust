@@ -221,6 +221,11 @@ impl Installation{
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
         println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
         for a in &simulation.agents{if a.seed.id&0x8000_0000==0&&a.seed.squad.is_none(){if let Some(t)=simulation.terrains.iter().filter(|t|xray_alife::distance(t.position,a.position)<25.).min_by(|x,y|xray_alife::distance(x.position,a.position).total_cmp(&xray_alife::distance(y.position,a.position))){assignments.push((a.seed.id,t.node));}}}
+        // Do not retain profile bindings for spawn candidates that could not be placed.
+        let agent_ids=simulation.agents.iter().map(|a|a.seed.id).collect::<std::collections::BTreeSet<_>>();
+        npc_profiles.retain(|id,_|agent_ids.contains(id));
+        let unique_identities=npc_profiles.values().filter(|(id,_)|!id.is_empty()).map(|(id,_)|id).collect::<std::collections::BTreeSet<_>>().len();
+        println!("XRAY_NPC_IDENTITIES: profiles={}; specific={}; unique={}",npc_profiles.len(),npc_profiles.values().filter(|(id,_)|!id.is_empty()).count(),unique_identities);
         let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,_))=npc_profiles.get(&id){names.push(specific.clone());}(id,names)}).collect::<Vec<_>>();
         for (id,names) in identity{simulation.set_job_names(id,names);}
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();

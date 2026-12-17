@@ -72,7 +72,9 @@ impl Skin{
         let scale=size/font.height;
         let width=text.chars().map(|c|if c.is_whitespace(){size*0.4}else{font.glyphs[&c].w*scale}).sum::<f32>();
         let mut x=pos.x-width*0.5;
-        for c in text.chars(){if c.is_whitespace(){x+=size*0.4;continue;}let r=font.glyphs[&c];let u=uv(Some(r),*w,*h).unwrap();let target=egui::Rect::from_min_size(Pos2::new(x,pos.y-size*0.5),Vec2::new(r.w*scale,size));painter.image(tex.id(),target,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),color);x+=r.w*scale;}
+        let mut mesh=egui::Mesh::with_texture(tex.id());
+        for c in text.chars(){if c.is_whitespace(){x+=size*0.4;continue;}let r=font.glyphs[&c];let u=uv(Some(r),*w,*h).unwrap();let target=egui::Rect::from_min_size(Pos2::new(x,pos.y-size*0.5),Vec2::new(r.w*scale,size));mesh.add_rect_with_uv(target,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),color);x+=r.w*scale;}
+        if !mesh.indices.is_empty(){painter.add(egui::Shape::mesh(mesh));}
         true
     }
     pub fn cursor(&self,ctx:&egui::Context)->bool{
