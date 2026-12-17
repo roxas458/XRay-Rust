@@ -61,14 +61,15 @@ impl Installation{
         let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
         let short=match level{"zaton"=>"zat","jupiter"=>"jup","pripyat"=>"pri",v=>v};
         let short_cfg=configs.config_path(&format!("misc\\squad_descr_{short}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
-        let profiles=self.character_visuals();
+        let (profiles,profile_pools)=self.character_visuals();
+        let choose=|profile:&str,id:u32|super::retail_compat::select_visual(&profiles,&profile_pools,profile,id);
         if let Err(e)=&system{eprintln!("system config unavailable: {e}");}
         let field=|section:&str,key:&str|->Option<String>{
             regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||short_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
         };
-        let visual_for=|section:&str|field(section,"visual").filter(|s|!s.trim().is_empty())
-            .or_else(||field(section,"character_profile").and_then(|id|profiles.get(id.trim()).cloned()))
-            .or_else(||profiles.get(section).cloned());
+        let visual_for=|section:&str,id:u32|field(section,"character_profile").and_then(|p|choose(&p,id))
+            .or_else(||field(section,"visual").filter(|s|!s.trim().is_empty()))
+            .or_else(||choose(section,id));
         let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
         let mut zones=std::collections::BTreeMap::new();let mut ambiguous=std::collections::BTreeSet::new();
         let mut npc_profiles=std::collections::BTreeMap::new();
@@ -119,8 +120,10 @@ impl Installation{
             }
             if matches!(class,AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader)&&!h.has_parent(){
                 if seeds.len()<128{
-                    let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned).or_else(||visual_for(&h.section));
                     let id=(i as u32)*16;
+                    let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned)
+                        .or_else(||o.inherited.get_trader().and_then(|t|profiles.get(t.specific_character.trim()).cloned().or_else(||choose(&t.character_profile,id))))
+                        .or_else(||visual_for(&h.section,id));
                     spawn_names.insert(id,h.name.clone());
                     if let Some(t)=o.inherited.get_trader(){
                         npc_profiles.insert(id,(t.specific_character.clone(),t.character_profile.clone()));
@@ -154,7 +157,7 @@ impl Installation{
                     let occupied=seeds.iter().filter_map(|s|nav.position(s.node)).collect::<Vec<_>>();
                     let Some(n)=nav.spawn_node(anchor,pos,&occupied,12.)else{spawn_unplaced+=1;continue;};
                     let Some(position)=nav.position(n)else{continue;};
-                    seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:visual_for(&section),section,position,node:n});
+                    seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:visual_for(&section,(i as u32)*16+j as u32+1),section,position,node:n});
                     if let Some(profile)=field(&seeds.last().unwrap().section,"character_profile"){npc_profiles.insert((i as u32)*16+j as u32+1,(String::new(),profile));}
                     generated+=1;added+=1;
                 }
@@ -186,9 +189,9 @@ impl Installation{
                         if seeds.len()>=128{break;}
                         if field(&member,"class").is_none(){startup_missing+=1;continue;}
                         let occupied=seeds.iter().filter_map(|s|nav.position(s.node)).collect::<Vec<_>>();
-                        let Some(n)=nav.spawn_node(terrain.node,terrain.position,&occupied,16.)else{startup_missing+=1;spawn_unplaced+=1;continue;};
+                        let Some(n)=nav.spawn_node_spaced(terrain.node,terrain.position,&occupied,16.,1.8).or_else(||nav.spawn_node(terrain.node,terrain.position,&occupied,16.))else{startup_missing+=1;spawn_unplaced+=1;continue;};
                         let Some(position)=nav.position(n) else{continue;};
-                        seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member),position,node:n});
+                        seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member,0x8000_0000|(idx as u32*16+j as u32)),position,node:n});
                         let id=0x8000_0000|(idx as u32*16+j as u32);
                         if let Some(profile)=field(&member,"character_profile"){npc_profiles.insert(id,(String::new(),profile));}
                         assignments.push((id,terrain.node));

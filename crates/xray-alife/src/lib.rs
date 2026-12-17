@@ -62,6 +62,10 @@ impl Navigation{
     pub fn spawn_node(&self,start:u32,origin:Point,occupied:&[Point],radius:f32)->Option<u32>{
         self.spawn_neighbourhood(start,origin,radius).into_iter().find(|&n|self.position(n).is_some_and(|p|occupied.iter().all(|q|spawn_separated(p,*q))))
     }
+    pub fn spawn_node_spaced(&self,start:u32,origin:Point,occupied:&[Point],radius:f32,spacing:f32)->Option<u32>{
+        if !spacing.is_finite()||spacing<0.85{return None;}
+        self.spawn_neighbourhood(start,origin,radius).into_iter().find(|&n|self.position(n).is_some_and(|p|occupied.iter().all(|q|spawn_separated(p,*q)&&((p[1]-q[1]).abs()>2.|| (p[0]-q[0]).hypot(p[2]-q[2])>=spacing))))
+    }
     pub fn route(&self,start:u32,goal:u32,budget:usize)->Option<Vec<u32>>{
         self.route_avoiding(start,goal,budget,|_,_|false)
     }
@@ -332,11 +336,16 @@ impl Simulation{
         for _ in 0..count.min(4){let i=self.plan_cursor%count;self.plan_cursor=(self.plan_cursor+1)%count;self.plan(i);}
         // All visibility states are decided before the sequential movement
         // pass, so an entering NPC participates in the same tick.
-        for a in &mut self.agents{
-            let d=distance(a.position,observer);
-            let was=a.online;a.online=if was{d<=100.}else{d<=80.};
-            // Do not spend accumulated offline time in a single online sweep.
-            if a.online&&!was{a.offline_time=0.;a.blocked_time=0.;a.avoid=None;}
+        let mut entering=self.agents.iter().enumerate().filter_map(|(i,a)|{
+            let d=distance(a.position,observer);(!a.online&&d<=80.).then_some((i,d))
+        }).collect::<Vec<_>>();
+        entering.sort_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        // Avoid registering a whole smart-terrain population in a single
+        // expensive physics tick. Graph-only simulation retains old semantics.
+        if crowd_enabled{entering.truncate(4);}
+        for a in &mut self.agents{if a.online&&distance(a.position,observer)>100.{a.online=false;}}
+        for (i,_) in entering{
+            let a=&mut self.agents[i];a.online=true;a.offline_time=0.;a.blocked_time=0.;a.avoid=None;
         }
         let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,true)).collect::<Vec<_>>();
         let mut reroute_budget=2;
@@ -581,6 +590,7 @@ mod job_tests{
 #[cfg(test)]
 mod spawn_0554_tests{
     use super::*;
+    #[test]fn preferred_spacing_uses_linked_node(){let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap();assert_eq!(n.spawn_node_spaced(0,[0.;3],&[[0.;3]],3.,1.8),Some(2));}
     #[test]fn placement_uses_clear_linked_nodes(){let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[0.3,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[NONE;4]},Node{position:[0.,0.,1.],links:[NONE;4]}]).unwrap();assert_eq!(n.spawn_node(0,[0.;3],&[[0.;3]],3.),Some(2));assert_eq!(n.spawn_node(0,[0.;3],&[[0.;3],[1.,0.,0.]],3.),None);}
     #[test]fn different_floor_is_not_overlap(){assert!(spawn_separated([0.;3],[0.,3.,0.]));assert!(!spawn_separated([0.;3],[0.2,0.,0.]));}
 }

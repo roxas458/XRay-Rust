@@ -40,7 +40,7 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 /// Profiles can refer to a specific-character ID instead of containing a
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
-    pub(super) fn character_visuals(&self)->BTreeMap<String,String>{
+    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<String>>){
         let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
@@ -65,16 +65,41 @@ impl Installation{
             }
         }
         for (profile,id) in profiles{if let Some(v)=visuals.get(&id).cloned(){visuals.entry(profile).or_insert(v);}}
+        let mut pools=BTreeMap::new();
         for (profile,class) in profile_classes{
+            // Exact authored identities always override class selection.
             if visuals.contains_key(&profile){continue;}
-            if let Some(ids)=classes.get_mut(&class){ids.sort();ids.dedup();if let Some(v)=ids.iter().find_map(|id|visuals.get(id).cloned()){visuals.insert(profile,v);}}
+            if let Some(ids)=classes.get_mut(&class){
+                ids.sort();ids.dedup();
+                let mut pool=ids.iter().filter_map(|id|visuals.get(id).cloned()).collect::<Vec<_>>();
+                pool.sort();pool.dedup();
+                if !pool.is_empty(){pools.insert(profile,pool);}
+            }
         }
-        println!("XRAY_CHARACTER_PROFILES: visual_ids={}",visuals.len());visuals
+        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools)
     }
+}
+/// Stable per-agent class selection, without replacing an explicit identity.
+pub(super) fn select_visual(exact:&BTreeMap<String,String>,pools:&BTreeMap<String,Vec<String>>,profile:&str,id:u32)->Option<String>{
+    let profile=profile.trim().trim_matches('"');
+    exact.get(profile).cloned().or_else(||{
+        let pool=pools.get(profile)?;
+        if pool.is_empty(){return None;}
+        let mixed=id.wrapping_mul(0x9e3779b9);let mixed=mixed^(mixed>>16);
+        pool.get((mixed as usize)%pool.len()).cloned()
+    })
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn class_selection_is_stable_and_exact_wins(){
+        let exact=BTreeMap::from([("named".into(),"unique.ogf".into())]);
+        let pools=BTreeMap::from([("class".into(),vec!["a.ogf".into(),"b.ogf".into(),"c.ogf".into()]),("named".into(),vec!["wrong.ogf".into()])]);
+        assert_eq!(select_visual(&exact,&pools,"named",1).as_deref(),Some("unique.ogf"));
+        let selected=(0..32).filter_map(|id|select_visual(&exact,&pools,"class",id)).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(selected.len(),3);assert_eq!(select_visual(&exact,&pools,"class",17),select_visual(&exact,&pools,"class",17));
+        assert!(select_visual(&exact,&pools,"missing",0).is_none());
+    }
     #[test]fn ampersands(){assert_eq!(repair_xml("A & B &amp; &#65; &#x41;"),("A &amp; B &amp; &#65; &#x41;".into(),1));}
     #[test]fn protected(){let s="<!-- & --> <![CDATA[A & B]]> <?x & ?>";assert_eq!(repair_xml(s),(s.into(),0));}
     #[test]fn xml_retry(){let (d,n)=parse_xml("<root><text>A & B</text></root>").unwrap();assert_eq!(n,1);assert_eq!(d.elements_named("text").next().unwrap().get_text(),"A & B");}
