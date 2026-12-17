@@ -24,7 +24,7 @@ pub struct Surface {
 pub struct WorldMesh { pub sectors:Vec<u16>,pub far_indices:Option<Vec<u32>>,pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
 pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
 pub struct PortalRecord{pub sectors:[u16;2],pub vertices:Vec<[f32;3]>}
-pub struct World { pub sector_count:usize,pub portals:Option<Vec<PortalRecord>>,pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
+pub struct World { pub hom:Vec<[[f32;3];3]>,pub sector_count:usize,pub portals:Option<Vec<PortalRecord>>,pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
 
 fn level_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 80 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -66,9 +66,18 @@ impl Installation {
             valid.then(||level.get_portals().iter().map(|p|PortalRecord{sectors:[p.sector_front,p.sector_back],vertices:p.get_polygon().unwrap_or(&[]).iter().map(|v|[v.x,v.y,v.z]).collect()}).collect::<Vec<_>>())
         }else{None};
         let hom_path=format!("{base}\\level.hom");
+        let mut hom=Vec::new();
         if self.search.read_size(&hom_path).is_some(){
             match self.read(&hom_path,16*1024*1024).and_then(|b|xrf_level::LevelHomFile::read_from_bytes(b).map_err(err)){
-                Ok(h)=>{let valid=h.polygons.iter().filter(|p|p.vertices.iter().all(|v|[v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<1.0e6))).count();println!("XRAY_HOM: version={}; triangles={}; finite={valid}; mode=audit",h.version,h.polygons.len());}
+                Ok(h)=>{
+                    let valid=h.polygons.iter().filter(|p|p.vertices.iter().all(|v|[v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<1.0e6))).count();
+                    if h.version==0&&h.polygons.len()<=32768&&std::env::var("XRAY_HOM_CULL").as_deref()==Ok("1"){
+                        // Flag zero is not assumed to be two-sided: the runtime
+                        // only considers explicitly flagged double-sided polygons.
+                        hom=h.polygons.iter().filter(|p|p.flags==1&&p.vertices.iter().all(|v|[v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<1.0e6))).map(|p|p.vertices.map(|v|[v.x,v.y,v.z])).collect();
+                    }
+                    println!("XRAY_HOM: version={}; triangles={}; finite={valid}; candidates={}",h.version,h.polygons.len(),hom.len());
+                }
                 Err(e)=>eprintln!("XRAY_HOM: fallback: {e}"),
             }
         }
@@ -189,7 +198,7 @@ impl Installation {
             }
         }
         if meshes.is_empty(){return Err("no supported world geometry".into());}
-        Ok(World{sector_count,portals:portal_records,meshes,surfaces,stats,lights})
+        Ok(World{hom,sector_count,portals:portal_records,meshes,surfaces,stats,lights})
     }
 }
 /// Audit original sector roots and reciprocal portal references without hiding geometry.

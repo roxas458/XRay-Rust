@@ -13,6 +13,7 @@ pub mod ui;
 pub mod grass;
 pub mod sky;
 mod visibility;
+mod advanced_visibility;
 mod streaming;
 mod shadow;
 mod rain;
@@ -39,7 +40,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline,hdr_transparent:Option<wgpu::RenderPipeline>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
-    shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,submitted:(usize,u64,u64),perf_cull:(u64,f64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
+    shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,hom:Vec<[[f32;3];3]>,hom_stats:(usize,usize,f64),portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,submitted:(usize,u64,u64),perf_cull:(u64,f64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{upload_aux(device,queue,t,wgpu::TextureFormat::Rgba8Unorm)}
@@ -243,7 +244,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,portal_enabled:free&&std::env::var("XRAY_PORTAL_CULL").as_deref()==Ok("1"),portal_stats:(None,0,0),stream_stats:Default::default(),submitted:(0,0,0),perf_cull:(0,0.),sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&std::env::var("XRAY_PORTAL_CULL").as_deref()==Ok("1"),portal_stats:(None,0,0),stream_stats:Default::default(),submitted:(0,0,0),perf_cull:(0,0.),sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -399,15 +400,18 @@ impl State {
         let mut submitted=(0usize,0u64,shadow_triangles);
         let eligible_triangles=self.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum::<u64>();
         let sector=self.topology.as_ref().and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
-        let reachable=self.topology.as_ref().zip(sector).and_then(|(topology,sector)|topology.visible(sector,|p|{
-            let points=p.vertices.iter().map(|&v|Vec3::from_array(v));
-            let (min,max)=points.fold((Vec3::splat(f32::INFINITY),Vec3::splat(f32::NEG_INFINITY)),|(lo,hi),p|(lo.min(p),hi.max(p)));
-            let center=(min+max)*0.5;let radius=(max-min).length()*0.5+0.6;
-            center.distance_squared(camera_pos)<(radius+2.).powi(2)||frustum.visible(visibility::Bounds{center,radius})
-        }));
+        let visibility_started=Instant::now();
+        let reachable=self.topology.as_ref().zip(sector).and_then(|(topology,sector)|{
+            let seeds=topology.boundary_seeds(sector,|p|advanced_visibility::portal_near(p,camera_pos));
+            topology.clipped(&seeds,|p|advanced_visibility::portal_window(p,vp,camera_pos))
+        });
         self.portal_stats=(sector,reachable.as_ref().map_or(0,|v|v.iter().filter(|&&b|b).count()),self.topology.as_ref().map_or(0,|t|t.count()));
         let sector_mask=if self.portal_enabled{reachable.as_deref()}else{None};
-        let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask));
+        let hom=advanced_visibility::HomFrame::new(vp,&self.hom);
+        // Precompute once; Forward and Deferred reuse exactly the same decision.
+        let hom_hidden=self.meshes.iter().filter(|m|!m.dynamic&&!m.transparent&&!m.sectors.is_empty()&&!m.hidden&&frustum.visible(m.bounds)&&hom.occluded(m.bounds)).map(|m|m as *const GpuMesh).collect::<HashSet<_>>();
+        self.hom_stats=(hom.count(),hom_hidden.len(),visibility_started.elapsed().as_secs_f64()*1000.);
+        let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&!hom_hidden.contains(&(*m as *const GpuMesh));
         let active_deferred=self.deferred.as_ref().filter(|_|vp.inverse().is_finite());
         let hdr=active_deferred.and_then(|d|d.hdr_view());
         let scene_view=hdr.unwrap_or(&view);
@@ -487,7 +491,7 @@ pub struct DeferredLoader{
 enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
-    run_mode_inner(Scene{topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+    run_mode_inner(Scene{hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)
@@ -655,6 +659,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
 
                                     println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; shadow_triangles={shadow_triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
                                     println!("XRAY_STREAM: resident={}; resident_bytes={}; uploaded_bytes={}; evicted={}",state.stream_stats.resident,state.stream_stats.bytes,state.stream_stats.uploaded,state.stream_stats.evicted);
+                                    println!("XRAY_HOM_RUNTIME: candidates={}; hidden_batches={}; cpu_visibility_ms={:.2}",state.hom_stats.0,state.hom_stats.1,state.hom_stats.2);
                                     println!("XRAY_PORTAL_RUNTIME: enabled={}; sector={:?}; reachable={}/{}",state.portal_enabled,state.portal_stats.0,state.portal_stats.1,state.portal_stats.2);
                                     println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
                                     performance_label=format!(" | {:.0} FPS",r.fps);

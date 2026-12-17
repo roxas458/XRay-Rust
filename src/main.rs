@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
+            let scene=Scene{hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -542,6 +542,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            if world.hom.len().saturating_mul(36)<=scene.remaining_bytes(){scene.hom=world.hom;}
             scene.topology=world.portals.and_then(|portals|xray_rust::render::portal::Topology::new(world.sector_count,portals.into_iter().map(|p|xray_rust::render::portal::Portal{sectors:p.sectors,vertices:p.vertices}).collect()));
             let mut terrain_gpu_count=0;let mut terrain_gpu_bytes=0;
             for (key,(mask,atlas,scale)) in terrain_gpu{let cost=mask.rgba.len()+atlas.rgba.len();if cost<=scene.remaining_bytes(){terrain_gpu_bytes+=cost;terrain_gpu_count+=1;scene.height_maps.insert(key.clone(),std::sync::Arc::new(mask));scene.detail_maps.insert(key,xray_rust::render::DetailTexture{texture:std::sync::Arc::new(atlas),scale});}else{eprintln!("XRAY_TERRAIN_BUDGET_SKIP: {key}");}}

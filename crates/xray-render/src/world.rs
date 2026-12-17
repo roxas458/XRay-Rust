@@ -75,7 +75,7 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
         if !spans.is_empty(){lod.insert(meshes.len(),spans);}
         meshes.push(Mesh{vertices,indices,material:Material{name,texture,mode}});
     }
-    let scene=Scene{topology:None,mesh_sectors,lod,meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};scene.bounds()?;
+    let scene=Scene{hom:Vec::new(),topology:None,mesh_sectors,lod,meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};scene.bounds()?;
     println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}; downscaled materials: {resized}",scene.meshes.len());
     Ok((scene,missing))
 }
