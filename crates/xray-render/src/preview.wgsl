@@ -270,6 +270,14 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     let scattering=atmosphere.sun.rgb*phase*lit/max(optical,0.001)*extinction*0.28*(1.0-atmosphere.distance.z*0.7);
     return mix(rgb,atmosphere.fog.rgb,fog)+scattering;
 }
+fn water_normal_at(v:Out)->vec3<f32>{
+    let t=atmosphere.direction.w;
+    let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
+    let ripple2=sin(dot(v.world_pos.xz,vec2<f32>(0.31,0.63))-t*1.5);
+    let water_uv=v.uv*1.7+vec2<f32>(t*0.023,-t*0.017);
+    let wave_map=textureSampleLevel(normal_tex,color_sampler,water_uv,0.0).rgb*2.0-vec3<f32>(1.0);
+    return normalize(vec3<f32>(0.07*ripple+0.035*ripple2+wave_map.x*material.surface.x*0.12,1.0,0.05*ripple2+wave_map.y*material.surface.x*0.12));
+}
 fn shade_forward(v:Out)->vec4<f32>{
     let surface=sample_surface(v);
     let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
@@ -286,12 +294,9 @@ fn shade_forward(v:Out)->vec4<f32>{
     if mode == 3.0 {
         let t=atmosphere.direction.w;
         let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
-        let ripple2=sin(dot(v.world_pos.xz,vec2<f32>(0.31,0.63))-t*1.5);
-        let water_uv=v.uv*1.7+vec2<f32>(t*0.023,-t*0.017);
-        let wave_map=textureSampleLevel(normal_tex,color_sampler,water_uv,0.0).rgb*2.0-vec3<f32>(1.0);
         let eye=atmosphere.eye.xyz-v.world_pos;
         let view=eye/max(length(eye),0.0001);
-        let water_normal=normalize(vec3<f32>(0.07*ripple+0.035*ripple2+wave_map.x*material.surface.x*0.12,1.0,0.05*ripple2+wave_map.y*material.surface.x*0.12));
+        let water_normal=water_normal_at(v);
         let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(view,water_normal)),0.0,1.0),5.0);
         let reflected=environment_color(reflect(-view,water_normal))*(0.8+0.12*ripple);
         rgb=mix(rgb,mix(vec3<f32>(0.06,0.16,0.18),reflected,0.42+0.38*fresnel),0.70);
@@ -305,6 +310,37 @@ fn shade_forward(v:Out)->vec4<f32>{
 
 @fragment fn fs_main(v:Out)->@location(0) vec4<f32>{return shade_forward(v);}
 @group(3) @binding(5) var opaque_snapshot:texture_2d<f32>;
+// Trace against the immutable half-resolution opaque color/linear-depth snapshot.
+fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
+    let size=vec2<i32>(textureDimensions(opaque_snapshot,0));
+    let delta=v.world_pos-atmosphere.eye.xyz;
+    let distance=length(delta);
+    if distance>90.0{return vec4<f32>(0.0);}
+    let incoming=delta/max(distance,0.0001);
+    let oriented=select(n,-n,dot(n,incoming)>0.0);
+    let ray=reflect(incoming,oriented);
+    let origin=v.world_pos+oriented*0.08;
+    var prev=0.0;var valid=false;
+    for(var i=0u;i<20u;i+=1u){
+        let t=0.18+0.18*f32(i)+0.06*f32(i*i);
+        let clip=camera.view_proj*vec4<f32>(origin+ray*t,1.0);
+        if clip.w<=0.01{break;}
+        let ndc=clip.xyz/clip.w;
+        let uv=vec2<f32>(ndc.x*0.5+0.5,0.5-ndc.y*0.5);
+        if any(uv<=vec2<f32>(0.0))||any(uv>=vec2<f32>(1.0))||ndc.z<0.0||ndc.z>1.0{break;}
+        let q=clamp(vec2<i32>(uv*vec2<f32>(size)),vec2<i32>(0),size-vec2<i32>(1));
+        let hit=textureLoad(opaque_snapshot,q,0);
+        if hit.a>65000.0{valid=false;continue;}
+        let diff=clip.w-hit.a;
+        if valid&&prev<0.0&&diff>=0.0&&diff<0.35+t*0.06{
+            let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+            let confidence=smoothstep(0.0,0.08,edge)*(1.0-smoothstep(12.0,25.0,t));
+            return vec4<f32>(hit.rgb,confidence);
+        }
+        prev=diff;valid=true;
+    }
+    return vec4<f32>(0.0);
+}
 @fragment fn fs_water_scene(v:Out)->@location(0) vec4<f32>{
     var c=shade_forward(v);
     if material.values.x==3.0{
@@ -319,8 +355,14 @@ fn shade_forward(v:Out)->vec4<f32>{
         let eye=atmosphere.eye.xyz-v.world_pos;
         let facing=abs(eye.y)/max(length(eye),0.0001);
         let behind=smoothstep(0.08,0.45,refracted.a-v.depth);
-        let factor=smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*behind*0.55;
+        let factor=atmosphere.controls.w*smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*behind*0.55;
         c=vec4<f32>(mix(c.rgb,transmission,factor),c.a);
+        if atmosphere.controls.z>0.5{
+            let n=water_normal_at(v);
+            let reflection=water_screen_reflection(v,n);
+            let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(n,eye/max(length(eye),0.0001))),0.0,1.0),5.0);
+            c=vec4<f32>(mix(c.rgb,reflection.rgb,reflection.a*(0.2+0.65*fresnel)),c.a);
+        }
     }
     return c;
 }

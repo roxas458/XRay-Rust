@@ -1,6 +1,7 @@
 //! Half-resolution immutable scene snapshot and bounded screen-space reflection pass.
-pub(super) fn requested()->bool{ssr()||refraction()}
+pub(super) fn requested()->bool{ssr()||refraction()||water_ssr()}
 fn ssr()->bool{std::env::var("XRAY_SSR").as_deref()==Ok("1")}
+fn water_ssr()->bool{std::env::var("XRAY_WATER_SSR").as_deref()==Ok("1")}
 fn refraction()->bool{std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1")}
 fn extent(w:u32,h:u32)->(u32,u32){(w.div_ceil(2),h.div_ceil(2))}
 pub(super) fn bytes(w:u32,h:u32)->u64{let (a,b)=extent(w,h);u64::from(a)*u64::from(b)*8}
@@ -31,7 +32,7 @@ impl Reflection{
         let copy=make(include_str!("snapshot.wgsl"),&[&copy_layout],None);
         let trace=make(include_str!("reflection.wgsl"),&[camera,&trace_layout],Some(wgpu::BlendState::ALPHA_BLENDING));
         let targets=Targets::new(device,&copy_layout,&trace_layout,water,w,h,source,depth,normal,uniform);
-        Self{copy_layout,trace_layout,copy,trace,targets,ssr:ssr(),refraction:refraction()}
+        Self{copy_layout,trace_layout,copy,trace,targets,ssr:ssr(),refraction:refraction()||water_ssr()}
     }
     pub fn resize(&mut self,device:&wgpu::Device,water:&wgpu::BindGroupLayout,w:u32,h:u32,source:&wgpu::TextureView,depth:&wgpu::TextureView,normal:&wgpu::TextureView,uniform:&wgpu::Buffer){
         self.targets=Targets::new(device,&self.copy_layout,&self.trace_layout,water,w,h,source,depth,normal,uniform);
