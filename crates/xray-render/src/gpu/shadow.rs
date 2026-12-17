@@ -33,8 +33,8 @@ impl Shadow{
         let active=enabled&&dir.length_squared()>0.5&&dir.y< -0.02;
         let up=if dir.dot(Vec3::Y).abs()>0.95{Vec3::Z}else{Vec3::Y};
         let vp=if active{
-            // Snap the camera-relative center to a small world grid.
-            let center=(eye*4.).round()/4.;
+            // Snap in the light's image plane, not unrelated world axes.
+            let center=snap_center(eye,dir,up);
             Mat4::orthographic_lh(-60.,60.,-60.,60.,0.1,220.)*Mat4::look_at_lh(center-dir*100.,center,up)
         }else{Mat4::IDENTITY};
         let mut data=[0f32;20];data[..16].copy_from_slice(&vp.to_cols_array());data[16]=if active{1.}else{0.};data[17]=time;
@@ -43,7 +43,8 @@ impl Shadow{
     pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vp:Option<Mat4>,eye:Vec3)->u64{
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("sun depth"),color_attachments:&[],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
         let Some(vp)=vp else{return 0;};
-        let mut candidates=meshes.iter().filter(|m|!m.hidden&&!m.transparent&&(m.dynamic||m.bounds.visible(vp))).collect::<Vec<_>>();
+        let frustum=super::visibility::Frustum::new(vp);
+        let mut candidates=meshes.iter().filter(|m|!m.hidden&&!m.transparent&&(m.dynamic||frustum.visible(m.bounds))).collect::<Vec<_>>();
         candidates.sort_by(|a,b|a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye)));
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.light_group,&[]);
         let mut triangles=0u64;
@@ -53,5 +54,21 @@ impl Shadow{
             pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);
             triangles+=n;
         }triangles
+    }
+}
+
+fn snap_center(eye:Vec3,dir:Vec3,up:Vec3)->Vec3{
+    let right=up.cross(dir).normalize_or_zero();let vertical=dir.cross(right).normalize_or_zero();
+    let step=120./1024.;
+    let x=eye.dot(right);let y=eye.dot(vertical);
+    eye+right*((x/step).round()*step-x)+vertical*((y/step).round()*step-y)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn shadow_center_is_stable_under_subtexel_motion(){
+        let dir=Vec3::new(0.,-1.,1.).normalize();let r=Vec3::Y.cross(dir).normalize();
+        let a=snap_center(Vec3::ZERO,dir,Vec3::Y);let b=snap_center(r*0.02,dir,Vec3::Y);
+        assert!(a.distance(b)<0.0001);
     }
 }

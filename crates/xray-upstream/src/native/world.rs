@@ -100,7 +100,7 @@ impl Installation {
                 let bump=desc.bump.as_ref().and_then(|b|Some((locate(&b.bump.reference)?,locate(&b.companion.reference)?)));
                 let name=key.1.first().cloned().unwrap_or_default();
                 let id=surfaces.len();
-                let foliage=mode==1&&foliage_shader(&key.0);
+                let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;
                 surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,mode,cutoff});
                 cache.insert(key,id);id
             };

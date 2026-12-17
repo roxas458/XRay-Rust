@@ -1,7 +1,7 @@
 struct Camera { view_proj: mat4x4<f32>, }
 struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, }
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 @group(1) @binding(0) var color_tex: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
@@ -43,7 +43,7 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     let texel=textureSample(color_tex,color_sampler,v.uv);
     var gloss=0.0;
     let det=ux.x*uy.y-ux.y*uy.x;
-    if material.surface.x>0.5 && abs(det)>0.00000001 && length(n)>0.000001 {
+    if material.surface.x>0.5 && v.depth<90.0 && abs(det)>0.00000001 && length(n)>0.000001 {
         let map=textureSampleGrad(normal_tex,color_sampler,v.uv,ux,uy);
         let t=(dx*uy.y-dy*ux.y)/det;
         let b=(dy*ux.x-dx*uy.x)/det;
@@ -75,9 +75,17 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         let sc=shadow.matrix*vec4<f32>(v.world_pos,1.0);
         let suv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
         if shadow.settings.x>0.5 && all(suv>=vec2<f32>(0.0)) && all(suv<=vec2<f32>(1.0)) && sc.z>=0.0 && sc.z<=1.0 {
-            visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,suv,sc.z-0.0015);
+            let bias=0.0008+0.002*(1.0-sun);
+            let sample_visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,suv,sc.z-bias);
+            let edge=min(min(suv.x,1.0-suv.x),min(suv.y,1.0-suv.y));
+            visibility=mix(1.0,sample_visibility,smoothstep(0.0,0.08,edge));
         }
-        let direct=atmosphere.sun.rgb*(sun+gloss*0.12*pow(sun,8.0))*ao*ao*mix(0.18,1.0,visibility);
+        let to_eye=atmosphere.eye.xyz-v.world_pos;
+        let view_dir=to_eye/max(length(to_eye),0.0001);
+        let half_vector=view_dir-normalize(atmosphere.direction.xyz);
+        let half_dir=half_vector/max(length(half_vector),0.0001);
+        let highlight=gloss*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
+        let direct=atmosphere.sun.rgb*(sun+highlight)*ao*ao*mix(0.18,1.0,visibility);
         rgb=texel.rgb*max(indirect+direct,vec3<f32>(0.045));
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }

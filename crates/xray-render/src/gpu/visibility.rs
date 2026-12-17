@@ -9,12 +9,19 @@ impl Bounds{
         let center=(min+max)*0.5;
         Self{center,radius:(max-min).length()*0.5+0.6}
     }
-    pub fn visible(self,vp:Mat4)->bool{
+    #[cfg(test)]
+    pub fn visible(self,vp:Mat4)->bool{Frustum::new(vp).visible(self)}
+}
+/// Extract and normalize clip planes once per view, not for each mesh.
+pub(super) struct Frustum{planes:[glam::Vec4;6]}
+impl Frustum{
+    pub fn new(vp:Mat4)->Self{
         let t=vp.transpose();let r=t.to_cols_array_2d();
         let a=glam::Vec4::from_array(r[0]);let b=glam::Vec4::from_array(r[1]);let c=glam::Vec4::from_array(r[2]);let d=glam::Vec4::from_array(r[3]);
-        [d+a,d-a,d+b,d-b,c,d-c].into_iter().all(|p|{
-            let n=p.truncate();n.dot(self.center)+p.w>=-self.radius*n.length()
-        })
+        Self{planes:[d+a,d-a,d+b,d-b,c,d-c].map(|p|{let l=p.truncate().length();if l.is_finite()&&l>1.0e-8{p/l}else{glam::Vec4::ZERO}})}
+    }
+    pub fn visible(&self,bounds:Bounds)->bool{
+        self.planes.iter().all(|p|p.truncate().dot(bounds.center)+p.w>=-bounds.radius)
     }
 }
 #[cfg(test)]

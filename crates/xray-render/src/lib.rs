@@ -92,10 +92,12 @@ mod tests {
 
 pub mod world;
 pub mod normal;
+pub mod mip;
 
 #[cfg(test)]
 mod budget_tests{
     use super::*;
+    #[test]fn shared_normals_count_once(){let mut s=Scene::demo();let n=std::sync::Arc::new(crate::normal::flat());let b=s.estimated_bytes();s.normal_maps.insert("a".into(),n.clone());s.normal_maps.insert("b".into(),n);assert_eq!(s.estimated_bytes(),b+4);}
     #[test]fn remaining_scene_budget(){let s=Scene::demo();assert_eq!(s.estimated_bytes()+s.remaining_bytes(),SCENE_BUDGET);}
 }
 

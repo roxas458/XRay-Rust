@@ -57,7 +57,7 @@ impl State {
         let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:80,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
         let camera_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&camera_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:atmosphere.as_entire_binding()}]});
@@ -66,7 +66,7 @@ impl State {
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
             wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
             wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}]});
-        let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+        let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,..Default::default()});
         let shadow=shadow::Shadow::new(&device,&material_layout);
         let rain=rain::Rain::new(&device,config.format);
         let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&camera_layout,&material_layout,&shadow.layout],push_constant_ranges:&[]});
@@ -80,7 +80,8 @@ impl State {
         let pipeline=make_pipeline(false);let transparent_pipeline=make_pipeline(true);
         let mut payload=crate::diagnostics::GpuPayload::default();
         let mut meshes=Vec::new();
-        let mut texture_cache=std::collections::HashMap::<(u32,u32,u64),Arc<wgpu::Texture>>::new();
+        let mut texture_cache=std::collections::HashMap::<(u32,u32,u64,bool),Arc<wgpu::Texture>>::new();
+        let mip_budget=scene.remaining_bytes().min(16*1024*1024);let mut mip_bytes=0usize;
         let flat=Arc::new(upload_normal(&device,&queue,&crate::normal::flat()));
         let mut normal_cache=std::collections::HashMap::<*const crate::Texture,Arc<wgpu::Texture>>::new();
         for m in scene.meshes {
@@ -104,12 +105,19 @@ impl State {
             use std::hash::{Hash,Hasher};
             let mut hasher=std::collections::hash_map::DefaultHasher::new();
             t.rgba.hash(&mut hasher);
-            let key=(t.width,t.height,hasher.finish());
+            let mip_allowed=matches!(m.material.mode,crate::DrawMode::Opaque)&&t.width.max(t.height)>16;
+            let key=(t.width,t.height,hasher.finish(),mip_allowed);
             let texture=if let Some(cached)=texture_cache.get(&key){Arc::clone(cached)}else{
-            let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1,sample_count:1,
+            let mips=if mip_allowed&&crate::mip::cost(t.width,t.height)<=mip_budget.saturating_sub(mip_bytes){crate::mip::chain(&t).unwrap_or_default()}else{Vec::new()};
+            let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1+mips.len() as u32,sample_count:1,
                 dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
             queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
                 &t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
+            for (i,mip) in mips.iter().enumerate(){
+                let size=wgpu::Extent3d{width:mip.width,height:mip.height,depth_or_array_layers:1};
+                queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:i as u32+1,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&mip.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(mip.width*4),rows_per_image:Some(mip.height)},size);
+                mip_bytes+=mip.rgba.len();payload.textures+=mip.rgba.len() as u64;
+            }
             payload.textures+=t.rgba.len() as u64;
             texture_cache.insert(key,Arc::clone(&texture));texture};
             let view=texture.create_view(&Default::default());let normal_view=normal.create_view(&Default::default());
@@ -128,6 +136,7 @@ impl State {
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
         println!("XRAY_GPU_NORMALS: unique={}",normal_cache.len());
+        println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}");
         drop(texture_cache);drop(normal_cache);
         // Isolate compute initialization validation from the existing renderer.
         device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -244,21 +253,21 @@ impl State {
         let mut sky_index=None;
         let sky_forward=self.forward();
         let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
-        let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.]];
+        let camera_pos=if self.free{self.eye}else{eye};
+        let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         if let Some(e)=self.environment.as_mut(){
             e.set_observer(self.eye.to_array());let s=e.sample();
             if self.free{sky_index=self.sky.as_ref().and_then(|sky|sky.prepare(&self.queue,s,sky_forward,aspect,self.wind_time));}
             // The authored sky color is a multiplier, so use a neutral sky base.
             clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
             env=[[s.fog[0],s.fog[1],s.fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),s.fog_distance,s.rain,1.],
-                 [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.]];
+                 [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         }
         env[2][3]=self.wind_time;
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&env));
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
         let mut enc=self.device.create_command_encoder(&Default::default());
-        let camera_pos=if self.free{self.eye}else{eye};
         let sun=Vec3::new(env[2][0],env[2][1],env[2][2]);
         let shadow_vp=self.shadow.prepare(&self.queue,camera_pos,sun,self.wind_time,self.player.is_some()&&env[3][0]+env[3][1]+env[3][2]>0.05);
         let shadow_triangles=self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos);
@@ -271,7 +280,8 @@ impl State {
                 occlusion_query_set:None,timestamp_writes:None});
             if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass);}
             pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.camera_group,&[]);pass.set_bind_group(2,&self.shadow.group,&[]);
-            let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||m.bounds.visible(vp));
+            let frustum=visibility::Frustum::new(vp);
+            let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds));
             let mut ordered:Vec<_>=self.meshes.iter().filter(|m|m.transparent).filter(visible).collect();
             ordered.sort_by(|a,b|b.center.distance_squared(camera_pos).total_cmp(&a.center.distance_squared(camera_pos)));
             let mut blending=false;

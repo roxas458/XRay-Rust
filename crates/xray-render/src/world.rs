@@ -146,6 +146,7 @@ mod material_tests{
     }
     #[test]fn mask_no_layers(){assert!(terrain(None,&solid([255;4]),[None;4],1).is_err());}
     #[test]fn hemi_range(){assert!((hemi(&solid([0;4]),[2.,-1.])-0.35).abs()<0.001);assert_eq!(hemi(&solid([255;4]),[0.,0.]),1.);}
+    #[test]fn lightmap_bilinear_midpoint(){let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,0,0,0,255]};assert!((hemi(&t,[0.5,0.5])-0.675).abs()<0.0001);}
     #[test]fn quality_limits(){assert_eq!(Quality::parse("high").unwrap().side(),1024);assert!(Quality::parse("ultra").is_err());}
 }
 
