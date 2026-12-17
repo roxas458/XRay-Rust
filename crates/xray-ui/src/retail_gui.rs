@@ -612,13 +612,23 @@ impl Skin{
                 for pic in l.pictures.iter().filter(|pic|matches!(pic.name.as_str(),"background_static"|"noice_static"|"caption_static"|"anim_static")){
                     if let Some((t,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
                 }
+                if let Some(r)=l.anchor("eptTasks"){if self.dialog_button(ui,l,"eptTasks",place(canvas,r),&loc("pda_btn_quests",tr("Tasks","Задания")),true,p.pda_tab==0){p.pda_tab=0;}}
+                if let Some(r)=l.anchor("eptMap"){if self.dialog_button(ui,l,"eptMap",place(canvas,r),&loc("pda_btn_map",tr("Map","Карта")),true,p.pda_tab==1){p.pda_tab=1;}}
                 let tabs=place(canvas,Rect{x:55.,y:49.,w:790.,h:36.});
                 ui.allocate_ui_at_rect(tabs,|ui|{ui.horizontal_wrapped(|ui|{
-                    ui.selectable_value(&mut p.pda_tab,0,loc("pda_btn_quests",tr("Tasks","Задания")));
-                    ui.selectable_value(&mut p.pda_tab,1,loc("pda_btn_map",tr("Map","Карта")));
+                    if l.anchor("eptTasks").is_none(){ui.selectable_value(&mut p.pda_tab,0,loc("pda_btn_quests",tr("Tasks","Задания")));}
+                    if l.anchor("eptMap").is_none(){ui.selectable_value(&mut p.pda_tab,1,loc("pda_btn_map",tr("Map","Карта")));}
                     ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
                 });});
-                let area=if p.pda_tab==1{task_layout.and_then(|t|t.anchor("level_frame").and_then(|r|t.nodes.iter().position(|n|n.name=="level_frame").filter(|&i|t.node_within(i,"main_wnd")).map(|_|r).or_else(||t.anchor("main_map_frame").map(|_|Rect{x:r.x+35.,y:r.y+190.,..r})))).unwrap_or(Rect{x:45.,y:105.,w:930.,h:595.})}else{Rect{x:45.,y:105.,w:930.,h:595.}};
+                let area=if p.pda_tab==1{
+                    if let Some(t)=task_layout{
+                        // The map frame is a sibling of the authored subwindow.
+                        if let Some(viewport)=t.map_viewport(){
+                            if let Some(pic)=t.hud_picture(&["main_map_frame"]){if let Some((tex,uv))=self.picture(pic){let r=Rect{x:viewport.x-6.,y:viewport.y-5.,..pic.rect};ui.painter().image(tex.id(),place(canvas,r),uv,Color32::from_white_alpha(pic.opacity));}}
+                            viewport
+                        }else{t.anchor("level_frame").unwrap_or(Rect{x:45.,y:105.,w:930.,h:595.})}
+                    }else{Rect{x:45.,y:105.,w:930.,h:595.}}
+                }else{Rect{x:45.,y:105.,w:930.,h:595.}};
                 let area=place(canvas,area);
                 ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));
                     if p.pda_tab==1{self.pda_map(ui,m,p,Vec2::new(area.width(),(area.height()-36.).max(1.)));}else{egui::ScrollArea::vertical().id_source("pda_tasks").max_height(area.height()).show(ui,|ui|{p.task_journal(ui,m);});}

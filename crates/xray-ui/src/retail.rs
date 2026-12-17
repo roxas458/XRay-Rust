@@ -540,6 +540,14 @@ mod inventory_053_tests{
 impl Layout{
     /// Some retail C++ dialogs attach sibling XML anchors to a parent window.
     /// Apply its offset only when the child is not already nested in that window.
+    pub fn map_viewport(&self)->Option<Rect>{
+        let index=self.nodes.iter().enumerate().find(|(i,n)|n.name=="level_frame"&&n.rect.is_some()&&self.node_within(*i,"map_wnd")).map(|(i,_)|i)?;
+        let n=&self.nodes[index];let local=n.rect?;
+        let r=Rect{x:n.origin[0],y:n.origin[1],..local};
+        let main=self.nodes.iter().enumerate().find(|(i,n)|n.name=="main_wnd"&&n.rect.is_some()&&self.node_within(*i,"map_wnd"));
+        if let Some((_,parent))=main{if !self.node_within(index,"main_wnd"){return Some(Rect{x:r.x+parent.rect?.x,y:r.y+parent.rect?.y,..r});}}
+        Some(r)
+    }
     pub fn attached_anchor(&self,name:&str,parent:&str)->Option<Rect>{
         let r=self.anchor(name)?;
         let index=self.nodes.iter().position(|n|n.name==name&&n.rect.is_some())?;
@@ -551,6 +559,10 @@ impl Layout{
 #[cfg(test)]
 mod story_layout_tests{
     use super::*;
+    #[test]fn map_viewport_uses_nested_authored_origin(){
+        let l=parse_layout("pda_tasks","<main_wnd x='0' y='0' width='1024' height='768'/><map_wnd><main_wnd x='35' y='190' width='955' height='520'/><level_frame x='6' y='5' width='922' height='488'/></map_wnd>").unwrap();
+        let r=l.map_viewport().unwrap();assert_eq!((r.x,r.y,r.w,r.h),(41.,195.,922.,488.));
+    }
     #[test]fn attached_dialog_list_offset_once(){
         let l=parse_layout("talk","<frame_top x='198' y='10' width='630' height='543'/><answers_list x='44' y='60' width='544' height='444'/><frame_bottom x='198' y='543' width='630' height='193'><questions_list x='44' y='45' width='544' height='139'/></frame_bottom>").unwrap();
         assert_eq!(l.attached_anchor("answers_list","frame_top").unwrap().x,242.);

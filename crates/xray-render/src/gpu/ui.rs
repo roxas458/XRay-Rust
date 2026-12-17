@@ -84,7 +84,7 @@ impl GameUi{
         if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
-        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
+        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.reset_story_ui();self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
     }
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
         let (speaker,d)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
@@ -149,7 +149,7 @@ impl GameUi{
             let target=meta.and_then(|t|i.campaign.task_zone_target(&t.target));
             xray_ui::pda::Task{id:key.to_owned(),title:text(meta.map(|t|t.title.as_str()).unwrap_or(key)),description:meta.filter(|t|!t.description.is_empty()).map(|t|text(&t.description)).unwrap_or_default(),state:match state{xray_script::TaskState::Active=>xray_ui::pda::TaskState::Active,xray_script::TaskState::Completed=>xray_ui::pda::TaskState::Completed,xray_script::TaskState::Failed=>xray_ui::pda::TaskState::Failed},target}
         }).collect();
-        let speaker=self.speaker.map(|id|format!("NPC {id}")).unwrap_or_default();
+        let speaker=self.speaker.map(|id|i.campaign.story_objects.get(&id).map(|o|text(&o.name)).filter(|n|!n.is_empty()).unwrap_or_else(||format!("NPC {id}"))).unwrap_or_default();
         let dialogue_history=self.dialogue_history.iter().map(|key|text(key)).collect();
         let lang=self.panels.settings.language;
         let hint=if let Some(item)=i.pick_candidate(p.player.feet){let name=i.inventory.definition(&item.section).map(|d|text(&d.name)).unwrap_or_else(||item.section.clone());format!("[F] {} {name}",lang.text("Pick up","Подобрать"))}else if s.doors.iter().any(|d|super::Vec3::from_array(p.player.feet).distance_squared(super::Vec3::from_array(d.center()))<=6.25){format!("[E] {}",lang.text("Door","Дверь"))}else{String::new()};

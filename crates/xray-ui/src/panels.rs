@@ -10,6 +10,7 @@ pub struct Model{pub tasks:Vec<crate::pda::Task>,pub level:String,pub position:[
 pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
 impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
 impl Panels{
+    pub fn reset_story_ui(&mut self){self.map_view=Default::default();self.global_map=false;self.pda_tab=0;self.task_filter=0;self.task_selected=None;}
     pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
     pub fn escape(&mut self){if self.screen==Screen::Settings{self.cancel_settings();return;}self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
@@ -269,7 +270,7 @@ impl Panels{
         }
         if let Some(task)=m.tasks.iter().find(|t|self.task_selected.as_deref()==Some(t.id.as_str())){
             ui.separator();ui.heading(&task.title);ui.label(&task.description);
-            if task.target.is_some()&&ui.button(tr("Show on map","Показать на карте")).clicked(){self.pda_tab=1;self.global_map=false;self.map_view.pending=task.target;}
+            if task.state==crate::pda::TaskState::Active&&task.target.is_some()&&ui.button(tr("Show on map","Показать на карте")).clicked(){self.pda_tab=1;self.global_map=false;self.map_view.pending=task.target;}
         }
     }
     pub(crate) fn dialogue_log(&self,ui:&mut egui::Ui,m:&Model,height:f32){

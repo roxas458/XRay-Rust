@@ -384,3 +384,8 @@ Mounted maingame and zone_map layouts, nested hud_states progress textures, boun
 ## 0.53.0 — Native Inventory & Trading Interface
 
 Uses mounted actor menu grid geometry and DDS item icons, available equipment anchors, localized item descriptions, and a nearby holder selector. Buy/sell and container exchanges use existing inventory ownership, capacity, distance and balance checks. Trading is per-item at preview prices, not full retail barter. See [runtime notes](docs/ui-0530.md). Windows validation remains manual-only.
+
+
+## 0.54.0 — Native PDA & Dialogue Interface
+
+Uses mounted PDA/task/map and talk XML layouts with separate local and global map texture loading, bounded mouse pan and zoom, active task zone markers, journal filtering, and session-local dialogue history. Dialogue choices still use the existing validated story and Lua runtime. See [runtime notes](docs/ui-0540.md). Windows validation remains manual-only.
