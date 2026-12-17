@@ -103,6 +103,13 @@ mod tests{
         let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("campaign_timers");
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.campaign_timers.states.is_empty());
     }
+    #[test]fn exit_rows_are_optional_and_bounded(){
+        let mut s=sample();s.npc_exits=vec![(7,"animpoint@a".into(),"walker@b".into(),"sit_out_0".into(),0.5)];
+        assert!(s.validate().is_ok());
+        s.npc_exits[0].4=1.5;assert!(s.validate().is_err());s.npc_exits[0].4=0.5;
+        let mut data=serde_json::to_value(s).unwrap();data.as_object_mut().unwrap().remove("npc_exits");
+        let s:Save=serde_json::from_value(data).unwrap();assert!(s.npc_exits.is_empty());
+    }
     #[test]fn graph_cycles_validate_and_legacy_default(){
         let mut s=sample();s.npc_graph_cycles=vec![(7,3)];assert!(s.validate().is_err());
         s.npc_animations=vec![(7,"animpoint@a".into(),"idle_0_idle_1".into(),0.5,false)];

@@ -227,5 +227,11 @@ mod tests{
         s.update_logic(0.25,|_|false);s.refresh_cover_owners();
         assert_eq!(s.active_scheme(1),Some("remark@wait"));assert_eq!(s.cover_owner("point"),None);assert!(s.exit_sample(1).is_none());
     }
+    #[test]fn invalid_exit_clip_does_not_register(){
+        let mut s=sim();
+        assert!(!s.register_exit(1,"animpoint_sit_normal_idle_1","animpoint_sit_normal_out_0",0.5));
+        assert!(!s.register_exit(1,"idle_0_idle_1","idle_0_idle_2",f32::NAN));
+        assert!(s.exit_snapshot().is_empty());
+    }
     #[test]fn invalid_save_rejected(){let mut s=sim();let mut rows=s.logic_snapshot();rows[0].2="missing".into();assert!(s.restore_logic(&rows).is_err());assert_eq!(s.active_scheme(1),Some("walker@start"));}
 }

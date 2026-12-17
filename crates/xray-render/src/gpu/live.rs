@@ -30,7 +30,7 @@ impl Model{
 /// Freeze the last sampled source pose, then blend in model space.
 /// No extra baked frames or GPU resources are allocated.
 #[derive(Default)]
-pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32}
+pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState}
 impl Crossfade{
     fn reset(&mut self){*self=Self::default();}
     fn update(&mut self,next:&Sample,dt:f32)->f32{
@@ -47,7 +47,7 @@ pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub mode
 pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
-fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Rest)}
+fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Motion(1)|ClipKey::Rest)}
 fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
     far&&idle&&stable&&clock.is_finite()&&dt.is_finite()&&dt>0.&&clock>dt&&
         ((clock-dt)*10.).floor()==(clock*10.).floor()
@@ -164,9 +164,9 @@ impl LivePreview{
             let palette=visual.model.rig.as_ref().and_then(|rig|{
                 let target=visual.model.bone_pose(&sample)?;
                 let mut pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
-                if a.motion==Motion::Idle&&named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<18.{
-                    ik::apply(rig,&mut pose,a.position,a.yaw,observer,world);
-                }
+                if a.motion!=Motion::Run&&named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<18.{
+                    ik::apply(rig,&mut pose,a.position,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
+                }else{visual.blend.ik=Default::default();}
                 rig.palette(&pose)
             });
             let (positions,next,blend)=visual.model.sample(&sample);

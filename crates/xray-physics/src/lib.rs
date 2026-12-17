@@ -54,13 +54,14 @@ impl CollisionWorld {
     }
     /// Local foot contact ray without player capsule-clearance requirement.
     /// No long-range floor snapping or steep surface contacts.
-    pub fn npc_foot_ground(&self,point:[f32;3])->Option<[f32;3]>{
+    pub fn npc_foot_ground(&self,point:[f32;3])->Option<[f32;3]>{self.npc_foot_contact(point).map(|p|p.0)}
+    pub fn npc_foot_contact(&self,point:[f32;3])->Option<([f32;3],[f32;3])>{
         if !finite(point){return None;}
         let origin=[point[0],point[1]+0.18,point[2]];
         let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
         let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.36,false,QueryFilter::default())?;
         if hit.normal.y<0.7{return None;}
-        Some([point[0],origin[1]-hit.time_of_impact,point[2]])
+        Some(([point[0],origin[1]-hit.time_of_impact,point[2]],[hit.normal.x,hit.normal.y,hit.normal.z]))
     }
     /// Prefer authored level.game respawn candidates. These are not campaign start records.
     /// Fallback is a deterministic overhead survey of the collision bounds.
@@ -152,7 +153,7 @@ mod tests{
     #[test]fn rejects_nan(){assert!(CollisionWorld::new(vec![[f32::NAN,0.,0.]],vec![[0,0,0]]).is_err());}
     #[test]fn local_foot_contact_rejects_distant_and_invalid(){
         let w=floor();
-        assert!(w.npc_foot_ground([1.,0.08,1.]).unwrap()[1].abs()<0.0001);
+        let (p,n)=w.npc_foot_contact([1.,0.08,1.]).unwrap();assert!(p[1].abs()<0.0001);assert!(n[1]>0.99);
         assert!(w.npc_foot_ground([0.,0.5,0.]).is_none());
         assert!(w.npc_foot_ground([f32::NAN,0.,0.]).is_none());
     }

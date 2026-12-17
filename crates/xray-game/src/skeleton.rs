@@ -75,6 +75,26 @@ impl Rig{
         for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
         Some(world)
     }
+    /// Offset a joint in skeleton space; conversion uses its parent's rotation.
+    pub fn offset_joint(&self,local:&mut [Joint],i:usize,delta:Vec3)->bool{
+        if i>=local.len()||!delta.is_finite()||delta.length()>0.15{return false;}
+        let Some(world)=self.world_pose(local)else{return false;};
+        let parent=self.parents[i].map(|p|world[p].to_scale_rotation_translation().1).unwrap_or(Quat::IDENTITY);
+        let next=local[i].translation+parent.inverse()*delta;
+        if !next.is_finite(){return false;}local[i].translation=next;true
+    }
+    /// Apply a small model-space tilt to the current authored foot rotation.
+    pub fn tilt_joint(&self,local:&mut [Joint],i:usize,normal:Vec3,max_angle:f32)->bool{
+        if i>=local.len()||!normal.is_finite()||normal.length_squared()<0.5||!max_angle.is_finite()||!(0.0..=0.4).contains(&max_angle){return false;}
+        let n=normal.normalize();if n.y<0.7{return false;}
+        let q=Quat::from_rotation_arc(Vec3::Y,n);
+        let angle=2.*q.w.abs().clamp(0.,1.).acos();
+        let delta=if angle>max_angle&&angle>0.{Quat::IDENTITY.slerp(q,max_angle/angle)}else{q};
+        let Some(world)=self.world_pose(local)else{return false;};
+        let parent=self.parents[i].map(|p|world[p].to_scale_rotation_translation().1).unwrap_or(Quat::IDENTITY);
+        let next=(parent.inverse()*delta*parent*local[i].rotation).normalize();
+        if !next.is_finite(){return false;}local[i].rotation=next;true
+    }
     /// Rotate a joint around skeleton-space vertical, preserving translations.
     pub fn yaw_joint(&self,local:&mut [Joint],i:usize,angle:f32)->bool{
         if i>=local.len()||!angle.is_finite()||angle.abs()>0.8{return false;}
@@ -170,6 +190,15 @@ impl Rig{
 mod tests{
     use super::*;
     fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn pelvis_offset_and_foot_tilt_are_bounded(){
+        let r=rig();let mut pose=r.bind_pose();
+        assert!(r.offset_joint(&mut pose,0,-Vec3::Y*0.05));
+        let p=r.world_pose(&pose).unwrap();assert!((p[1].w_axis.y+0.05).abs()<0.0001);
+        assert!(!r.offset_joint(&mut pose,0,Vec3::Y));
+        assert!(r.tilt_joint(&mut pose,1,Vec3::new(0.2,1.,0.),0.1));
+        let q=r.world_pose(&pose).unwrap();assert!(q[1].w_axis.truncate().distance(p[1].w_axis.truncate())<0.0001);
+        assert!(!r.tilt_joint(&mut pose,1,-Vec3::Y,0.1));
+    }
     #[test]fn named_joint_and_yaw(){
         let r=rig().with_names(vec!["Bip01".into(),"Bip01_Head".into()]);
         assert_eq!(r.named_joint("bip01_head"),Some(1));assert_eq!(r.parent(1),Some(0));
