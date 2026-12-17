@@ -92,3 +92,5 @@ mod clip_0554_tests{
 }
 
 pub mod lifecycle;
+
+pub mod objects;

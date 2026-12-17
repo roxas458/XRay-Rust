@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.64.0 — Native Object Registry, Factory & Spawn Architecture (identity foundation)
+
+- Introduce typed level-local identities and authored attachment validation, use the same parent resolver for inventory import, bind NPCs, expose read-only Lua record lookup and validate restored inventory against the catalog. Five tests added; not run. [Object migration notes](objects-0640.md).
+
 ## 0.63.0 — OpenXRay Architecture & Systematic Rust Reimplementation (foundation)
 
 - Map upstream engine modules at a pinned reference revision; extract NPC lifecycle observations and ordered events from the renderer, reuse switch hysteresis, add bounded Lua event delivery and partial level.object_by_id lookup. Five new tests; not run. [Architecture plan](openxray-0630.md).

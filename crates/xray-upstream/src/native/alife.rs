@@ -6,7 +6,7 @@ use xrf_chunk::ChunkReader;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 
 pub struct AlifeData{
-    pub game:GameGraph,pub simulation:Simulation,pub level_id:u8,
+    pub game:GameGraph,pub simulation:Simulation,pub level_id:u8,pub objects:xray_game::objects::Catalog,
     pub squads:usize,pub generated:usize,pub unresolved_squads:usize,pub skipped_objects:usize,
     pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
     pub zones:std::collections::BTreeMap<String,xray_script::campaign::Zone>,
@@ -24,6 +24,17 @@ impl Installation{
         let level_id=graph.levels.iter().find(|l|l.name.eq_ignore_ascii_case(level)).ok_or("level missing in embedded game graph")?.id;
         let level_view=SpawnFile::read_level_graph_from_chunks(&chunks,level).map_err(err)?;
         let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
+        let mut objects=xray_game::objects::Catalog::from_rows(placed.objects.iter().enumerate().map(|(i,o)|{
+            use xray_game::objects::{Class,SpawnRow};
+            let h=&o.header;let class=match o.inherited.get_class(){
+                AlifeClass::SeActor=>Class::Actor,AlifeClass::CseAlifeTrader=>Class::Trader,
+                AlifeClass::SeStalker|AlifeClass::SeMonster=>Class::Npc,
+                AlifeClass::SimSquadScripted=>Class::Squad,AlifeClass::CseAlifeInventoryBox=>Class::Container,
+                c if c.is_inventory_item()=>Class::Item,_=>Class::Other,
+            };
+            SpawnRow{index:i as u32,packet_id:h.id,spawn_id:h.spawn_id,parent_packet:h.has_parent().then_some(h.parent_id),
+                story_id:o.inherited.get_abstract().map(|a|a.story_id),section:h.section.clone(),name:h.name.clone(),class}
+        }))?;
         let ai_path=format!("levels\\{level}\\level.ai");
         let ai_size=self.search.read_size(&ai_path).ok_or("level.ai missing")?;
         if ai_size>128*1024*1024{return Err("AI map exceeds input budget".into());}
@@ -303,6 +314,13 @@ impl Installation{
 
         // Do not retain profile bindings for spawn candidates that could not be placed.
         let agent_ids=simulation.agents.iter().map(|a|a.seed.id).collect::<std::collections::BTreeSet<_>>();
+        let mut rejected=0;
+        for a in &simulation.agents{
+            let id=a.seed.id;
+            let (placed,squad)=if id&0x8000_0000!=0{(None,None)}else if id%16==0{(Some(id/16),None)}else{(None,Some(id/16))};
+            if let Err(e)=objects.bind_npc(id,&a.seed.section,placed,squad){rejected+=1;eprintln!("XRAY_OBJECT_BIND_SKIP: {id}: {e}");}
+        }
+        println!("XRAY_OBJECT_REGISTRY: records={}; npcs={}; unresolved_parents={}; rejected_npcs={rejected}",objects.len(),objects.npc_count(),objects.unresolved_parents());
         npc_profiles.retain(|id,_|agent_ids.contains(id));
         story_npcs.retain(|key,id|story_objects.contains_key(key)&&!ambiguous_story.contains(key)&&agent_ids.contains(id));
         trader_npcs.retain(|_,id|agent_ids.contains(id));
@@ -326,7 +344,7 @@ impl Installation{
         println!("XRAY_SMART_HOME: exclusive={named_homes}; nearby_preview={nearby}");
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
-        Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
+        Ok(AlifeData{game,simulation,level_id,objects,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
     }
 }
 #[cfg(test)]

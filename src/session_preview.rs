@@ -37,6 +37,8 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.zones=data.zones;
         campaign.story_objects=data.story_objects;
         campaign.story_npcs=data.simulation.story_npcs.clone();
+        inv.validate_object_catalog(&data.objects)?;
+        campaign.objects=std::sync::Arc::new(data.objects);
         campaign.npc_dialogues=install.npc_dialogue_bindings(&data.npc_profiles);
         println!("XRAY_NPC_DIALOGUES: bound_npcs={}; dialogs={}; story_objects={}",campaign.npc_dialogues.by_npc.len(),campaign.npc_dialogues.dialogs.len(),campaign.story_objects.len());
         let machines=std::mem::take(&mut campaign.machines);

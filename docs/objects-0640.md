@@ -1,0 +1,13 @@
+# 0.64.0 — Native Object Registry, Factory & Spawn Architecture
+
+Reference only: [OpenXRay pinned revision](https://github.com/OpenXRay/xray-16/tree/e973013044fd9afcfa4eb214a811988d14b71a0d/src), xrGame/alife_object_registry.h, alife_spawn_registry.cpp and xrServerEntities/object_factory*. Existing XRF Tools dependency reads the player's all.spawn. No copied upstream code or game assets.
+
+- xray-game::objects::Catalog is a level-local identity/metadata registry, not yet a unified authoritative mutable object store. Placed(index) and GeneratedNpc(legacy) are disjoint typed IDs. The Lua encoded values are below 2^33 and exactly representable. Placed indices remain dependent on the XRF decoded level roster, not native retail server IDs or cross-level stable IDs.
+- Packet and story aliases only resolve unique non-sentinel IDs. Parent chains are validated iteratively; ambiguous, missing and cyclic chains remain unresolved. The inventory importer uses these authored links rather than a separate raw parent lookup.
+- A-Life binds existing preview IDs to catalog records, or generates a distinct NPC record with optional authored squad origin. Startup simulation NPCs have no placed origin. Failed bindings are logged, not substituted with unrelated IDs. Current simulation remains authoritative for position/online state. Generated catalog records can be released independently; actual despawn must coordinate simulation, physics and scripts and is not implemented here.
+- Inventory remains authoritative for mutable ownership, equipment and balances. Authored parent metadata is never confused with current ownership. Validate imported and restored inventory against catalog class and section; no change to the format-2 save schema. Old saves can still be rejected if the imported item roster changes. Generated NPC IDs are reconstructed from current level input, not separately persisted.
+- Session stores the catalog in Arc and exposes read-only xray.object_id_for_npc, object_id_for_packet, object_id_for_story, object_record. Existing level.object_by_id retains preview ID semantics. No full retail factory class dispatch or native script object handles.
+- Five new tests for namespaces, aliases, parent cycles, inventory restore and Lua record lookup. They have not been executed. Compare against original behavior on owned CoP 1.6.02 resources.
+
+## Validation
+Manual Windows workflow only; no automatic dispatch. Check XRAY_OBJECT_REGISTRY and XRAY_OBJECT_BIND_SKIP, actual item ownership and save/reload; compare NPC roster and story aliases. Full factory, stable runtime allocation, destruction across subsystems, cross-level IDs, mutable parent graph, save migration and complete campaign remain pending.

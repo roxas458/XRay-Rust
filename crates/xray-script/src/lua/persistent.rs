@@ -34,13 +34,13 @@ impl Program{
 #[derive(Default)]
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
-    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,declared_info:std::sync::Arc<BTreeSet<String>>,feet:[f32;3],writable:bool,
+    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,catalog:std::sync::Arc<xray_game::objects::Catalog>,declared_info:std::sync::Arc<BTreeSet<String>>,feet:[f32;3],writable:bool,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
         Self{story:story.clone(),tasks:campaign.tasks.keys().cloned().collect(),
             zones:campaign.zones.keys().filter_map(|n|campaign.zone_status(n).map(|v|(n.clone(),v))).collect(),
-            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
+            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),catalog:campaign.objects.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
@@ -175,6 +175,17 @@ impl SessionVm{
         let c=context.clone();api.set("game_object",lua.create_function(move |lua,id:u32|{
             if !c.borrow().npcs.get(&id).is_some_and(|n|n.online){return Ok(None);}
             Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?))
+        }).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("object_id_for_npc",lua.create_function(move |_,id:u32|Ok(c.borrow().catalog.npc(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("object_id_for_packet",lua.create_function(move |_,id:u16|Ok(c.borrow().catalog.packet(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("object_id_for_story",lua.create_function(move |_,id:u32|Ok(c.borrow().catalog.story(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
+        let c=context.clone();api.set("object_record",lua.create_function(move |lua,id:u64|{
+            use xray_game::objects::{ObjectId,Parent};
+            let c=c.borrow();let Some(r)=ObjectId::decode(id).and_then(|id|c.catalog.record(id))else{return Ok(None);};
+            let t=lua.create_table()?;t.set("id",id)?;t.set("class",r.class.name())?;t.set("section",r.section.as_str())?;t.set("name",r.name.as_str())?;
+            t.set("packet_id",r.packet_id)?;t.set("spawn_id",r.spawn_id)?;t.set("origin",r.origin.map(|v|v.encoded()))?;
+            let parent=match r.authored_parent{Parent::Root=>"root",Parent::Attached(p)=>{t.set("authored_parent",p.encoded())?;"attached"},Parent::Unresolved=>"unresolved"};
+            t.set("parent_status",parent)?;Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("npc_signal",lua.create_function(move |_,(id,signal):(u32,String)|{
             let mut c=c.borrow_mut();c.write()?;if !c.npcs.contains_key(&id){return Err(runtime("NPC not registered"));}
@@ -327,6 +338,14 @@ mod tests{
         assert!(vm.load_program(&program(b"xray.give_info('bad')"),&s,&r,&[],[0.;3]).is_err());
         let p=program(b"function start() end; function bad() xray.give_info('bad'); return true end");let mut vm=SessionVm::new().unwrap();
         vm.load_program(&p,&s,&r,&[],[0.;3]).unwrap();assert!(vm.predicate("intro.bad",&s,&r,&[],[0.;3]).is_err());assert!(!s.has("bad"));
+    }
+    #[test]fn canonical_record_lookup(){
+        use xray_game::objects::{Catalog,SpawnRow,Class};
+        let mut catalog=Catalog::from_rows([SpawnRow{index:2,packet_id:7,spawn_id:1,parent_packet:None,story_id:Some(42),section:"npc".into(),name:"named".into(),class:Class::Npc}]).unwrap();
+        catalog.bind_npc(32,"npc",Some(2),None).unwrap();
+        let p=program(b"function start() end; function allowed() local id=xray.object_id_for_npc(32); local o=xray.object_record(id); return id==2 and xray.object_id_for_packet(7)==id and xray.object_id_for_story(42)==id and o.section=='npc' and o.parent_status=='root' and xray.object_record(999)==nil end");
+        let mut r=Runtime::default();r.objects=std::sync::Arc::new(catalog);let s=Story::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();assert!(v.predicate("intro.allowed",&s,&r,&[],[0.;3]).unwrap());
     }
     #[test]fn level_and_alife_lookup_contract(){
         let p=program(b"function start() end; function allowed() return level.object_by_id(7)~=nil and level.object_by_id(8)==nil and alife():object(8)~=nil and level.object_by_id(9)==nil end");

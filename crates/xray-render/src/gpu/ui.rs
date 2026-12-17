@@ -64,6 +64,7 @@ impl GameUi{
         if data.doors.len()!=s.doors.len()||s.doors.iter().any(|d|!data.doors.iter().any(|r|r.0==d.id)){return Err("saved door roster differs from session".into());}
         let i=s.inventory.as_ref().ok_or("no inventory")?;
         let mut inventory=i.inventory.clone();inventory.restore(&data.inventory)?;
+        if !i.campaign.objects.is_empty(){i.campaign.objects.validate_inventory(&inventory)?;}
         let mut story=i.story.clone();story.restore(&data.story)?;i.campaign.validate_timers(&story,&data.campaign_timers)?;
         let sim=&s.live.as_ref().ok_or("no A-Life")?.sim;sim.validate_nodes(&data.npc_nodes)?;sim.validate_motion_save(&data.npc_motion,&data.npc_nodes)?;sim.validate_logic_save(&data.npc_logic)?;sim.validate_game_timers(&data.npc_game_timers,&data.npc_logic)?;sim.validate_exit_save(&data.npc_exits,&data.npc_logic,&data.npc_nodes)?;s.live.as_ref().unwrap().validate_animation_save(&data.npc_animations,&data.npc_logic)?;s.live.as_ref().unwrap().validate_channels(&data.npc_channels)?;
         // Validate the target pose with target door colliders, rolling back if invalid.
