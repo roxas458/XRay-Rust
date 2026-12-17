@@ -72,7 +72,8 @@ impl State {
         let size=window.inner_size();
         let max_side=device.limits().max_texture_dimension_2d;
         if size.width>max_side || size.height>max_side {return Err("window exceeds GPU texture limit".into());}
-        let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
+        let mut config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
+        if surface.get_capabilities(&adapter).usages.contains(wgpu::TextureUsages::COPY_SRC){config.usage|=wgpu::TextureUsages::COPY_SRC;}
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -403,9 +404,11 @@ impl State {
         }
         if let Some(d)=active_deferred{d.finish_post(&mut enc,&self.queue,&view);}
         self.submitted=submitted;
+        let capture=self.ui.as_mut().and_then(|u|u.capture_slot.take()).and_then(|slot|thumbnail::encode(&self.device,&mut enc,&frame.texture,&self.config).map(|b|(slot,b)));
         let mut commands=Vec::new();
         if let Some(mut ui)=self.ui.take(){commands=ui.frame(self,window,&view,&mut enc);self.ui=Some(ui);}
         commands.push(enc.finish());self.queue.submit(commands);frame.present();
+        if let Some((slot,capture))=capture{if let Some(b)=thumbnail::read(&self.device,capture){if let Some(u)=self.ui.as_mut(){u.store_thumbnail(slot,&b);}}}
         if let Some(mode)=self.pending_present.take(){if self.config.present_mode!=mode{self.config.present_mode=mode;self.surface.configure(&self.device,&self.config);}}
         Ok(())
     }
@@ -444,9 +447,16 @@ pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),Strin
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)
 }
+mod thumbnail;
+fn apply_window_preferences(window:&Window,g:&xray_ui::preferences::Graphics){
+    window.set_fullscreen(if g.fullscreen{Some(winit::window::Fullscreen::Borderless(None))}else{None});
+    if !g.fullscreen{if let Some((w,h))=g.resolution.size(){let _=window.request_inner_size(winit::dpi::PhysicalSize::new(w,h));}}
+}
+fn apply_graphics(g:&xray_ui::preferences::Graphics){for (key,on) in g.environment(){std::env::set_var(key,if on{"1"}else{"0"});}}
 fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>,mut deferred:Option<DeferredLoader>)->Result<(),String>{
     let events=EventLoop::new().map_err(|e|e.to_string())?;
     let window=Arc::new(WindowBuilder::new().with_title(concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," | Scene preview")).with_inner_size(winit::dpi::LogicalSize::new(1024,720)).build(&events).map_err(|e|e.to_string())?);
+    if let Some(p)=ui_config.as_ref().and_then(|c|xray_ui::preferences::read(&c.path).ok()){apply_graphics(&p.graphics);apply_window_preferences(&window,&p.graphics);}
     let mut state_slot=Some(pollster::block_on(State::new(window.clone(),scene,free,player,animation,doors,live,inventory,environment,ui_config))?);
     let mut first_frame=true;
     let mut title_time=Instant::now();
@@ -504,13 +514,15 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                             Ok(prepared)=>{
                                 report(0.96,"GPU resources");
                                 let settings=state.ui.as_ref().map(|u|u.panels.settings.clone()).unwrap_or_default();
+                                let graphics=state.ui.as_ref().map(|u|u.panels.graphics.clone()).unwrap_or_else(xray_ui::preferences::Graphics::from_environment);
+                                apply_graphics(&graphics);
                                 // Release the menu device, media workers and surface before creating the world renderer.
                                 drop(state_slot.take());
                                 let PreparedSession{scene,session,doors,live,inventory,environment,config}=prepared;
                                 match pollster::block_on(State::new(window.clone(),scene,true,Some(session),None,doors,Some(live),Some(inventory),Some(environment),Some(config))){
                                     Ok(mut world)=>{
                                         if let Some(mut u)=world.ui.take(){
-                                            u.panels.settings=settings;u.panels.difficulty=request.difficulty;
+                                            u.panels.settings=settings;u.panels.graphics=graphics;u.panels.difficulty=request.difficulty;
                                             u.panels.screen=xray_ui::panels::Screen::Game;
                                             if let Some(slot)=request.slot{if let Err(e)=u.load(&mut world,slot){u.panels.status=e;u.panels.screen=xray_ui::panels::Screen::Pause;}}
                                             world.ui=Some(u);

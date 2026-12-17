@@ -15,11 +15,11 @@ impl Resolution{
     pub fn size(self)->Option<(u32,u32)>{match self{Self::Default=>None,Self::R1280x720=>Some((1280,720)),Self::R1366x768=>Some((1366,768)),Self::R1600x900=>Some((1600,900)),Self::R1920x1080=>Some((1920,1080)),Self::R2560x1440=>Some((2560,1440))}}
     pub fn label(self)->&'static str{match self{Self::Default=>"Default / Auto",Self::R1280x720=>"1280 × 720",Self::R1366x768=>"1366 × 768",Self::R1600x900=>"1600 × 900",Self::R1920x1080=>"1920 × 1080",Self::R2560x1440=>"2560 × 1440"}}
 }
-pub const EFFECTS:[(&str,&str,&str);15]=[
-    ("XRAY_PARALLAX","Parallax mapping","Параллакс"),("XRAY_CSM","Sun cascades","Каскады солнца"),("XRAY_LOCAL_SHADOWS","Local shadows","Локальные тени"),("XRAY_ATMOSPHERE","Atmosphere","Атмосфера"),("XRAY_SSAO","SSAO","SSAO"),("XRAY_SSAO_HIGH","High SSAO","Улучшенный SSAO"),("XRAY_SSR","SSR","Отражения SSR"),("XRAY_WATER_SSR","Water SSR","Отражения воды"),("XRAY_WATER_REFRACTION","Water refraction","Преломление воды"),("XRAY_WET_SURFACES","Wet surfaces","Мокрые поверхности"),("XRAY_PUDDLES","Puddles","Лужи"),("XRAY_RAIN_OCCLUSION","Rain occlusion","Защита от дождя"),("XRAY_PBR","PBR","PBR"),("XRAY_IBL","IBL","IBL"),("XRAY_SSGI","SSGI","SSGI")];
+pub const EFFECTS:[(&str,&str,&str);16]=[
+    ("XRAY_PARALLAX","Parallax mapping","Параллакс"),("XRAY_CSM","Sun cascades","Каскады солнца"),("XRAY_LOCAL_SHADOWS","Local shadows","Локальные тени"),("XRAY_ATMOSPHERE","Atmosphere","Атмосфера"),("XRAY_SSAO","SSAO","SSAO"),("XRAY_SSAO_HIGH","High SSAO","Улучшенный SSAO"),("XRAY_SSR","SSR","Отражения SSR"),("XRAY_WATER_SSR","Water SSR","Отражения воды"),("XRAY_WATER_REFRACTION","Water refraction","Преломление воды"),("XRAY_WET_SURFACES","Wet surfaces","Мокрые поверхности"),("XRAY_PUDDLES","Puddles","Лужи"),("XRAY_RAIN_OCCLUSION","Rain occlusion","Защита от дождя"),("XRAY_PBR","PBR","PBR"),("XRAY_IBL","IBL","IBL"),("XRAY_SSGI","SSGI","SSGI"),("XRAY_LIGHT_PROBES","Light probes","Локальное освещение")];
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq,Default)]
 #[serde(default,deny_unknown_fields)]
-pub struct Graphics{pub renderer:Renderer,pub resolution:Resolution,pub fullscreen:bool,pub effects:[bool;15]}
+pub struct Graphics{pub renderer:Renderer,pub resolution:Resolution,pub fullscreen:bool,pub effects:[bool;16]}
 impl Graphics{
     pub fn from_environment()->Self{
         let enabled=|k:&str|std::env::var(k).as_deref()==Ok("1");
@@ -29,7 +29,6 @@ impl Graphics{
         let deferred=self.renderer!=Renderer::Forward;
         let mut flags=vec![("XRAY_DEFERRED",deferred),("XRAY_HDR",self.renderer==Renderer::Hdr)];
         for (i,(key,_,_)) in EFFECTS.iter().enumerate(){flags.push((*key,deferred&&self.effects[i]));}
-        flags.push(("XRAY_LIGHT_PROBES",deferred&&self.effects[13]));
         flags
     }
 }

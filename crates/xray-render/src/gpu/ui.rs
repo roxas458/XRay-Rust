@@ -12,7 +12,7 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,
 }
 pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
@@ -38,9 +38,13 @@ impl GameUi{
         });
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
         let save_labels=slot_summaries(&config.path);
-        Self{panels:Panels::default(),config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false}
+        let mut panels=Panels::default();panels.graphics=xray_ui::preferences::Graphics::from_environment();
+        if let Ok(p)=xray_ui::preferences::read(&config.path){panels.settings=p.settings;panels.graphics=p.graphics;}
+        for slot in 0..xray_ui::slots::SLOTS{if save_labels[slot].is_some(){if let Some(b)=xray_ui::slots::thumbnail(&config.path,slot){panels.thumbnails.insert(slot,context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],&b),egui::TextureOptions::LINEAR));}}}
+        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None}
     }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
+    pub(super) fn store_thumbnail(&mut self,slot:usize,b:&[u8]){if xray_ui::slots::set_thumbnail(&self.config.path,slot,b).is_ok(){self.panels.thumbnails.insert(slot,self.context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],b),egui::TextureOptions::LINEAR));}}
     fn save(&self,s:&State,slot:usize)->Result<(),String>{
         let p=s.player.as_ref().ok_or("no player")?;let i=s.inventory.as_ref().ok_or("no inventory")?;
         let live=s.live.as_ref().ok_or("no A-Life")?;let e=s.environment.as_ref().ok_or("no weather")?;
@@ -79,7 +83,7 @@ impl GameUi{
         if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
-        self.panels.settings=data.settings;self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
+        self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
     }
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
         let (speaker,d)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
@@ -168,6 +172,24 @@ impl GameUi{
         for action in actions{
             let result=match action{
                 Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
+                Action::ApplySettings=>{
+                    let preferences=xray_ui::preferences::Preferences{settings:self.panels.settings.clone(),graphics:self.panels.graphics.clone()};
+                    let result=xray_ui::preferences::write(&self.config.path,&preferences);
+                    if result.is_ok(){super::apply_window_preferences(window,&preferences.graphics);}
+                    result
+                },
+                Action::SaveNamed(slot,name)=>{
+                    let name=name.trim();
+                    if !name.is_empty()&&!xray_ui::slots::valid_name(name){Err("Invalid save name (1–64 characters)".into())}
+                    else{self.save(s,slot).and_then(|_|{
+                        self.panels.thumbnails.remove(&slot);
+                        if let Ok(path)=xray_ui::slots::thumbnail_path(&self.config.path,slot){let _=std::fs::remove_file(path);}
+                        self.capture_slot=Some(slot);
+                        let result=xray_ui::slots::set_name(&self.config.path,slot,name);
+                        self.save_labels=slot_summaries(&self.config.path);
+                        result
+                    })}
+                },
                 Action::LoadLatest=>{
                     match xray_ui::slots::latest(&self.config.path,|slot|self.save_labels.get(slot).is_some_and(Option::is_some)){
                         Some(slot)=>if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)},
@@ -208,4 +230,4 @@ fn save_summary(path:&std::path::Path)->Option<String>{
     Some(format!("{} · {:02}:{:02} · {}%",s.level,(s.time/3600.) as u32,(s.time/60.) as u32%60,(s.health*100.).round() as u32))
 }
 
-fn slot_summaries(base:&std::path::Path)->Vec<Option<String>>{(0..xray_ui::slots::SLOTS).map(|i|xray_ui::slots::path(base,i).ok().and_then(|p|save_summary(&p))).collect()}
+fn slot_summaries(base:&std::path::Path)->Vec<Option<String>>{(0..xray_ui::slots::SLOTS).map(|i|xray_ui::slots::path(base,i).ok().and_then(|p|save_summary(&p)).map(|summary|xray_ui::slots::name(base,i).map_or(summary.clone(),|n|format!("{n} · {summary}")))).collect()}
