@@ -75,7 +75,7 @@ impl State {
         let config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:112,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:128,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let local_lights=device.create_buffer(&wgpu::BufferDescriptor{label:Some("local light uniform"),size:512,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
@@ -131,12 +131,12 @@ impl State {
             let detail=if let Some(d)=d{let key=Arc::as_ptr(&d.texture);detail_cache.entry(key).or_insert_with(||{payload.textures+=d.texture.rgba.len() as u64;Arc::new(upload_aux(&device,&queue,&d.texture,wgpu::TextureFormat::Rgba8UnormSrgb))}).clone()}else{neutral_detail.clone()};
             let h=scene.height_maps.get(&m.material.name);
             let height=if let Some(h)=h{height_cache.entry(Arc::as_ptr(h)).or_insert_with(||{payload.textures+=h.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,h))}).clone()}else{flat.clone()};
-            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if h.is_some(){1.}else{0.}]];
+            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(&m.material.name,m.material.mode)];
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&params_data),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;
             payload.indices+=(m.indices.len()*4) as u64;
-            payload.uniforms+=32;
+            payload.uniforms+=48;
             let t=m.material.texture;
             if t.width>device.limits().max_texture_dimension_2d||t.height>device.limits().max_texture_dimension_2d{return Err("texture exceeds GPU dimension limit".into());}
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
@@ -337,8 +337,12 @@ impl State {
         let now=Instant::now();let dt=now.duration_since(std::mem::replace(&mut self.weather_last,now)).as_secs_f32();
         self.wetness=approach_wetness(self.wetness,env[1][2],dt);
         env[3][3]=if pair.is_some(){1.}else{0.};env[4][3]=sky_blend;
-        let mut data=[0f32;28];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
-        data[24..28].copy_from_slice(&[sky_tint[0],sky_tint[1],sky_tint[2],if std::env::var("XRAY_WET_SURFACES").as_deref()==Ok("1"){self.wetness}else{0.}]);
+        let mut data=[0f32;32];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
+        data[24..28].copy_from_slice(&[sky_tint[0],sky_tint[1],sky_tint[2],if std::env::var("XRAY_WET_SURFACES").as_deref()==Ok("1")||std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){self.wetness}else{0.}]);
+        data[28]=if std::env::var("XRAY_PBR").as_deref()==Ok("1"){1.}else{0.};
+        data[29]=if std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){1.}else{0.};
+        data[30]=if std::env::var("XRAY_WATER_SSR").as_deref()==Ok("1"){1.}else{0.};
+        data[31]=if std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1"){1.}else{0.};
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));
         let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
         self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));

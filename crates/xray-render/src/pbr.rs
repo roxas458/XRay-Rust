@@ -1,0 +1,27 @@
+//! Conservative legacy material defaults; these are not authored metal/rough maps.
+use crate::DrawMode;
+pub fn legacy_profile(name:&str,mode:DrawMode)->[f32;4]{
+    let path=name.to_ascii_lowercase();
+    let metal=path.split(|c:char|!c.is_ascii_alphanumeric()).any(|s|matches!(s,"metal"|"steel"|"iron"|"aluminium"|"aluminum"|"chrome"));
+    match mode{
+        DrawMode::Water=>[0.,0.15,0.,0.],
+        DrawMode::Blend(_)=>[0.,0.5,0.,1.],
+        DrawMode::Cutout(_)=>[0.,1.,0.,0.],
+        DrawMode::Opaque if path.starts_with("foliage:")=>[0.,1.,0.,0.],
+        DrawMode::Opaque if metal=>[0.75,0.72,1.,0.],
+        DrawMode::Opaque=>[0.,0.85,1.,0.],
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn conservative_legacy_defaults(){
+        assert_eq!(legacy_profile("brick_wall",DrawMode::Opaque)[0],0.);
+        assert_eq!(legacy_profile("textures/metal/steel",DrawMode::Opaque)[0],0.75);
+        assert_eq!(legacy_profile("metallurgy",DrawMode::Opaque)[0],0.);
+    }
+    #[test]fn non_ground_materials_exclude_puddles(){
+        for mode in [DrawMode::Water,DrawMode::Blend(0),DrawMode::Cutout(96)]{assert_eq!(legacy_profile("metal",mode)[2],0.);}
+        assert_eq!(legacy_profile("foliage:tree",DrawMode::Opaque)[2],0.);
+    }
+}

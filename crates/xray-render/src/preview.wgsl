@@ -1,7 +1,7 @@
 struct Camera { view_proj: mat4x4<f32>, }
-struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, }
+struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, pbr:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, }
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, controls:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 struct LocalLight { position_range:vec4<f32>, color_kind:vec4<f32>, direction_outer:vec4<f32>, attenuation_inner:vec4<f32>, }
 struct LocalLights { values:array<LocalLight,8>, }
@@ -157,7 +157,42 @@ fn sample_surface(v:Out)->SurfaceSample {
     if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
     return SurfaceSample(texel,normal,gloss,clamp(v.light,0.0,1.0),material.surface.y);
 }
-fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32,position:vec3<f32>,contact_ao:f32)->vec3<f32>{
+fn brdf(albedo:vec3<f32>,n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,roughness:f32,metallic:f32)->vec3<f32>{
+    let h0=v+l;let h=h0/max(length(h0),0.0001);
+    let nv=max(dot(n,v),0.0001);let nl=max(dot(n,l),0.0);
+    let nh=max(dot(n,h),0.0);let vh=max(dot(v,h),0.0);
+    let a=roughness*roughness;let a2=a*a;
+    let d0=nh*nh*(a2-1.0)+1.0;
+    let distribution=a2/max(3.14159265*d0*d0,0.00001);
+    let k=(roughness+1.0)*(roughness+1.0)/8.0;
+    let geometry=(nv/(nv*(1.0-k)+k))*(nl/max(nl*(1.0-k)+k,0.0001));
+    let f0=mix(vec3<f32>(0.04),albedo,metallic);
+    let f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-vh,5.0);
+    let specular=distribution*geometry*f/max(4.0*nv*nl,0.0001);
+    let diffuse=(vec3<f32>(1.0)-f)*(1.0-metallic)*albedo/3.14159265;
+    return (diffuse+specular)*nl;
+}
+fn pbr_local(albedo:vec3<f32>,n:vec3<f32>,v:vec3<f32>,p:vec3<f32>,rough:f32,metal:f32)->vec3<f32>{
+    var rgb=vec3<f32>(0.0);
+    for(var i=0u;i<8u;i+=1u){
+        let l=lights.values[i];let delta=l.position_range.xyz-p;let d2=dot(delta,delta);let r=l.position_range.w;
+        if r>0.0&&d2<r*r{
+            let d=sqrt(max(d2,0.000001));let incoming=delta/d;
+            var cone=1.0;
+            if l.color_kind.w>0.5{cone=smoothstep(l.direction_outer.w,max(l.direction_outer.w+0.0001,l.attenuation_inner.w),dot(-incoming,l.direction_outer.xyz));}
+            let fall=1.0-smoothstep(0.0,r,d);
+            let denom=max(dot(l.attenuation_inner.xyz,vec3<f32>(1.0,d,d2)),1.0);
+            rgb+=brdf(albedo,n,v,incoming,rough,metal)*l.color_kind.rgb*cone*fall*fall*spot_visibility(i,p,max(dot(n,incoming),0.0))/denom;
+        }
+    }
+    return min(rgb,vec3<f32>(8.0));
+}
+fn legacy_roughness(gloss:f32,base:f32)->f32{return clamp(base-gloss*0.65,0.12,1.0);}
+fn puddle_factor(p:vec3<f32>,n:vec3<f32>,wet:f32,eligible:f32)->f32{
+    let patch=sin(p.x*0.47+sin(p.z*0.27))*cos(p.z*0.39)+0.3*sin(p.x*1.1+p.z*0.8);
+    return atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(n.y))*smoothstep(0.1,0.65,patch);
+}
+fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32,position:vec3<f32>,contact_ao:f32,profile:vec3<f32>)->vec3<f32>{
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(ao,0.0,1.0);
     var rgb = albedo * light;
     if atmosphere.distance.w > 0.5 {
@@ -173,7 +208,8 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         let view_dir=to_eye/max(length(to_eye),0.0001);
         let half_vector=view_dir-normalize(atmosphere.direction.xyz);
         let half_dir=half_vector/max(length(half_vector),0.0001);
-        let wet=wet_factor(normal,position)*(1.0-clamp(emission,0.0,1.0));
+        let wet=wet_factor(normal,position)*(1.0-clamp(emission,0.0,1.0))*profile.z;
+        let puddle=puddle_factor(position,normal,wet,profile.z);
         let shine=mix(gloss,max(gloss,0.7),wet);
         let highlight=shine*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
         let direct=atmosphere.sun.rgb*(sun+highlight)*ao*ao*mix(0.18,1.0,visibility);
@@ -185,6 +221,20 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         
         let fresnel=0.04+0.96*pow(1.0-clamp(facing,0.0,1.0),5.0);
         rgb=rgb*(1.0-wet*0.25)+environment_color(sky_reflection)*shine*fresnel*(0.12+wet*0.28)*contact_ao;
+        if atmosphere.controls.x>0.5{
+            let n=select(-normal,normal,dot(normal,view_dir)>=0.0);
+            let rough=mix(mix(legacy_roughness(gloss,profile.y),0.24,wet),0.08,puddle);
+            let metal=clamp(profile.x,0.0,1.0);
+            let base=albedo*(1.0-wet*0.25);
+            let incoming=-normalize(atmosphere.direction.xyz);
+            let sun_term=brdf(base,n,view_dir,incoming,rough,metal)*atmosphere.sun.rgb*ao*ao*mix(0.18,1.0,visibility);
+            let f0=mix(vec3<f32>(0.04),base,metal);
+            let f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-clamp(dot(n,view_dir),0.0,1.0),5.0);
+            let env_color=environment_color(reflect(-view_dir,n));
+            let indirect_spec=mix(env_color,atmosphere.ambient.rgb,rough*rough)*f*(1.0-rough*0.65)*contact_ao;
+            rgb=base*indirect*(1.0-metal)+sun_term+pbr_local(base,n,view_dir,position,rough,metal)+indirect_spec;
+        }
+        rgb=mix(rgb,environment_color(sky_reflection)*0.55+rgb*0.35,puddle*0.6);
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     // Authored self-lit materials retain visible color in darkness. This
@@ -223,9 +273,16 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
 fn shade_forward(v:Out)->vec4<f32>{
     let surface=sample_surface(v);
     let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
-    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,surface.emission,v.world_pos,1.0);
+    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,surface.emission,v.world_pos,1.0,material.pbr.xyz);
     var alpha = 1.0;
-    if mode == 2.0 { alpha = texel.a; }
+    if mode == 2.0 {
+        alpha=texel.a;
+        if atmosphere.controls.x>0.5{
+            let eye=atmosphere.eye.xyz-v.world_pos;
+            let f=pow(1.0-clamp(abs(dot(normal,eye/max(length(eye),0.0001))),0.0,1.0),5.0);
+            alpha=clamp(alpha+(1.0-alpha)*f*material.pbr.w*0.55,0.0,1.0);
+        }
+    }
     if mode == 3.0 {
         let t=atmosphere.direction.w;
         let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
@@ -276,7 +333,7 @@ struct GBufferOut {
     let s=sample_surface(v);
     return GBufferOut(vec4<f32>(s.albedo.rgb,s.ao),
         vec4<f32>(s.normal*0.5+vec3<f32>(0.5),s.gloss),
-        vec4<f32>(s.emission*0.5,material.values.z,0.0,0.0));
+        vec4<f32>(s.emission*0.5,material.values.z,material.pbr.x,material.pbr.y));
 }
 struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, settings:vec4<f32>, }
 @group(3) @binding(0) var g_albedo:texture_2d<f32>;
@@ -331,7 +388,7 @@ fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     let v=n.xyz*2.0-vec3<f32>(1.0);
     let normal=v/max(length(v),0.000001);
     let contact_ao=screen_ao(coord,size,world,normal);
-    var rgb=shade_surface(a.rgb,normal,n.w,a.a,flags.x*2.0,world,contact_ao);
+    var rgb=shade_surface(a.rgb,normal,n.w,a.a,flags.x*2.0,world,contact_ao,vec3<f32>(flags.z,flags.w,select(1.0,0.0,flags.w>0.95)));
     // Initial bounded highlight shoulder on opaque geometry only. This is
     // not a full scene HDR target, exposure or post-processing chain.
     if !hdr {rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));}

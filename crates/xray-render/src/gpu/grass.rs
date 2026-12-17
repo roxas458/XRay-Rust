@@ -32,7 +32,7 @@ impl GrassStream{
             }).clone();
             let view=texture.create_view(&Default::default());
             let mut values=m.material.mode.params(true);values[3]=1.;
-            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&[values,[0.0_f32;4]]),usage:wgpu::BufferUsages::UNIFORM});
+            let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&[values,[0.0_f32;4],[0.0,0.9,0.0,0.0]]),usage:wgpu::BufferUsages::UNIFORM});
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
                 wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(sampler)},

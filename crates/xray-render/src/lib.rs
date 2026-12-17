@@ -109,6 +109,7 @@ mod tests {
 
 pub mod world;
 pub mod normal;
+pub mod pbr;
 pub mod mip;
 pub mod lighting;
 
