@@ -14,12 +14,14 @@ struct Output { @builtin(position) position:vec4<f32>, @location(0) plane:vec2<f
 }
 @fragment fn fs_main(v:Output)->@location(0) vec4<f32>{
     let direction=normalize(camera.forward.xyz+camera.right.xyz*v.plane.x*camera.right.w+camera.up.xyz*v.plane.y*camera.up.w);
-    let color=mix(textureSample(sky,sky_sampler,direction).rgb,textureSample(next_sky,sky_sampler,direction).rgb,camera.forward.w)*camera.tint.xyz;
+    var sky_sample=textureSample(sky,sky_sampler,direction).rgb;
+    if camera.tint.w<0.5{sky_sample=mix(sky_sample,textureSample(next_sky,sky_sampler,direction).rgb,camera.forward.w);}
+    let color=sky_sample*camera.tint.xyz;
     let drift=1.0+camera.clock.z*0.7;
     let uv=direction.xz/max(direction.y,0.12)*0.18+vec2<f32>(camera.clock.x*0.003*drift, camera.clock.x*0.0015*drift);
     let a=textureSample(clouds,cloud_sampler,uv);
-    let b=textureSample(next_clouds,cloud_sampler,uv);
-    let cloud=mix(vec4<f32>(a.rgb*a.a,a.a),vec4<f32>(b.rgb*b.a,b.a),camera.clock.y);
+    var cloud=vec4<f32>(a.rgb*a.a,a.a);
+    if camera.sun_dir.w<0.5{let b=textureSample(next_clouds,cloud_sampler,uv);cloud=mix(cloud,vec4<f32>(b.rgb*b.a,b.a),camera.clock.y);}
     let alpha=clamp(cloud.a*camera.clouds.a,0.0,1.0)*smoothstep(0.03,0.22,direction.y);
     var sky_color=color;
     if camera.clock.w>0.5&&camera.sun_dir.y< -0.02{
