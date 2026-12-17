@@ -446,8 +446,10 @@ fn screen_ao(coord:vec2<i32>,size:vec2<f32>,world:vec3<f32>,normal:vec3<f32>)->f
     let n=select(-normal,normal,dot(normal,eye)>=0.0);
     let radius=clamp(size.y*0.35/max(distance,1.0),2.0,18.0);
     var sum=0.0;
-    for(var i=0u;i<8u;i+=1u){
-        let angle=f32(i)*0.78539816;
+    let count=select(8u,16u,resolve_camera.settings.y>0.5);
+    let rotation=select(0.0,fract(sin(dot(vec2<f32>(coord),vec2<f32>(12.9898,78.233)))*43758.5453)*6.2831853,resolve_camera.settings.y>0.5);
+    for(var i=0u;i<count;i+=1u){
+        let angle=f32(i)*6.2831853/f32(count)+rotation;
         let ring=select(0.55,1.0,(i%2u)==0u);
         let q=coord+vec2<i32>(round(vec2<f32>(cos(angle),sin(angle))*radius*ring));
         if any(q<vec2<i32>(0))||any(q>=vec2<i32>(size)){continue;}
@@ -459,7 +461,7 @@ fn screen_ao(coord:vec2<i32>,size:vec2<f32>,world:vec3<f32>,normal:vec3<f32>)->f
             sum+=max(dot(n,delta/len)-0.12,0.0)*(1.0-smoothstep(0.15,1.2,len));
         }
     }
-    return 1.0-clamp(sum/8.0*1.6,0.0,0.55)*(1.0-smoothstep(25.0,45.0,distance));
+    return 1.0-clamp(sum/f32(count)*1.6,0.0,0.55)*(1.0-smoothstep(25.0,45.0,distance));
 }
 fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     let coord=vec2<i32>(pixel.xy);

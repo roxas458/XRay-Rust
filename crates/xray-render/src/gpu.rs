@@ -191,7 +191,7 @@ impl State {
         let sky=environment.as_mut().and_then(|e|e.take_sky()).and_then(|s|sky::SkyRenderer::new(&device,&queue,config.format,s));
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
-        let mut deferred=if player.is_some()&&(std::env::var("XRAY_DEFERRED").as_deref()==Ok("1")||std::env::var("XRAY_HDR").as_deref()==Ok("1")||std::env::var("XRAY_SSAO").as_deref()==Ok("1")||reflection::requested()){
+        let mut deferred=if player.is_some()&&(std::env::var("XRAY_DEFERRED").as_deref()==Ok("1")||std::env::var("XRAY_HDR").as_deref()==Ok("1")||std::env::var("XRAY_SSAO").as_deref()==Ok("1")||std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1")||reflection::requested()){
             device.push_error_scope(wgpu::ErrorFilter::Validation);
             let candidate=deferred::Deferred::new(&device,&camera_layout,&material_layout,&shadow.layout,&shader,config.format,config.width,config.height,&d,&water_layout);
             if let Some(e)=device.pop_error_scope().await{eprintln!("XRAY_DEFERRED: forward fallback: {e}");None}else{candidate}
@@ -341,6 +341,7 @@ impl State {
         let now=Instant::now();let dt=now.duration_since(std::mem::replace(&mut self.weather_last,now)).as_secs_f32();
         self.wetness=approach_wetness(self.wetness,env[1][2],dt);
         env[3][3]=if pair.is_some(){1.}else{0.};env[4][3]=sky_blend;
+        if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){if let Some(e)=&self.environment{env[4][..3].copy_from_slice(&e.global_ambient());}}
         let mut data=[0f32;36];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
         data[24..28].copy_from_slice(&[sky_tint[0],sky_tint[1],sky_tint[2],if std::env::var("XRAY_WET_SURFACES").as_deref()==Ok("1")||std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){self.wetness}else{0.}]);
         data[28]=if std::env::var("XRAY_PBR").as_deref()==Ok("1"){1.}else{0.};

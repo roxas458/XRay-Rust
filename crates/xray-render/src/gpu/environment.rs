@@ -10,6 +10,7 @@ impl EnvironmentView{
     }
     pub fn weather_keys(&self)->&[xray_audio::weather::Keyframe]{self.cycle.keys()}
     pub fn sample(&self)->Sample{xray_audio::weather::local_sample(self.cycle.sample(self.clock.seconds()),self.observer,&self.modifiers)}
+    pub(super) fn global_ambient(&self)->[f32;3]{self.cycle.sample(self.clock.seconds()).ambient}
     pub(super) fn ambient_probes(&self,p:[f32;3])->[[[f32;4];2];8]{
         crate::gi::select_probes(&self.modifiers,p)
     }

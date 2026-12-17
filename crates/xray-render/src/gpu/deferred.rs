@@ -50,9 +50,9 @@ impl Deferred{
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
         let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
-        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,shadow,water_layout,w,h,p.view(),depth,&targets.views[1],&targets.views[2],&uniform));
+        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,shadow,water_layout,w,h,p.view(),depth,&targets.views[1],&targets.views[2],&targets.views[0],&uniform));
         println!("XRAY_REFLECTIONS: enabled={}",reflection.is_some());
-        let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1");
+        let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1")||std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1");
         println!("XRAY_HDR: enabled={}; ssao={ssao}",post.is_some());
         Some(Self{geometry,resolve,layout,empty,uniform,targets,post,ssao,reflection,last:std::cell::Cell::new(std::time::Instant::now())})
     }
@@ -63,11 +63,11 @@ impl Deferred{
         if let Some(p)=self.post.as_mut(){
             p.resize(device,w,h);
             if !fits_reflection(w,h){self.reflection=None;}
-            if let Some(r)=self.reflection.as_mut(){r.resize(device,water_layout,w,h,p.view(),depth,&self.targets.views[1],&self.targets.views[2],&self.uniform);}
+            if let Some(r)=self.reflection.as_mut(){r.resize(device,water_layout,w,h,p.view(),depth,&self.targets.views[1],&self.targets.views[2],&self.targets.views[0],&self.uniform);}
         }true
     }
     pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4){
-        let mut data=[0.0_f32;36];data[..16].copy_from_slice(&vp.inverse().to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};
+        let mut data=[0.0_f32;36];data[..16].copy_from_slice(&vp.inverse().to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};data[33]=if std::env::var("XRAY_SSAO_HIGH").as_deref()==Ok("1"){1.}else{0.};
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));
     }
     pub fn geometry<'a>(&'a self,encoder:&mut wgpu::CommandEncoder,depth:&wgpu::TextureView,camera:&'a wgpu::BindGroup,meshes:impl Iterator<Item=&'a GpuMesh>)->(usize,u64){
