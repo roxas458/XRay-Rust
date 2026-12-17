@@ -21,7 +21,7 @@ impl Targets{
     }
 }
 impl Reflection{
-    pub fn new(device:&wgpu::Device,camera:&wgpu::BindGroupLayout,water:&wgpu::BindGroupLayout,w:u32,h:u32,source:&wgpu::TextureView,depth:&wgpu::TextureView,normal:&wgpu::TextureView,uniform:&wgpu::Buffer)->Self{
+    pub fn new(device:&wgpu::Device,camera:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,water:&wgpu::BindGroupLayout,w:u32,h:u32,source:&wgpu::TextureView,depth:&wgpu::TextureView,normal:&wgpu::TextureView,uniform:&wgpu::Buffer)->Self{
         let copy_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:None,entries:&[texture(0,false),texture(1,true),wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
         let trace_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:None,entries:&[texture(0,true),texture(1,false),texture(2,false),wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
         let make=|source:&str,layouts:&[&wgpu::BindGroupLayout],blend| {
@@ -30,7 +30,7 @@ impl Reflection{
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("reflection pass"),layout:Some(&layout),vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[]},fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[Some(wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba16Float,blend,write_mask:wgpu::ColorWrites::ALL})]}),primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None})
         };
         let copy=make(include_str!("snapshot.wgsl"),&[&copy_layout],None);
-        let trace=make(include_str!("reflection.wgsl"),&[camera,&trace_layout],Some(wgpu::BlendState::ALPHA_BLENDING));
+        let trace=make(include_str!("reflection.wgsl"),&[camera,&trace_layout,shadow],Some(wgpu::BlendState::ALPHA_BLENDING));
         let targets=Targets::new(device,&copy_layout,&trace_layout,water,w,h,source,depth,normal,uniform);
         Self{copy_layout,trace_layout,copy,trace,targets,ssr:ssr(),refraction:refraction()||water_ssr()}
     }
@@ -38,14 +38,14 @@ impl Reflection{
         self.targets=Targets::new(device,&self.copy_layout,&self.trace_layout,water,w,h,source,depth,normal,uniform);
     }
     pub fn water_group(&self)->Option<&wgpu::BindGroup>{self.refraction.then_some(&self.targets.water)}
-    pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup){
+    pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup){
         {
             let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("opaque snapshot"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&self.targets.view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
             p.set_pipeline(&self.copy);p.set_bind_group(0,&self.targets.copy,&[]);p.draw(0..3,0..1);
         }
         if self.ssr{
             let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("screen space reflections"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:target,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
-            p.set_pipeline(&self.trace);p.set_bind_group(0,camera,&[]);p.set_bind_group(1,&self.targets.trace,&[]);p.draw(0..3,0..1);
+            p.set_pipeline(&self.trace);p.set_bind_group(0,camera,&[]);p.set_bind_group(1,&self.targets.trace,&[]);p.set_bind_group(2,shadow,&[]);p.draw(0..3,0..1);
         }
     }
 }

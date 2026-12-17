@@ -50,7 +50,7 @@ impl Deferred{
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
         let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
-        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,water_layout,w,h,p.view(),depth,&targets.views[1],&uniform));
+        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,shadow,water_layout,w,h,p.view(),depth,&targets.views[1],&uniform));
         println!("XRAY_REFLECTIONS: enabled={}",reflection.is_some());
         let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1");
         println!("XRAY_HDR: enabled={}; ssao={ssao}",post.is_some());
@@ -86,7 +86,7 @@ impl Deferred{
         }
     }
     pub fn water_group(&self)->Option<&wgpu::BindGroup>{self.reflection.as_ref().and_then(|r|r.water_group())}
-    pub fn reflect(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup){if let Some(r)=&self.reflection{r.draw(encoder,target,camera);}}
+    pub fn reflect(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup){if let Some(r)=&self.reflection{r.draw(encoder,target,camera,shadow);}}
     pub fn finish_post(&self,encoder:&mut wgpu::CommandEncoder,queue:&wgpu::Queue,view:&wgpu::TextureView){
         if let Some(p)=&self.post{let now=std::time::Instant::now();let dt=now.duration_since(self.last.replace(now)).as_secs_f32();p.draw(encoder,queue,view,dt);}
     }

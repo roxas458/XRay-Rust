@@ -5,6 +5,20 @@ struct Camera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, settings:vec4<f32>, }
 @group(1) @binding(1) var normal_tex:texture_2d<f32>;
 @group(1) @binding(2) var scene:texture_2d<f32>;
 @group(1) @binding(3) var<uniform> camera:Camera;
+@group(2) @binding(2) var shadow_sampler:sampler_comparison;
+struct RainShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
+@group(2) @binding(5) var<uniform> rain_shadow:RainShadowParams;
+@group(2) @binding(6) var rain_depth:texture_depth_2d_array;
+fn rain_exposure(p:vec3<f32>)->f32{
+    if rain_shadow.settings.x<0.5{return 1.0;}
+    let c=rain_shadow.matrix*vec4<f32>(p,1.0);
+    let uv=vec2<f32>(c.x*0.5+0.5,0.5-c.y*0.5);
+    if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||c.z<0.0||c.z>1.0{return 1.0;}
+    let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+    let value=textureSampleCompareLevel(rain_depth,shadow_sampler,uv,0,c.z-0.0025);
+    return mix(1.0,value,smoothstep(0.0,0.07,edge));
+}
+
 @vertex fn vs_main(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{
     let p=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));
     return vec4<f32>(p*2.0-vec2<f32>(1.0),0.0,1.0);
@@ -28,7 +42,7 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
     let distance=length(delta);
     let incoming=delta/max(distance,0.0001);
     let oriented=select(normal,-normal,dot(normal,incoming)>0.0);
-    let wet=atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
+    let wet=rain_exposure(world)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
     let gloss=mix(packed.w,max(packed.w,0.7),wet);
     if gloss<0.12||distance>90.0{discard;}
     let ray=reflect(incoming,oriented);

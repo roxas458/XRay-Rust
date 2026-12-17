@@ -15,8 +15,20 @@ fn environment_color(direction:vec3<f32>)->vec3<f32>{
     }
     return mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(direction.y*0.5+0.5,0.0,1.0));
 }
+struct RainShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
+@group(2) @binding(5) var<uniform> rain_shadow:RainShadowParams;
+@group(2) @binding(6) var rain_depth:texture_depth_2d_array;
+fn rain_exposure(p:vec3<f32>)->f32{
+    if rain_shadow.settings.x<0.5{return 1.0;}
+    let c=rain_shadow.matrix*vec4<f32>(p,1.0);
+    let uv=vec2<f32>(c.x*0.5+0.5,0.5-c.y*0.5);
+    if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||c.z<0.0||c.z>1.0{return 1.0;}
+    let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+    let value=textureSampleCompareLevel(rain_depth,shadow_sampler,uv,0,c.z-0.0025);
+    return mix(1.0,value,smoothstep(0.0,0.07,edge));
+}
 fn wet_factor(normal:vec3<f32>,position:vec3<f32>)->f32{
-    return atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,length(position-atmosphere.eye.xyz)));
+    return rain_exposure(position)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,length(position-atmosphere.eye.xyz)));
 }
 fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
     var result=vec3<f32>(0.0);

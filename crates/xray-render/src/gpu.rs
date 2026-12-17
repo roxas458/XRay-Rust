@@ -352,7 +352,8 @@ impl State {
         let sun=Vec3::new(env[2][0],env[2][1],env[2][2]);
         let shadow_vp=self.shadow.prepare(&self.queue,camera_pos,sun,self.wind_time,self.player.is_some()&&env[3][0]+env[3][1]+env[3][2]>0.05);
         let spot=self.shadow.prepare_spot(&self.queue,&lights,self.wind_time);
-        let shadow_triangles=self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos)+self.shadow.draw_spot(&mut enc,&self.meshes,spot);
+        let rain_triangles=self.shadow.rain_pass(&self.queue,&mut enc,&self.meshes,camera_pos,self.wind_time,data[27]);
+        let shadow_triangles=rain_triangles+self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos)+self.shadow.draw_spot(&mut enc,&self.meshes,spot);
         let rain_count=self.rain.prepare(&self.queue,vp,camera_pos,self.wind_time,if self.player.is_some(){env[1][2]}else{0.});
         let mut submitted=(0usize,0u64,shadow_triangles);
         let frustum=visibility::Frustum::new(vp);
@@ -369,7 +370,7 @@ impl State {
                 if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass,hdr.is_some());}
             }
             d.resolve(&mut enc,scene_view,&self.camera_group,&self.shadow.group);
-            d.reflect(&mut enc,scene_view,&self.camera_group);
+            d.reflect(&mut enc,scene_view,&self.camera_group,&self.shadow.group);
         }
         {
             let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("model preview"),
