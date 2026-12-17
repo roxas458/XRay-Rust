@@ -12,10 +12,10 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,dialogue_history:Vec<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,task_states:BTreeMap<String,xray_script::TaskState>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,dialogue_history:Vec<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,task_states:BTreeMap<String,xray_script::TaskState>,last_screen:xray_ui::panels::Screen,
 }
 pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
-struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
+struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>,effects:BTreeMap<String,String>}
 impl GameUi{
     pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
         let context=egui::Context::default();let mut style=(*context.style()).clone();
@@ -27,7 +27,7 @@ impl GameUi{
         });
         let mut menu_audio=None;
         let retail=config.retail.take().map(|assets|{
-            menu_audio=Some(MenuAudio{bank:assets.audio,music:assets.music,click:assets.click});
+            menu_audio=Some(MenuAudio{bank:assets.audio,music:assets.music,click:assets.click,effects:assets.catalog.action_sounds.clone()});
             let images=assets.images.into_iter().map(|(path,t)|{
                 let size=[t.width as usize,t.height as usize];
                 let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
@@ -41,7 +41,7 @@ impl GameUi{
         let mut panels=Panels::default();panels.graphics=xray_ui::preferences::Graphics::from_environment();
         match xray_ui::preferences::read(&config.path){Ok(p)=>{panels.settings=p.settings;panels.graphics=p.graphics;},Err(e)=>{if xray_ui::preferences::path(&config.path).exists(){eprintln!("XRAY_UI_PREFS: {e}");panels.status=format!("Settings profile unavailable: {e}");}}}
         for slot in 0..xray_ui::slots::SLOTS{if save_labels[slot].is_some(){if let Some(b)=xray_ui::slots::thumbnail(&config.path,slot){panels.thumbnails.insert(slot,context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],&b),egui::TextureOptions::LINEAR));}}}
-        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default(),task_states:BTreeMap::new()}
+        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default(),task_states:BTreeMap::new(),last_screen:xray_ui::panels::Screen::Main}
     }
     pub(super) fn has_preferences(&self)->bool{xray_ui::preferences::read(&self.config.path).is_ok()}
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
@@ -179,12 +179,14 @@ impl GameUi{
         if let Some(menu)=&self.menu_audio{
             let active=self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Loading;
             let changed=before!=self.panels.screen||!actions.is_empty()||self.panels.menu_sound;
-            if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed);}
+            let inventory_sound=if self.last_screen!=self.panels.screen&&self.panels.screen==xray_ui::panels::Screen::Inventory{menu.effects.get("snd_open")}else if self.last_screen!=self.panels.screen&&self.last_screen==xray_ui::panels::Screen::Inventory{menu.effects.get("snd_close")}else{None};
+            if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed&&inventory_sound.is_none());if let Some(key)=inventory_sound{env.ui_sound(&menu.bank,key);}}
             else{
                 if !self.menu_audio_attempted&&active&&(menu.music.is_some()||menu.click.is_some()){self.menu_audio_attempted=true;self.menu_output=xray_audio::playback::Audio::new().ok();}
                 if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.effective_settings().volume)*0.45);}
             }
         }
+        self.last_screen=self.panels.screen;
         self.panels.menu_sound=false;
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{

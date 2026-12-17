@@ -61,6 +61,7 @@ impl EnvironmentView{
 }
 
 impl EnvironmentView{
+    pub(super) fn ui_sound(&mut self,bank:&Bank,key:&str){if let Some(a)=self.audio.as_mut(){let _=a.play(bank,key,None,0.45*f64::from(self.volume));}}
     pub(super) fn menu_audio(&mut self,bank:&Bank,music:Option<&str>,click:Option<&str>,active:bool,changed:bool){
         if let Some(a)=self.audio.as_mut(){a.menu(bank,music,click,active,changed,f64::from(self.volume)*0.45);}
     }

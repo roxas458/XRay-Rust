@@ -24,7 +24,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         let p=format!("configs\\ui\\{name}.xml");
         if !paths.iter().any(|v|norm(v)==p){continue;}
         match expand(&p,&mut |p|install.ui_source(p)).and_then(|s|parse_layout(&p,&s)){
-            Ok(layout)=>{if name.starts_with("ui_mm_main")&&catalog.menu_sounds.is_empty(){if let Ok(source)=expand(&p,&mut |p|install.ui_source(p)){if let Ok((music,click))=xray_rust::ui::retail::menu_audio(&source){catalog.menu_sounds=music;catalog.click_sound=click;}}}println!("XRAY_UI_LAYOUT: {name}; pictures={}; anchors={}; pages={}",layout.pictures.len(),layout.anchors.len(),layout.pages.len());catalog.layouts.insert(name.to_owned(),layout);},
+            Ok(layout)=>{if name.starts_with("ui_mm_main")&&catalog.menu_sounds.is_empty(){if let Ok(source)=expand(&p,&mut |p|install.ui_source(p)){if let Ok((music,click))=xray_rust::ui::retail::menu_audio(&source){catalog.menu_sounds=music;catalog.click_sound=click;}}}if name.starts_with("actor_menu"){if let Ok(source)=expand(&p,&mut |p|install.ui_source(p)){if let Ok(sounds)=xray_rust::ui::retail::action_sounds(&source){for (k,v) in sounds{catalog.action_sounds.entry(k).or_insert(v);}}}}println!("XRAY_UI_LAYOUT: {name}; pictures={}; anchors={}; pages={}",layout.pictures.len(),layout.anchors.len(),layout.pages.len());catalog.layouts.insert(name.to_owned(),layout);},
             Err(e)=>{failed+=1;println!("XRAY_UI_SKIP: {p}: {e}");}
         }
     }
@@ -162,6 +162,10 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         match install.cache_menu_music(&mut audio,key){Ok(())=>{music=Some(key.clone());break;},Err(e)=>println!("XRAY_MENU_SOUND_SKIP: {key}: {e}")}
     }
     let click=catalog.click_sound.clone().filter(|k|match install.cache_sound(&mut audio,k){Ok(())=>true,Err(e)=>{println!("XRAY_MENU_SOUND_SKIP: {k}: {e}");false}});
+    catalog.action_sounds.retain(|_,key|install.cache_sound(&mut audio,key).is_ok());
+    let resolved=catalog.layouts.values().flat_map(|l|&l.pictures).filter(|p|catalog.sprite(&p.reference,p.crop).is_some_and(|sp|images.get(&sp.texture).is_some_and(|t|xray_rust::ui::retail::uv(sp.rect,t.width,t.height).is_some())||videos.contains_key(&p.reference))).count();
+    let pictures=catalog.layouts.values().map(|l|l.pictures.len()).sum::<usize>();
+    println!("XRAY_UI_BUDGET: decoded_rgba_bytes={bytes}; limit_bytes={}; texture_count={}; resolved_pictures={resolved}/{pictures}; audio_bytes={}; inventory_sounds={}",64*1024*1024,images.len(),audio.bytes(),catalog.action_sounds.len());
     println!("XRAY_MENU_MEDIA: bitmap_font={}; map={}; music={}; click={}; audio_bytes={}",catalog.menu_font.is_some(),catalog.map.is_some(),music.is_some(),click.is_some(),audio.bytes());
     RetailAssets{catalog,images,audio,music,click,videos}
 }

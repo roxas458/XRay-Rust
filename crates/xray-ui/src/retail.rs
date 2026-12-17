@@ -21,7 +21,7 @@ pub struct Layout{
     pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
-pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub global_map:Option<String>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub global_map:Option<String>,pub menu_sounds:Vec<String>,pub action_sounds:BTreeMap<String,String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
@@ -152,7 +152,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if tag=="buttons_region"{l.menu=r;l.row_gap=attr(n,"vert_interval").unwrap_or(0.).clamp(0.,40.);}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")).or_else(||n.children().find(|c|c.has_tag_name("texture_e"))).or_else(||if tag.starts_with("progress_bar"){n.children().find(|c|c.has_tag_name("progress")).and_then(|p|p.children().find(|c|c.has_tag_name("texture")))}else{None}){
                 if let Some(reference)=t.text().filter(|s|!s.trim().is_empty()).or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
-                    if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity:(u16::from(opacity)*u16::from(attr(t,"a").or_else(||attr(t,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8)/255) as u8});}
+                    if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t).or_else(||{let w=attr(n,"frame_width")?;let h=attr(n,"frame_height")?;let r=Rect{x:0.,y:0.,w,h};r.valid().then_some(r)}),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity:(u16::from(opacity)*u16::from(attr(t,"a").or_else(||attr(t,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8)/255) as u8});}
                 }
             }
         }
@@ -270,10 +270,10 @@ mod fidelity_tests{
 pub struct Animation{pub frames:u32,pub columns:u32,pub duration:f64}
 impl Animation{
     fn from_node(n:Node<'_, '_>)->Option<Self>{
-        let frames=n.attribute("frames_count").or_else(||n.attribute("frame_count"))?.parse::<u32>().ok()?;
+        let frames=n.attribute("frames_count").or_else(||n.attribute("frame_count")).or_else(||n.attribute("frames"))?.parse::<u32>().ok()?;
         let columns=n.attribute("columns")?.parse::<u32>().ok()?;
-        // Only consume explicit seconds; ambiguous legacy timing is not guessed.
-        let duration=n.attribute("duration_seconds")?.parse::<f64>().ok()?;
+        // Retail animated statics store duration in milliseconds.
+        let duration=n.attribute("duration_seconds").and_then(|v|v.parse::<f64>().ok()).or_else(||n.attribute("duration").and_then(|v|v.parse::<f64>().ok()).map(|v|v/1000.))?;
         if !(2..=256).contains(&frames)||columns==0||columns>frames||!duration.is_finite()||!(0.05..=120.).contains(&duration){return None;}
         Some(Self{frames,columns,duration})
     }
@@ -568,4 +568,34 @@ mod story_layout_tests{
         assert_eq!(l.attached_anchor("answers_list","frame_top").unwrap().x,242.);
         assert_eq!(l.attached_anchor("questions_list","frame_bottom").unwrap().y,588.);
     }
+}
+
+pub fn action_sounds(text:&str)->Result<BTreeMap<String,String>,String>{
+    let s=wrapped(text)?;let doc=Document::parse(&s).map_err(|e|e.to_string())?;
+    let mut out=BTreeMap::new();
+    if let Some(n)=doc.descendants().find(|n|n.has_tag_name("action_sounds")){
+        for child in n.children().filter(Node::is_element).take(32){
+            let name=child.tag_name().name();
+            if !matches!(name,"snd_open"|"snd_close"|"snd_item_to_slot"|"snd_item_to_ruck"|"snd_drop_item"){continue;}
+            if let Some(key)=child.text().map(str::trim).filter(|s|!s.is_empty()&&s.len()<256&&!s.contains(':')&&!s.contains("..")){
+                out.insert(name.to_owned(),key.to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+pub fn canvas_size(width:f32,height:f32,wide:bool)->[f32;2]{
+    if !width.is_finite()||!height.is_finite()||width<=0.||height<=0.{return [0.;2];}
+    let aspect=if wide{16./9.}else{4./3.};
+    [width.min(height*aspect),height.min(width/aspect)]
+}
+#[cfg(test)]
+mod stability_055_tests{
+    use super::*;
+    #[test]fn legacy_animation_milliseconds_and_crop(){
+        let l=parse_layout("pda","<anim_static x='0' y='0' width='32' height='32' frames='16' duration='1000' columns='8' frame_width='32' frame_height='32'><texture>ui/test</texture></anim_static>").unwrap();
+        let p=&l.pictures[0];let a=p.animation.unwrap();assert_eq!(a.duration,1.);assert_eq!(a.crop(p.crop.unwrap(),0.5,256,64).unwrap().y,32.);
+    }
+    #[test]fn aspect_fit_does_not_stretch_ultrawide(){assert_eq!(canvas_size(2560.,1080.,true),[1920.,1080.]);assert_eq!(canvas_size(1920.,1080.,false),[1440.,1080.]);assert_eq!(canvas_size(800.,1200.,false),[800.,600.]);}
+    #[test]fn sound_whitelist(){let a=action_sounds("<action_sounds><snd_open>interface/inv_open</snd_open><snd_close>../bad</snd_close><unknown>other</unknown></action_sounds>").unwrap();assert_eq!(a.len(),1);}
 }

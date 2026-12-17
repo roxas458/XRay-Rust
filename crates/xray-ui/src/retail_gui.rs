@@ -31,6 +31,11 @@ impl Video{
         }
     }
 }
+fn fitted_canvas(canvas:egui::Rect,layout:&Layout)->egui::Rect{
+    let wide=layout.source.to_ascii_lowercase().contains("_16.xml");
+    let [w,h]=crate::retail::canvas_size(canvas.width(),canvas.height(),wide);
+    egui::Rect::from_center_size(canvas.center(),Vec2::new(w,h))
+}
 fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
     let scale=Vec2::new(canvas.width()/1024.,canvas.height()/768.);
     egui::Rect::from_min_size(canvas.min+Vec2::new(r.x*scale.x,r.y*scale.y),Vec2::new(r.w*scale.x,r.h*scale.y))
@@ -61,8 +66,8 @@ impl Skin{
         self.bitmap_caption_for(painter,pos,text,size,color,None)
     }
     fn bitmap_caption_for(&self,painter:&egui::Painter,pos:Pos2,text:&str,size:f32,color:Color32,font_name:Option<&str>)->bool{
-        let Some(font)=font_name.and_then(|n|self.catalog.fonts.get(n)).or(self.catalog.menu_font.as_ref()) else{return false;};let Some((tex,w,h))=self.images.get(&font.texture)else{return false;};
-        if text.chars().any(|c|!c.is_whitespace()&&font.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_none()){return false;}
+        let eligible=|font:&&crate::retail::BitmapFont|self.images.get(&font.texture).is_some_and(|(_,w,h)|font.height.is_finite()&&font.height>0.&&text.chars().all(|c|c.is_whitespace()||font.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_some()));
+        let Some(font)=font_name.and_then(|n|self.catalog.fonts.get(n)).into_iter().chain(self.catalog.menu_font.as_ref()).chain(self.catalog.fonts.values()).find(eligible)else{return false;};let Some((tex,w,h))=self.images.get(&font.texture)else{return false;};
         let scale=size/font.height;
         let width=text.chars().map(|c|if c.is_whitespace(){size*0.4}else{font.glyphs[&c].w*scale}).sum::<f32>();
         let mut x=pos.x-width*0.5;
@@ -150,8 +155,7 @@ impl Skin{
         let is_load=screen==Screen::Load;
         if !l.pictures.iter().any(|pic|l.within(pic,"background")&&self.picture(pic).is_some()){return None;}
         if is_settings{l.anchor("dialog")?;l.dialog_anchor("btn_accept")?;l.dialog_anchor("btn_cancel")?;l.dialog_anchor("tab_size")?;}else{l.anchor("form")?;l.anchor("list")?;l.anchor("btn_cancel")?;l.anchor(if is_load{"btn_load"}else{"btn_save"})?;}
-        let wide=l.source.contains("_16.xml");
-        let canvas=if !wide&&canvas.width()/canvas.height().max(1.)>1.45{egui::Rect::from_center_size(canvas.center(),Vec2::new((canvas.height()*4./3.).min(canvas.width()),canvas.height()))}else{canvas};
+        let canvas=fitted_canvas(canvas,l);
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
         let mut actions=Vec::new();
         let loc=|id:&str,default:&str|strings.get(id).cloned().unwrap_or_else(||default.to_owned());
@@ -198,11 +202,7 @@ impl Skin{
     pub fn menu(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let canvas=ctx.screen_rect();
         let layout=self.layout("ui_mm_main",canvas)?;
-        let canvas=if layout.source.contains("ui_mm_main_16")||canvas.width()/canvas.height().max(1.)<=1.45{canvas}else{
-            // Avoid stretching the 4:3 layout when a widescreen XML is absent.
-            let width=(canvas.height()*4./3.).min(canvas.width());
-            egui::Rect::from_center_size(canvas.center(),Vec2::new(width,canvas.height()))
-        };
+        let canvas=fitted_canvas(canvas,layout);
         let main=p.screen==Screen::Main;
         let difficulty=p.screen==Screen::Difficulty;
         let has_save=m.save_labels.iter().any(Option::is_some);
@@ -324,7 +324,7 @@ impl Skin{
     }
     pub fn hud(&self,ctx:&egui::Context,m:&Model,quick:&crate::hud::QuickSlots,language:crate::Language)->bool{
         let canvas=ctx.screen_rect();let Some(layout)=self.layout("maingame",canvas)else{return false;};
-        let canvas=if !layout.source.contains("_16.xml")&&canvas.width()/canvas.height().max(1.)>1.45{egui::Rect::from_center_size(canvas.center(),Vec2::new((canvas.height()*4./3.).min(canvas.width()),canvas.height()))}else{canvas};
+        let canvas=fitted_canvas(canvas,layout);
         let find=|names:&[&str]|layout.hud_anchor(names);
         let hn=&["progress_bar_health","health_bar","progress_health","health"][..];
         let sn=&["progress_bar_stamina","progress_bar_power","stamina","power_bar","progress_power","power"][..];
@@ -466,7 +466,7 @@ impl Skin{
     pub fn inventory_dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let screen=ctx.screen_rect();let l=self.layout("actor_menu",screen).or_else(||self.layout("ui_inventory",screen))?;
         let bag=l.inventory_grid(&["dragdrop_bag","dragdrop_actor_bag","bag_list"])?;
-        let canvas=if !l.source.contains("_16.xml")&&screen.width()/screen.height().max(1.)>1.45{egui::Rect::from_center_size(screen.center(),Vec2::new((screen.height()*4./3.).min(screen.width()),screen.height()))}else{screen};
+        let canvas=fitted_canvas(screen,l);
         if !l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&self.picture(pic).is_some()){return None;}
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
         let mut actions=Vec::new();
@@ -583,7 +583,7 @@ impl Skin{
     pub fn story_dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let screen=ctx.screen_rect();let dialogue=p.screen==Screen::Dialogue;
         let l=if dialogue{self.layout("talk",screen).or_else(||self.layout("ui_talk",screen))?}else{self.layout("pda",screen).or_else(||self.layout("pda_wnd",screen))?};
-        let canvas=if !l.source.contains("_16.xml")&&screen.width()/screen.height().max(1.)>1.45{egui::Rect::from_center_size(screen.center(),Vec2::new((screen.height()*4./3.).min(screen.width()),screen.height()))}else{screen};
+        let canvas=fitted_canvas(screen,l);
         if !l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&self.picture(pic).is_some()){return None;}
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
         let loc=|key:&str,fallback:&str|strings.get(key).cloned().unwrap_or_else(||fallback.to_owned());
