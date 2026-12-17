@@ -61,15 +61,15 @@ impl Installation{
         let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
         let short=match level{"zaton"=>"zat","jupiter"=>"jup","pripyat"=>"pri",v=>v};
         let short_cfg=configs.config_path(&format!("misc\\squad_descr_{short}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
-        let (profiles,profile_pools)=self.character_visuals();
-        let choose=|profile:&str,id:u32|super::retail_compat::select_visual(&profiles,&profile_pools,profile,id);
+        let (profiles,profile_pools,profile_aliases)=self.character_visuals();
+        let choose=|profile:&str,id:u32|super::retail_compat::select_character(&profiles,&profile_pools,&profile_aliases,profile,id);
         if let Err(e)=&system{eprintln!("system config unavailable: {e}");}
         let field=|section:&str,key:&str|->Option<String>{
             regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||short_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
         };
-        let visual_for=|section:&str,id:u32|field(section,"character_profile").and_then(|p|choose(&p,id))
-            .or_else(||field(section,"visual").filter(|s|!s.trim().is_empty()))
-            .or_else(||choose(section,id));
+        let identity_for=|section:&str,id:u32|field(section,"character_profile").and_then(|p|choose(&p,id)).or_else(||choose(section,id));
+        let visual_for=|section:&str,id:u32|identity_for(section,id).map(|(_,visual)|visual)
+            .or_else(||field(section,"visual").filter(|s|!s.trim().is_empty()));
         let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
         let mut zones=std::collections::BTreeMap::new();let mut ambiguous=std::collections::BTreeSet::new();
         let mut npc_profiles=std::collections::BTreeMap::new();
@@ -121,12 +121,15 @@ impl Installation{
             if matches!(class,AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader)&&!h.has_parent(){
                 if seeds.len()<128{
                     let id=(i as u32)*16;
+                    let identity=o.inherited.get_trader().and_then(|t|choose(&t.specific_character,id).or_else(||choose(&t.character_profile,id))).or_else(||identity_for(&h.section,id));
                     let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned)
-                        .or_else(||o.inherited.get_trader().and_then(|t|profiles.get(t.specific_character.trim()).cloned().or_else(||choose(&t.character_profile,id))))
-                        .or_else(||visual_for(&h.section,id));
+                        .or_else(||identity.as_ref().map(|(_,v)|v.clone())).or_else(||visual_for(&h.section,id));
                     spawn_names.insert(id,h.name.clone());
                     if let Some(t)=o.inherited.get_trader(){
-                        npc_profiles.insert(id,(t.specific_character.clone(),t.character_profile.clone()));
+                        let specific=if !t.specific_character.trim().is_empty(){t.specific_character.clone()}else{identity.as_ref().filter(|(_,v)|visual.as_ref()==Some(v)).map(|(name,_)|name.clone()).unwrap_or_default()};
+                        npc_profiles.insert(id,(specific,t.character_profile.clone()));
+                    }else if let Some((name,v))=identity.filter(|(_,v)|visual.as_ref()==Some(v)){
+                        let _=v;npc_profiles.insert(id,(name,field(&h.section,"character_profile").unwrap_or_default()));
                     }
                     let Some(anchor)=nav.anchor(node,pos)else{spawn_unplaced+=1;continue;};
                     let occupied=seeds.iter().filter_map(|s:&Seed|nav.position(s.node)).collect::<Vec<_>>();
@@ -157,8 +160,11 @@ impl Installation{
                     let occupied=seeds.iter().filter_map(|s|nav.position(s.node)).collect::<Vec<_>>();
                     let Some(n)=nav.spawn_node(anchor,pos,&occupied,12.)else{spawn_unplaced+=1;continue;};
                     let Some(position)=nav.position(n)else{continue;};
-                    seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:visual_for(&section,(i as u32)*16+j as u32+1),section,position,node:n});
-                    if let Some(profile)=field(&seeds.last().unwrap().section,"character_profile"){npc_profiles.insert((i as u32)*16+j as u32+1,(String::new(),profile));}
+                    let id=(i as u32)*16+j as u32+1;
+                    let specific=identity_for(&section,id).map(|(name,_)|name).unwrap_or_default();
+                    let profile=field(&section,"character_profile").unwrap_or_default();
+                    seeds.push(Seed{id,squad:Some(h.spawn_id),visual:visual_for(&section,id),section,position,node:n});
+                    if !specific.is_empty()||!profile.is_empty(){npc_profiles.insert(id,(specific,profile));}
                     generated+=1;added+=1;
                 }
                 if added==0{unresolved_squads+=1;}
@@ -193,7 +199,9 @@ impl Installation{
                         let Some(position)=nav.position(n) else{continue;};
                         seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member,0x8000_0000|(idx as u32*16+j as u32)),position,node:n});
                         let id=0x8000_0000|(idx as u32*16+j as u32);
-                        if let Some(profile)=field(&member,"character_profile"){npc_profiles.insert(id,(String::new(),profile));}
+                        let specific=identity_for(&member,id).map(|(name,_)|name).unwrap_or_default();
+                        let profile=field(&member,"character_profile").unwrap_or_default();
+                        if !specific.is_empty()||!profile.is_empty(){npc_profiles.insert(id,(specific,profile));}
                         assignments.push((id,terrain.node));
                         startup+=1;
                     }
@@ -245,8 +253,11 @@ fn exclusive_path(value:&str)->Option<String>{
     Some(if p.starts_with("scripts\\"){p}else{format!("scripts\\{p}")})
 }
 fn exact_suitable(value:&str)->Option<&str>{
-    let v=value.trim().strip_prefix("{=check_npc_name(")?.strip_suffix(")}")?.trim();
-    safe_component(v).then_some(v)
+    let v=value.trim().strip_prefix("{=check_npc_name(")?;
+    let (name,tail)=v.split_once(")}")?;
+    // Accept the exact predicate alone or its explicit true/false condlist.
+    if !matches!(tail.trim(),""|"true"|"true, false"|"true,false"){return None;}
+    let name=name.trim();safe_component(name).then_some(name)
 }
 impl Installation{
     /// Initial walker-only jobs with an exact NPC-name condition and an
@@ -326,7 +337,7 @@ impl Installation{
 #[cfg(test)]
 mod smart_job_import_tests{
     use super::*;
-    #[test]fn exact_condition_only(){assert_eq!(exact_suitable("{=check_npc_name(named_npc)}"),Some("named_npc"));assert!(exact_suitable("{=check_npc_name(named_npc) +flag}").is_none());}
+    #[test]fn exact_condition_only(){assert_eq!(exact_suitable("{=check_npc_name(named_npc)}"),Some("named_npc"));assert!(exact_suitable("{=check_npc_name(named_npc) +flag}").is_none());assert_eq!(exact_suitable("{=check_npc_name(named_npc)} true, false"),Some("named_npc"));assert!(exact_suitable("{=check_npc_name(named_npc)} false").is_none());}
     #[test]fn config_reference(){assert_eq!(exclusive_path("zaton/test.ltx").as_deref(),Some("scripts\\zaton\\test.ltx"));assert!(exclusive_path("../test.ltx").is_none());}
 }
 

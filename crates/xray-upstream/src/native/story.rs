@@ -145,8 +145,8 @@ fn insert_unique<T>(map:&mut BTreeMap<String,T>,ambiguous:&mut std::collections:
     else{map.insert(id.to_owned(),value);}
 }
 impl Installation{
-    /// Resolve explicit character/profile references, not randomized class
-    /// selection or guessed dialogue names. Import start_dialog then actor_dialog.
+    /// Resolve explicit or previously selected authored character IDs.
+    /// Import start_dialog then actor_dialog, never guessed dialogue names.
     pub fn npc_dialogue_bindings(&self,profiles:&BTreeMap<u32,(String,String)>)->xray_script::dialogue::Bindings{
         use std::collections::BTreeSet;
         let mut characters=BTreeMap::<String,Vec<String>>::new();let mut aliases=BTreeMap::<String,String>::new();
@@ -176,6 +176,7 @@ impl Installation{
             let Some(ids)=exact.and_then(|id|characters.get(id))else{continue;};
             if !ids.is_empty(){needed.extend(ids.iter().cloned());out.by_npc.insert(*npc,ids.clone());}
         }
+        println!("XRAY_NPC_DIALOGUE_RESOLUTION: profiles={}; matched_npcs={}; requested_dialogs={}; character_records={}",profiles.len(),out.by_npc.len(),needed.len(),characters.len());
         // Parse each candidate once; retain only required IDs. Conflicting
         // definitions from different files are removed rather than selected.
         let mut ambiguous=BTreeSet::new();let mut inspected=0usize;

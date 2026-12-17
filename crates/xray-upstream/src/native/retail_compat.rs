@@ -40,8 +40,8 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 /// Profiles can refer to a specific-character ID instead of containing a
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
-    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<String>>){
-        let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::new();let mut used=0usize;
+    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>){
+        let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
             p.starts_with("configs\\gameplay\\")&&p.ends_with(".xml")&&(p.contains("character_desc")||p.contains("npc_profile"))
@@ -59,30 +59,32 @@ impl Installation{
             }
             for c in doc.elements_named("character"){
                 if let (Some(id),Some(class))=(c.find_attribute("id"),c.children_named("class").next()){profile_classes.insert(id.to_owned(),class.get_text().trim().to_owned());}
-                if let (Some(id),Some(v))=(c.find_attribute("id"),c.children_named("specific_character").next()){
-                    let v=v.get_text().trim();if !v.is_empty(){profiles.insert(id.to_owned(),v.to_owned());}
+                if let Some(id)=c.find_attribute("id"){
+                    let mut choices=c.children_named("specific_character");
+                    if let Some(v)=choices.next(){let v=v.get_text().trim();if !v.is_empty()&&choices.next().is_none(){profiles.insert(id.to_owned(),v.to_owned());}}
                 }
             }
         }
-        for (profile,id) in profiles{if let Some(v)=visuals.get(&id).cloned(){visuals.entry(profile).or_insert(v);}}
+        profiles.retain(|_,id|visuals.contains_key(id));
         let mut pools=BTreeMap::new();
         for (profile,class) in profile_classes{
             // Exact authored identities always override class selection.
-            if visuals.contains_key(&profile){continue;}
+            if visuals.contains_key(&profile)||profiles.contains_key(&profile){continue;}
             if let Some(ids)=classes.get_mut(&class){
                 ids.sort();ids.dedup();
-                let mut pool=ids.iter().filter_map(|id|visuals.get(id).cloned()).collect::<Vec<_>>();
+                let mut pool=ids.iter().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>();
                 pool.sort();pool.dedup();
                 if !pool.is_empty(){pools.insert(profile,pool);}
             }
         }
-        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools)
+        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles)
     }
 }
 /// Stable per-agent class selection, without replacing an explicit identity.
-pub(super) fn select_visual(exact:&BTreeMap<String,String>,pools:&BTreeMap<String,Vec<String>>,profile:&str,id:u32)->Option<String>{
+pub(super) fn select_character(exact:&BTreeMap<String,String>,pools:&BTreeMap<String,Vec<(String,String)>>,aliases:&BTreeMap<String,String>,profile:&str,id:u32)->Option<(String,String)>{
     let profile=profile.trim().trim_matches('"');
-    exact.get(profile).cloned().or_else(||{
+    let specific=aliases.get(profile).map_or(profile,String::as_str);
+    exact.get(specific).map(|v|(specific.to_owned(),v.clone())).or_else(||{
         let pool=pools.get(profile)?;
         if pool.is_empty(){return None;}
         let mixed=id.wrapping_mul(0x9e3779b9);let mixed=mixed^(mixed>>16);
@@ -94,11 +96,14 @@ mod tests{
     use super::*;
     #[test]fn class_selection_is_stable_and_exact_wins(){
         let exact=BTreeMap::from([("named".into(),"unique.ogf".into())]);
-        let pools=BTreeMap::from([("class".into(),vec!["a.ogf".into(),"b.ogf".into(),"c.ogf".into()]),("named".into(),vec!["wrong.ogf".into()])]);
-        assert_eq!(select_visual(&exact,&pools,"named",1).as_deref(),Some("unique.ogf"));
-        let selected=(0..32).filter_map(|id|select_visual(&exact,&pools,"class",id)).collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(selected.len(),3);assert_eq!(select_visual(&exact,&pools,"class",17),select_visual(&exact,&pools,"class",17));
-        assert!(select_visual(&exact,&pools,"missing",0).is_none());
+        let pools=BTreeMap::from([("class".into(),vec![("a".into(),"a.ogf".into()),("b".into(),"b.ogf".into()),("c".into(),"c.ogf".into())]),("named".into(),vec![("wrong".into(),"wrong.ogf".into())])]);
+        let aliases=BTreeMap::from([("profile".into(),"named".into())]);
+        let select=|p:&str,id|select_character(&exact,&pools,&aliases,p,id);
+        assert_eq!(select("named",1),Some(("named".into(),"unique.ogf".into())));
+        assert_eq!(select("profile",1),select("named",1));
+        let selected=(0..32).filter_map(|id|select("class",id)).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(selected.len(),3);assert_eq!(select("class",17),select("class",17));
+        assert!(select("missing",0).is_none());
     }
     #[test]fn ampersands(){assert_eq!(repair_xml("A & B &amp; &#65; &#x41;"),("A &amp; B &amp; &#65; &#x41;".into(),1));}
     #[test]fn protected(){let s="<!-- & --> <![CDATA[A & B]]> <?x & ?>";assert_eq!(repair_xml(s),(s.into(),0));}
