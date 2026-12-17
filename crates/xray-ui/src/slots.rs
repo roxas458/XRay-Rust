@@ -27,9 +27,14 @@ mod latest_tests{
     #[test]fn no_valid_slots(){assert_eq!(latest(Path::new("unused.xrsave"),|_|false),None);}
 }
 
+fn fresh_sidecar(base:&Path,slot:usize,extension:&str)->Option<PathBuf>{
+    let save=path(base,slot).ok()?;let side=save.with_extension(extension);
+    let a=std::fs::metadata(&save).ok()?.modified().ok()?;let b=std::fs::metadata(&side).ok()?.modified().ok()?;
+    (b>=a).then_some(side)
+}
 pub fn name(base:&Path,slot:usize)->Option<String>{
     use std::io::Read;
-    let p=path(base,slot).ok()?.with_extension("xrname");
+    let p=fresh_sidecar(base,slot,"xrname")?;
     let mut bytes=Vec::new();std::fs::File::open(p).ok()?.take(513).read_to_end(&mut bytes).ok()?;
     if bytes.len()>512{return None;}let n=String::from_utf8(bytes).ok()?;valid_name(&n).then_some(n)
 }
@@ -44,7 +49,7 @@ pub const THUMB_SIDE:usize=128;
 pub fn thumbnail_path(base:&Path,slot:usize)->Result<PathBuf,String>{Ok(path(base,slot)?.with_extension("xrthumb"))}
 pub fn thumbnail(base:&Path,slot:usize)->Option<Vec<u8>>{
     use std::io::Read;
-    let mut b=Vec::new();std::fs::File::open(thumbnail_path(base,slot).ok()?).ok()?.take((THUMB_SIDE*THUMB_SIDE*4+1) as u64).read_to_end(&mut b).ok()?;
+    let mut b=Vec::new();std::fs::File::open(fresh_sidecar(base,slot,"xrthumb")?).ok()?.take((THUMB_SIDE*THUMB_SIDE*4+1) as u64).read_to_end(&mut b).ok()?;
     (b.len()==THUMB_SIDE*THUMB_SIDE*4).then_some(b)
 }
 pub fn set_thumbnail(base:&Path,slot:usize,b:&[u8])->Result<(),String>{

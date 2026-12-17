@@ -12,7 +12,7 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,dialogue_history:Vec<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,dialogue_history:Vec<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,task_states:BTreeMap<String,xray_script::TaskState>,
 }
 pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
@@ -39,9 +39,9 @@ impl GameUi{
         let input=egui_winit::State::new(context.clone(),egui::ViewportId::ROOT,window,Some(window.scale_factor() as f32),Some(device.limits().max_texture_dimension_2d as usize));
         let save_labels=slot_summaries(&config.path);
         let mut panels=Panels::default();panels.graphics=xray_ui::preferences::Graphics::from_environment();
-        if let Ok(p)=xray_ui::preferences::read(&config.path){panels.settings=p.settings;panels.graphics=p.graphics;}
+        match xray_ui::preferences::read(&config.path){Ok(p)=>{panels.settings=p.settings;panels.graphics=p.graphics;},Err(e)=>{if xray_ui::preferences::path(&config.path).exists(){eprintln!("XRAY_UI_PREFS: {e}");panels.status=format!("Settings profile unavailable: {e}");}}}
         for slot in 0..xray_ui::slots::SLOTS{if save_labels[slot].is_some(){if let Some(b)=xray_ui::slots::thumbnail(&config.path,slot){panels.thumbnails.insert(slot,context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],&b),egui::TextureOptions::LINEAR));}}}
-        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default()}
+        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default(),task_states:BTreeMap::new()}
     }
     pub(super) fn has_preferences(&self)->bool{xray_ui::preferences::read(&self.config.path).is_ok()}
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
@@ -84,7 +84,7 @@ impl GameUi{
         if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
-        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.reset_story_ui();self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
+        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.reset_session_ui();self.notices.clear();self.capture_slot=None;self.task_states=s.inventory.as_ref().map(|i|i.story.tasks().map(|(key,state)|(key.to_owned(),state)).collect()).unwrap_or_default();self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
     }
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
         let (speaker,d)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
@@ -172,6 +172,7 @@ impl GameUi{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
             if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}
         });
+        self.panels.finish_transition(before);
         if s.player.is_none()&&self.panels.screen==xray_ui::panels::Screen::Game{
             self.startup=Some(StartRequest{slot:None,difficulty:self.panels.difficulty});self.set_loading(0.,"starting");
         }
@@ -203,6 +204,7 @@ impl GameUi{
                         if let Ok(path)=xray_ui::slots::thumbnail_path(&self.config.path,slot){let _=std::fs::remove_file(path);}
                         self.capture_slot=Some(slot);
                         let result=xray_ui::slots::set_name(&self.config.path,slot,name);
+                        if let Err(e)=&result{eprintln!("XRAY_SAVE_METADATA: saved game but name write failed: {e}");}
                         self.save_labels=slot_summaries(&self.config.path);
                         result
                     })}
@@ -213,8 +215,8 @@ impl GameUi{
                         None=>Err("No valid XRay-Rust save".into()),
                     }
                 },
-                Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
-                Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
+                Action::Drop(id)=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.drop_id(id,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r},_=>Err("no inventory session".into())}},
+                Action::Equip(id,slot)=>match s.inventory.as_mut(){Some(i)=>i.inventory.equip(id,slot),None=>Err("no inventory session".into())},
                 Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
                 Action::Exchange{item,holder,incoming}=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.exchange(item,holder,incoming,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},_=>Err("no inventory session".into())}},
                 Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
@@ -222,7 +224,24 @@ impl GameUi{
             };
             self.panels.status=match result{Ok(())=>self.panels.settings.language.text("Done","Готово").into(),Err(e)=>e};
         }
-        if let Some(i)=s.inventory.as_mut(){for e in i.story.drain(){println!("XRAY_STORY: {e:?}");if let xray_script::Event::Task{key,state}=e{let title=i.campaign.tasks.get(&key).map(|t|t.title.as_str()).unwrap_or(&key);let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};let label=table.get(title).cloned().unwrap_or_else(||title.to_owned());let lang=self.panels.settings.language;let verb=match state{xray_script::TaskState::Active=>lang.text("New task","Новое задание"),xray_script::TaskState::Completed=>lang.text("Task completed","Задание выполнено"),xray_script::TaskState::Failed=>lang.text("Task failed","Задание провалено")};while self.notices.len()>=4{self.notices.pop_front();}self.notices.push_back((std::time::Instant::now(),format!("{verb}: {label}")));}}}
+        if let Some(i)=s.inventory.as_mut(){
+            for e in i.story.drain(){println!("XRAY_STORY: {e:?}");}
+            // Story events may already have been drained by the simulation. The
+            // authoritative task snapshot is independent of that event queue.
+            let next=i.story.tasks().map(|(key,state)|(key.to_owned(),state)).collect::<BTreeMap<_,_>>();
+            let lang=self.panels.settings.language;
+            let table=if lang==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
+            let messages=next.iter().filter(|(key,state)|self.task_states.get(*key)!=Some(*state)).map(|(key,state)|{
+                let title=i.campaign.tasks.get(key).map(|t|t.title.as_str()).unwrap_or(key);
+                let label=table.get(title).map(String::as_str).unwrap_or(title);
+                let verb=match state{xray_script::TaskState::Active=>lang.text("New task","Новое задание"),xray_script::TaskState::Completed=>lang.text("Task completed","Задание выполнено"),xray_script::TaskState::Failed=>lang.text("Task failed","Задание провалено")};
+                format!("{verb}: {label}")
+            }).collect::<Vec<_>>();
+            self.task_states=next;
+            for message in messages{self.notice(message);}
+        }
+        self.notices.retain(|(at,_)|at.elapsed().as_secs_f32()<5.);
+        if before==xray_ui::panels::Screen::Dialogue&&self.panels.screen!=before{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;}
         if self.panels.paused(){s.held.clear();s.looking=false;s.jump=false;}
         if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.effective_settings().volume);}
         let mode=if self.panels.effective_settings().vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};

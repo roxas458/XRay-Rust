@@ -10,10 +10,12 @@ pub struct Model{pub tasks:Vec<crate::pda::Task>,pub level:String,pub position:[
 pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
 impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
 impl Panels{
+    pub fn finish_transition(&mut self,previous:Screen){if previous==self.screen{return;}self.menu_focus=None;self.menu_page.clear();self.menu_sound=true;self.drag=None;if previous==Screen::Inventory||self.screen!=Screen::Inventory{self.partner=None;self.partner_selected=None;}if !matches!(self.screen,Screen::Save|Screen::Load){self.overwrite=None;}}
+    pub fn reset_session_ui(&mut self){self.reset_story_ui();self.drag=None;self.partner=None;self.partner_selected=None;self.selected=None;self.order.clear();self.overwrite=None;self.quick=Default::default();self.status.clear();}
     pub fn reset_story_ui(&mut self){self.map_view=Default::default();self.global_map=false;self.pda_tab=0;self.task_filter=0;self.task_selected=None;}
     pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
-    pub fn escape(&mut self){if self.screen==Screen::Settings{self.cancel_settings();return;}self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
+    pub fn escape(&mut self){let previous=self.screen;if self.screen==Screen::Settings{self.cancel_settings();}else{self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}self.finish_transition(previous);}
     pub fn open_save(&mut self,load:bool){self.save_name.clear();self.overwrite=None;self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
     pub fn open_difficulty(&mut self){self.back=self.screen;self.screen=Screen::Difficulty;}
     pub fn open_settings(&mut self){self.saved_settings=Some((self.settings.clone(),self.graphics.clone()));self.back=self.screen;self.screen=Screen::Settings;}
@@ -280,4 +282,12 @@ impl Panels{
             if m.dialogue_history.is_empty(){ui.label(&m.line);}
         });
     }
+}
+
+#[cfg(test)]
+mod integration_055_tests{
+    use super::*;
+    #[test]fn inventory_exit_clears_transient_state(){let mut p=Panels::default();p.screen=Screen::Inventory;p.partner=Some(7);p.partner_selected=Some(8);p.drag=Some(9);p.escape();assert_eq!(p.screen,Screen::Game);assert_eq!((p.partner,p.partner_selected,p.drag),(None,None,None));}
+    #[test]fn loading_escape_cannot_enter_game(){let mut p=Panels::default();p.screen=Screen::Loading;p.escape();assert_eq!(p.screen,Screen::Loading);}
+    #[test]fn reset_session_clears_item_selection(){let mut p=Panels::default();p.quick.assign(0,"bandage");p.selected=Some(42);p.order.push(42);p.reset_session_ui();assert!(p.quick.0[0].is_none()&&p.selected.is_none()&&p.order.is_empty());}
 }

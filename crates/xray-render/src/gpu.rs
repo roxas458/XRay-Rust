@@ -574,7 +574,9 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                         if event.state==ElementState::Pressed{
                             if k==KeyCode::Escape{
                                 if let Some(u)=state.ui.as_mut(){if !event.repeat{u.panels.escape();state.held.clear();state.looking=false;state.jump=false;}}else{target.exit();}
-                            }else if state.ui.as_ref().is_some_and(|u|u.panels.paused()){} 
+                            }else if state.ui.as_ref().is_some_and(|u|u.panels.paused()){
+                                if !event.repeat{if let Some(u)=state.ui.as_mut(){let screen=u.panels.screen;if (k==KeyCode::KeyI&&screen==xray_ui::panels::Screen::Inventory)||(k==KeyCode::KeyP&&screen==xray_ui::panels::Screen::Pda){u.panels.escape();state.held.clear();state.looking=false;state.jump=false;}}}
+                            } 
                             else if state.free{
                                 if matches!(k,KeyCode::KeyI|KeyCode::KeyP)&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=if k==KeyCode::KeyP{xray_ui::panels::Screen::Pda}else{xray_ui::panels::Screen::Inventory};state.held.clear();state.looking=false;return;}}
                                 if !event.repeat{if let Some(slot)=match k{KeyCode::F1=>Some(0),KeyCode::F2=>Some(1),KeyCode::F3=>Some(2),KeyCode::F4=>Some(3),_=>None}{if let (Some(u),Some(i))=(state.ui.as_mut(),state.inventory.as_ref()){u.panels.select_quick(slot,i.inventory.items().filter(|v|v.owner==xray_game::inventory::Owner::Player).map(|v|(v.id,v.section.clone())));state.held.clear();state.looking=false;return;}}}

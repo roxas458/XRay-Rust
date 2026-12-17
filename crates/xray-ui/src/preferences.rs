@@ -43,7 +43,9 @@ pub fn read(base:&Path)->Result<Preferences,String>{
 }
 pub fn write(base:&Path,p:&Preferences)->Result<(),String>{p.settings.validate()?;write_bytes(&path(base),&serde_json::to_vec_pretty(p).map_err(|e|e.to_string())?)}
 pub(crate) fn write_bytes(path:&Path,bytes:&[u8])->Result<(),String>{
-    let mut tmp=path.as_os_str().to_os_string();tmp.push(".tmp");let tmp=PathBuf::from(tmp);
+    static SEQUENCE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+    let id=SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    let mut tmp=path.as_os_str().to_os_string();tmp.push(format!(".tmp-{}-{id}",std::process::id()));let tmp=PathBuf::from(tmp);
     let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e|e.to_string())?;
     let result=(||{f.write_all(bytes)?;f.sync_all()?;drop(f);std::fs::rename(&tmp,path)})();
     if result.is_err(){let _=std::fs::remove_file(&tmp);}result.map_err(|e|e.to_string())
