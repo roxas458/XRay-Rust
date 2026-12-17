@@ -55,8 +55,8 @@ fn execute_context(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:
     });
     let api=lua.create_table().map_err(err)?;
     let s=state.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(s.borrow().has(&key))).map_err(err)?).map_err(err)?;
-    let s=state.clone();api.set("give_info",lua.create_function(move |_,key:String|s.borrow_mut().set_info(&key,true).map_err(runtime)).map_err(err)?).map_err(err)?;
-    let s=state.clone();api.set("disable_info",lua.create_function(move |_,key:String|s.borrow_mut().set_info(&key,false).map_err(runtime)).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("give_info",lua.create_function(move |_,key:String|s.borrow_mut().set_script_info(&key,true).map_err(runtime)).map_err(err)?).map_err(err)?;
+    let s=state.clone();api.set("disable_info",lua.create_function(move |_,key:String|s.borrow_mut().set_script_info(&key,false).map_err(runtime)).map_err(err)?).map_err(err)?;
     let s=state.clone();api.set("signal",lua.create_function(move |_,key:String|s.borrow_mut().signal(&key).map_err(runtime)).map_err(err)?).map_err(err)?;
     let s=state.clone();api.set("set_task",lua.create_function(move |_,(key,status):(String,String)|{
         let status=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("unknown task status"))};
@@ -102,6 +102,11 @@ mod tests{
     use super::*;
     #[test]fn compile_only(){compile("demo",b"function test() return 1 end").unwrap();assert!(compile("bad",b"function (").is_err());}
     #[test]fn story_binding(){let mut s=Story::default();execute("demo",b"db.actor:give_info_portion('intro'); xray.set_task('t','active')",&mut s,&[]).unwrap();assert!(s.has("intro"));assert_eq!(s.task("t"),Some(TaskState::Active));}
+    #[test]fn legacy_script_cannot_forge_native_markers(){
+        let mut s=Story::default();
+        assert!(execute("demo",b"xray.give_info('ready'); xray.give_info('xrr.task.init.a')",&mut s,&[]).is_err());
+        assert!(!s.has("ready"));assert!(!s.has("xrr.task.init.a"));
+    }
     #[test]fn failed_script_rolls_back(){let mut s=Story::default();assert!(execute("demo",b"xray.give_info('x'); error('fail')",&mut s,&[]).is_err());assert!(!s.has("x"));}
     #[test]fn host_libraries_removed(){let mut s=Story::default();execute("demo",b"assert(io==nil and os==nil and require==nil and jit==nil)",&mut s,&[]).unwrap();}
     #[test]fn instruction_limit(){let mut s=Story::default();assert!(execute("loop",b"while true do end",&mut s,&[]).is_err());}

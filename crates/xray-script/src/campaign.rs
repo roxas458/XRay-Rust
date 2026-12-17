@@ -210,6 +210,7 @@ impl Runtime{
             }else{age.1=0.;}
             changed+=1;
         }
+        ages.retain(|id,(state,_)|next.has(&marker(id,state)));
         *story=next;self.ages=ages;self.elapsed=0.;Ok(changed)
     }
     pub fn reset_timers(&mut self){self.elapsed=0.;self.ages.clear();self.inside=None;}
@@ -231,6 +232,11 @@ mod tests{
     #[test]fn conditions(){let b=parse_branch("{+ready -done} next %+done -ready%").unwrap();let mut s=Story::default();assert!(!b.gate.permits(&s));s.set_info("ready",true).unwrap();assert!(b.gate.permits(&s));}
     #[test]fn unsupported(){assert!(parse_branch("{=unknown_zone(zone)} next").is_err());assert!(parse_branch("next %=unknown_task(t)%").is_err());assert!(parse_branch("{+a} x, y").is_err());}
     #[test]fn state_persist(){let mut r=Runtime::default();r.machines.push(Machine{id:"actor".into(),initial:"start".into(),states:[("start".into(),vec![Rule{branch:parse_branch("end %+intro%").unwrap(),after:Some(0.5)}]),("end".into(),vec![])].into_iter().collect()});let mut s=Story::default();r.update(&mut s,0.25).unwrap();assert!(!s.has("intro"));r.update(&mut s,0.25).unwrap();assert!(s.has("intro"));let saved=s.snapshot();let mut restored=Story::default();restored.restore(&saved).unwrap();r.reset_timers();assert_eq!(r.update(&mut restored,0.25).unwrap(),0);}
+    #[test]fn finished_machine_releases_timer(){
+        let mut r=Runtime::default();r.machines.push(Machine{id:"actor".into(),initial:"start".into(),states:[("start".into(),vec![Rule{branch:parse_branch("nil %+done%").unwrap(),after:None}])].into_iter().collect()});
+        let mut s=Story::default();assert_eq!(r.update(&mut s,0.25).unwrap(),1);assert!(s.has("done"));
+        assert!(r.ages.is_empty());assert_eq!(r.update(&mut s,0.25).unwrap(),0);
+    }
     #[test]fn reject_missing_state(){let m=Machine{id:"a".into(),initial:"a".into(),states:[("a".into(),vec![Rule{branch:parse_branch("missing %+flag%").unwrap(),after:None}])].into_iter().collect()};assert!(m.validate().is_err());}
 }
 

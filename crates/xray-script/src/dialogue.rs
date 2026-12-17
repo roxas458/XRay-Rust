@@ -18,8 +18,11 @@ pub struct Dialog{pub id:String,pub gate:Gate,pub entry_effects:Vec<Effect>,pub 
 impl Dialog{
     pub fn validate(&self)->Result<(),String>{
         if self.phrases.is_empty()||self.phrases.len()>4096||!self.phrases.contains_key("0"){return Err("dialog has no supported entry or exceeds budget".into());}
+        let mut links=0usize;
         for (id,p) in &self.phrases{
-            if id!=&p.id||p.next.iter().any(|n|!self.phrases.contains_key(n)){return Err("invalid dialog reference".into());}
+            links=links.saturating_add(p.next.len());
+            let mut seen=std::collections::BTreeSet::new();
+            if links>65536||id!=&p.id||p.next.iter().any(|n|!self.phrases.contains_key(n)||!seen.insert(n)){return Err("invalid dialog reference".into());}
         }
         Ok(())
     }
@@ -58,6 +61,10 @@ mod tests{
     #[test]fn entry_effects_are_transactional(){let mut d=dialog();d.entry_effects=vec![Effect::Give("entered".into()),Effect::Task("missing".into(),crate::TaskState::Completed)];let mut s=Story::default();assert!(Conversation::start(&d,&mut s).is_err());assert!(!s.has("entered"));d.entry_effects.pop();assert!(Conversation::start(&d,&mut s).is_ok());assert!(s.has("entered"));}
     #[test]fn gated_choice(){let d=dialog();let mut s=Story::default();let mut c=Conversation::start(&d,&mut s).unwrap();assert!(c.options(&s).is_empty());s.set_info("ready",true).unwrap();c.choose("1",&mut s).unwrap();assert!(s.has("done")&&c.finished);}
     #[test]fn unsupported_fails_closed(){let mut d=dialog();d.gate.unsupported.push("original.callback".into());assert!(Conversation::start(&d,&mut Story::default()).is_err());}
+    #[test]fn duplicate_choice_links_are_rejected(){
+        let mut d=dialog();d.phrases.get_mut("0").unwrap().next.push("1".into());
+        assert!(d.validate().is_err());
+    }
     #[test]fn broken_link(){let mut d=dialog();d.phrases.remove("1");assert!(d.validate().is_err());}
 }
 

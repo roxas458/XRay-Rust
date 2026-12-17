@@ -24,6 +24,10 @@ impl Story{
     }
     /// Mounted definitions are not saved and never grant any flags on install.
     pub fn install_info_disables(&mut self,rules:std::sync::Arc<BTreeMap<String,Vec<String>>>){self.info_disables=rules;}
+    pub(crate) fn set_script_info(&mut self,key:&str,present:bool)->Result<(),String>{
+        if key.starts_with("xrr."){return Err("internal story marker is read-only to scripts".into());}
+        self.set_info(key,present)
+    }
     pub fn set_info(&mut self,key:&str,present:bool)->Result<(),String>{
         if !valid_id(key){return Err("invalid info portion".into());}
         if self.has(key)==present{return Ok(());}
@@ -77,6 +81,7 @@ pub struct Trigger{pub event:Event,pub effects:Vec<Effect>,pub once:bool,pub fir
 /// are returned for the caller's next update, never recursively dispatched here.
 pub fn dispatch(story:&mut Story,triggers:&mut [Trigger],events:&[Event])->Result<usize,String>{
     if triggers.len()>1024||events.len()>MAX_EVENTS{return Err("trigger budget exceeded".into());}
+    if triggers.is_empty()||events.is_empty(){return Ok(0);}
     let mut next=story.clone();let mut fired=Vec::new();
     for event in events{
         for (i,t) in triggers.iter().enumerate(){
@@ -91,6 +96,13 @@ pub fn dispatch(story:&mut Story,triggers:&mut [Trigger],events:&[Event])->Resul
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn script_cannot_change_internal_markers(){
+        let mut s=Story::default();s.set_info("xrr.task.init.first",true).unwrap();
+        assert!(s.set_script_info("xrr.task.init.first",false).is_err());
+        assert!(s.set_script_info("xrr.logic.actor.__finished",true).is_err());
+        assert!(s.has("xrr.task.init.first"));assert!(!s.has("xrr.logic.actor.__finished"));
+        s.set_script_info("ready",true).unwrap();assert!(s.has("ready"));
+    }
     #[test]fn info_idempotent(){let mut s=Story::default();s.set_info("a",true).unwrap();s.set_info("a",true).unwrap();assert_eq!(s.drain().len(),1);s.set_info("a",false).unwrap();assert!(!s.has("a"));}
     #[test]fn authored_info_exclusions_survive_restore_without_replay(){
         let mut s=Story::default();

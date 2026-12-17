@@ -3,14 +3,15 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Modules{
-    sources:BTreeMap<String,Vec<u8>>,
+    sources:BTreeMap<String,Rc<Vec<u8>>>,
     loading:BTreeSet<String>,
     loaded:BTreeSet<String>,
 }
 impl Modules{
     pub fn from_program(program:&Program)->Self{
-        Self{sources:program.modules.iter().map(|s|(s.name.clone(),s.bytes.clone())).collect(),..Default::default()}
+        Self{sources:program.modules.iter().map(|s|(s.name.clone(),Rc::new(s.bytes.clone()))).collect(),..Default::default()}
     }
+    pub fn initialized(&self)->bool{!self.sources.is_empty()}
     pub fn loaded(&self,id:&str)->bool{self.loaded.contains(id)}
 }
 pub(super) fn load<'lua>(lua:&'lua Lua,state:&Rc<RefCell<Modules>>,id:&str)->mlua::Result<Table<'lua>>{
@@ -31,7 +32,11 @@ pub(super) fn load<'lua>(lua:&'lua Lua,state:&Rc<RefCell<Modules>>,id:&str)->mlu
         lua.globals().raw_set(id,table.clone())?;
         Ok(table)
     })();
-    let mut s=state.borrow_mut();s.loading.remove(id);if result.is_ok(){s.loaded.insert(id.to_owned());}
+    let mut s=state.borrow_mut();s.loading.remove(id);if result.is_ok(){
+        s.loaded.insert(id.to_owned());
+        // Keep the selected namespace but release the VM's duplicate source bytes.
+        if let Some(source)=s.sources.get_mut(id){*source=Rc::new(Vec::new());}
+    }
     result
 }
 /// Lua 5.1 namespace lookup can request a selected module before its declared
@@ -54,4 +59,14 @@ pub(super) fn install(lua:&Lua,state:&Rc<RefCell<Modules>>)->mlua::Result<()>{
     let selected=state.clone();
     globals.raw_set("require",lua.create_function(move |lua,id:String|load(lua,&selected,&id))?)?;
     Ok(())
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn loaded_module_releases_source_but_stays_resolvable(){
+        let lua=vm().unwrap();let program=Program{modules:vec![Source{name:"fixture".into(),bytes:b"return {ok=true}".to_vec()}],entry:"fixture.start".into()};
+        let state=Rc::new(RefCell::new(Modules::from_program(&program)));
+        install(&lua,&state).unwrap();assert!(load(&lua,&state,"fixture").unwrap().get::<_,bool>("ok").unwrap());
+        assert!(state.borrow().sources["fixture"].is_empty());assert!(state.borrow().loaded("fixture"));
+        assert!(load(&lua,&state,"fixture").unwrap().get::<_,bool>("ok").unwrap());
+    }
 }

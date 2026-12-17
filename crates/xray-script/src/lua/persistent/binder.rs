@@ -2,13 +2,13 @@
 //! authority; this does not provide original luabind class inheritance.
 use super::*;
 
-struct Bound{key:RegistryKey,elapsed:f32}
+struct Bound{key:RegistryKey,elapsed:f32,path:String}
 #[derive(Default)]
 pub(super) struct Binders{
     live:BTreeMap<u32,Bound>,
     actor:Option<(xray_game::objects::ObjectId,String,Bound)>,
     actor_declined:Option<(xray_game::objects::ObjectId,String)>,
-    declined:BTreeSet<u32>,
+    declined:BTreeMap<u32,String>,
     cursor:Option<u32>,
 }
 fn method<'lua>(table:&Table<'lua>,name:&str)->Result<Option<Function<'lua>>,String>{
@@ -76,7 +76,7 @@ impl Binders{
             Some((id,path.as_str(),record))
         });
         if self.actor.as_ref().is_some_and(|(id,path,_)|!desired_actor.is_some_and(|(next,p,_)|*id==next&&path.as_str()==p)){
-            let (_,_,b)=self.actor.take().unwrap();vm.binder_call(&b.key,"net_destroy",None,story,campaign,npcs,feet)?;vm.lua.remove_registry_value(b.key).map_err(err)?;
+            let (_,_,b)=self.actor.take().unwrap();let result=vm.binder_call(&b.key,"net_destroy",None,story,campaign,npcs,feet);vm.lua.remove_registry_value(b.key).map_err(err)?;result?;
         }
         if self.actor_declined.as_ref().is_some_and(|(id,path)|!desired_actor.is_some_and(|(next,p,_)|*id==next&&path.as_str()==p)){self.actor_declined=None;}
         if let Some((id,path,record))=desired_actor{
@@ -84,7 +84,7 @@ impl Binders{
                 let packet=record.packet_id.filter(|p|campaign.objects.packet(*p)==Some(id)).map(u32::from);
                 if vm.has_callback(path){
                     match vm.binder_factory(path,story,campaign,npcs,feet,ObjectKey::Actor,id,&record.section,packet)?{
-                        Some(key)=>{self.actor=Some((id,path.to_owned(),Bound{key,elapsed:0.}));println!("XRAY_ACTOR_BINDER: net_spawn; factory={path}");},
+                        Some(key)=>{self.actor=Some((id,path.to_owned(),Bound{key,elapsed:0.,path:path.to_owned()}));println!("XRAY_ACTOR_BINDER: net_spawn; factory={path}");},
                         None=>{self.actor_declined=Some((id,path.to_owned()));eprintln!("XRAY_ACTOR_BINDER_SKIP: declined {path}");}
                     }
                 }else{self.actor_declined=Some((id,path.to_owned()));eprintln!("XRAY_ACTOR_BINDER_SKIP: unloaded callback {path}");}
@@ -96,26 +96,26 @@ impl Binders{
         }
         // Snapshot reconciliation: offline release precedes new admissions.
         let desired=npcs.iter().filter(|n|n.online&&campaign.objects.npc(n.id).is_some()&&campaign.npc_bindings.contains_key(&n.id)).map(|n|(n.id,n)).collect::<BTreeMap<_,_>>();
-        self.declined.retain(|id|desired.contains_key(id));
-        let remove=self.live.keys().copied().filter(|id|!desired.contains_key(id)).take(8).collect::<Vec<_>>();
+        self.declined.retain(|id,path|desired.contains_key(id)&&campaign.npc_bindings.get(id)==Some(path));
+        let remove=self.live.iter().filter(|(id,b)|!desired.contains_key(*id)||campaign.npc_bindings.get(*id)!=Some(&b.path)).map(|(&id,_)|id).take(8).collect::<Vec<_>>();
         for id in remove{
             let b=self.live.remove(&id).unwrap();
-            vm.binder_call(&b.key,"net_destroy",None,story,campaign,npcs,feet)?;
-            vm.lua.remove_registry_value(b.key).map_err(err)?;
+            let result=vm.binder_call(&b.key,"net_destroy",None,story,campaign,npcs,feet);
+            vm.lua.remove_registry_value(b.key).map_err(err)?;result?;
             println!("XRAY_SCRIPT_BINDER: npc={id}; net_destroy");
         }
         // Do not admit additional instances until pending removals drain.
-        if self.live.keys().any(|id|!desired.contains_key(id)){return Ok(());}
-        let add=desired.iter().filter(|(id,_)|!self.live.contains_key(*id)&&!self.declined.contains(*id)).map(|(&id,n)|(id,*n)).take(4).collect::<Vec<_>>();
+        if self.live.iter().any(|(id,b)|!desired.contains_key(id)||campaign.npc_bindings.get(id)!=Some(&b.path)){return Ok(());}
+        let add=desired.iter().filter(|(id,_)|!self.live.contains_key(*id)&&!self.declined.contains_key(*id)).map(|(&id,n)|(id,*n)).take(4).collect::<Vec<_>>();
         for (id,npc) in add{
             let path=&campaign.npc_bindings[&id];
             if !vm.has_callback(path){
-                self.declined.insert(id);eprintln!("XRAY_SCRIPT_BINDER_SKIP: npc={id}; unloaded callback {path}");continue;
+                self.declined.insert(id,path.clone());eprintln!("XRAY_SCRIPT_BINDER_SKIP: npc={id}; unloaded callback {path}");continue;
             }
             let canonical=campaign.objects.npc(id).ok_or("NPC has no canonical identity")?;
             match vm.binder_factory(path,story,campaign,npcs,feet,ObjectKey::Npc(id),canonical,&npc.section,Some(id))?{
-                Some(key)=>{self.live.insert(id,Bound{key,elapsed:0.});println!("XRAY_SCRIPT_BINDER: npc={id}; net_spawn; factory={path}");},
-                None=>{self.declined.insert(id);eprintln!("XRAY_SCRIPT_BINDER_SKIP: npc={id}; no instance or spawn declined");}
+                Some(key)=>{self.live.insert(id,Bound{key,elapsed:0.,path:path.clone()});println!("XRAY_SCRIPT_BINDER: npc={id}; net_spawn; factory={path}");},
+                None=>{self.declined.insert(id,path.clone());eprintln!("XRAY_SCRIPT_BINDER_SKIP: npc={id}; no instance or spawn declined");}
             }
         }
         for (&id,b) in &mut self.live{if desired.contains_key(&id){b.elapsed=(b.elapsed+dt).min(1.);}}
@@ -142,6 +142,15 @@ mod tests{
         let story=Story::default();let mut vm=SessionVm::new().unwrap();
         vm.load_program(&program,&story,&campaign,std::slice::from_ref(&npc),[0.;3]).unwrap();
         (vm,program,campaign,story,npc)
+    }
+    #[test]fn changed_factory_rebinds_online_npc(){
+        let code=b"function start() end; function bind(o) return {net_destroy=function(self) xray.give_info('old_destroyed') end} end; function other(o) return {net_spawn=function(self,p) xray.give_info('new_spawned'); return true end} end";
+        let (mut vm,_,mut campaign,mut story,npc)=setup(code);
+        vm.binder_tick(&mut story,&campaign,std::slice::from_ref(&npc),[0.;3],0.1).unwrap();
+        campaign.npc_bindings.insert(7,"intro.other".into());
+        vm.binder_tick(&mut story,&campaign,&[npc],[0.;3],0.1).unwrap();
+        assert!(story.has("old_destroyed")&&story.has("new_spawned"));
+        assert_eq!(vm.binders.live[&7].path,"intro.other");
     }
     #[test]fn authored_factory_lifetime_and_ms(){
         let code=br#"function start() end
@@ -183,7 +192,7 @@ mod tests{
         let code=b"function start() end; function bind(o) return {net_spawn=function(self,p) xray.give_info('bad'); return false end} end";
         let (mut vm,_,campaign,mut story,npc)=setup(code);
         vm.binder_tick(&mut story,&campaign,&[npc],[0.;3],0.1).unwrap();
-        assert!(!story.has("bad"));assert!(vm.binders.live.is_empty());assert!(vm.binders.declined.contains(&7));
+        assert!(!story.has("bad"));assert!(vm.binders.live.is_empty());assert!(vm.binders.declined.contains_key(&7));
     }
     #[test]fn failing_callback_rolls_back_and_disables(){
         let code=b"function start() end; function bind(o) return {net_spawn=function(self,p) xray.give_info('bad'); error('fail') end} end";

@@ -45,7 +45,9 @@ impl InventoryView{
                 }
             }
         }
-        for effect in effects{effect.apply(&mut next)?;}
+        for effect in effects{
+            if let xray_script::Effect::Task(id,xray_script::TaskState::Active)=effect{self.campaign.grant_task(&mut next,id)?;}else{effect.apply(&mut next)?;}
+        }
         for gate in gates{for callback in &gate.unsupported{
             if let Some(path)=callback.strip_prefix("action: "){
                 self.lua_vm.as_mut().ok_or("Lua session unavailable")?.dialogue_action(path,&mut next,&self.campaign,npcs,feet,speaker)?;
@@ -85,15 +87,16 @@ impl InventoryView{
                 }
             }
         }
-        if let Some(sim)=sim{
-            // Reconcile even an empty desired binder roster, otherwise
-            // deleting the final binding can strand its registry handle.
+        // Actor bindings are independent of whether an A-Life simulation exists.
+        {
             if let Some(vm)=self.lua_vm.as_mut(){
-                let npcs=xray_script::lua::snapshot(sim);
+                let npcs=sim.map(xray_script::lua::snapshot).unwrap_or_default();
                 if let Err(e)=vm.binder_tick(&mut self.story,&self.campaign,&npcs,feet,dt){
                     eprintln!("XRAY_SCRIPT_BINDER_STOP: {e}");self.lua_vm=None;self.npc_events.clear();
                 }
             }
+        }
+        if let Some(sim)=sim{
             match self.npc_state.observe(sim.lifecycle_observations()){
                 Ok(events)=>{
                     for e in events{

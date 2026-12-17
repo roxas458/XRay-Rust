@@ -142,13 +142,18 @@ impl UserData for GameObject{
                 if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}Ok(this.context.borrow().story.has(&key))
             });
         }
+        for method in ["dont_has_info","dont_has_info_portion"]{
+            methods.add_method(method,|_,this,key:String|{
+                if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}Ok(!this.context.borrow().story.has(&key))
+            });
+        }
         methods.add_method("give_info_portion",|_,this,key:String|{
             if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}
-            let mut c=this.context.borrow_mut();c.write()?;c.story.set_info(&key,true).map_err(runtime)
+            let mut c=this.context.borrow_mut();c.write()?;c.story.set_script_info(&key,true).map_err(runtime)
         });
         methods.add_method("disable_info_portion",|_,this,key:String|{
             if !matches!(this.key,ObjectKey::Actor){return Err(runtime("actor-only operation"));}
-            let mut c=this.context.borrow_mut();c.write()?;c.story.set_info(&key,false).map_err(runtime)
+            let mut c=this.context.borrow_mut();c.write()?;c.story.set_script_info(&key,false).map_err(runtime)
         });
     }
 }
@@ -185,10 +190,10 @@ impl SessionVm{
         let c=context.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(c.borrow().story.has(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("info_declared",lua.create_function(move |_,key:String|Ok(c.borrow().declared_info.contains(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("give_info",lua.create_function(move |_,key:String|{
-            let mut c=c.borrow_mut();c.write()?;c.story.set_info(&key,true).map_err(runtime)
+            let mut c=c.borrow_mut();c.write()?;c.story.set_script_info(&key,true).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("disable_info",lua.create_function(move |_,key:String|{
-            let mut c=c.borrow_mut();c.write()?;c.story.set_info(&key,false).map_err(runtime)
+            let mut c=c.borrow_mut();c.write()?;c.story.set_script_info(&key,false).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("give_task",lua.create_function(move |_,key:String|{
             let mut c=c.borrow_mut();c.write()?;if !c.tasks.contains(&key){return Err(runtime("unresolved task"));}
@@ -281,7 +286,7 @@ impl SessionVm{
     /// Module initialization is read-only with respect to game story state.
     pub fn load_program(&mut self,program:&Program,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3])->Result<(),String>{
         program.validate()?;self.prepare(story,campaign,npcs,feet,false)?;
-        if self.modules.borrow().loaded(program.modules[0].name.as_str()){return Err("program already initialized".into());}
+        if self.modules.borrow().initialized(){return Err("program already initialized".into());}
         self.modules=Rc::new(RefCell::new(modules::Modules::from_program(program)));
         let result=(||->Result<(),String>{
             modules::install(&self.lua,&self.modules).map_err(err)?;
@@ -344,9 +349,9 @@ impl SessionVm{
     }
     pub fn has_callback(&self,path:&str)->bool{!self.failed&&self.function(path).is_ok()}
     pub fn dialogue_predicate(&mut self,path:&str,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],speaker:u32)->Result<bool,String>{
+        if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
         self.prepare(story,campaign,npcs,feet,false)?;
         let result=(||->Result<bool,String>{
-            if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
             let a=self.lua.create_userdata(GameObject{key:ObjectKey::Actor,context:self.context.clone()}).map_err(err)?;
             let n=self.lua.create_userdata(GameObject{key:ObjectKey::Npc(speaker),context:self.context.clone()}).map_err(err)?;
             match self.function(path)?.call::<_,Value>((a,n)).map_err(err)?{Value::Boolean(v)=>Ok(v),_=>Err("dialogue predicate must return boolean".into())}
@@ -354,9 +359,9 @@ impl SessionVm{
         if result.is_err(){self.failed=true;}result
     }
     pub fn dialogue_action(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],speaker:u32)->Result<(),String>{
+        if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
         self.prepare(story,campaign,npcs,feet,true)?;
         let result=(||->Result<(),String>{
-            if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
             let a=self.lua.create_userdata(GameObject{key:ObjectKey::Actor,context:self.context.clone()}).map_err(err)?;
             let n=self.lua.create_userdata(GameObject{key:ObjectKey::Npc(speaker),context:self.context.clone()}).map_err(err)?;
             self.function(path)?.call::<_,()>((a,n)).map_err(err)
@@ -399,6 +404,12 @@ impl SessionVm{
 mod tests{
     use super::*;
     fn program(code:&[u8])->Program{Program{modules:vec![Source{name:"intro".into(),bytes:code.to_vec()}],entry:"intro.start".into()}}
+    #[test]fn persistent_aliases_and_marker_protection(){
+        let p=program(b"function start() assert(db.actor:dont_has_info('ready')); db.actor:give_info_portion('ready'); assert(not db.actor:dont_has_info_portion('ready')) end; function tick(dt) db.actor:give_info_portion('xrr.task.init.a') end");
+        let mut s=Story::default();let r=Runtime::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();assert!(s.has("ready"));
+        assert!(v.update("intro.tick",&mut s,&r,&[],[0.;3],0.25).is_err());assert!(!s.has("xrr.task.init.a"));
+    }
     #[test]fn persistent_module_and_once_marker(){
         let p=program(b"local n=0; function start() n=n+1; xray.give_info('started') end; function once() return n==1 end");
         let mut s=Story::default();let r=Runtime::default();let mut vm=SessionVm::new().unwrap();
