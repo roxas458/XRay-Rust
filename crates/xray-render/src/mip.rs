@@ -6,8 +6,12 @@ pub fn cost(w:u32,h:u32)->usize{
     while w>1||h>1{w=(w/2).max(1);h=(h/2).max(1);sum=sum.saturating_add(w as usize*h as usize*4);}
     sum
 }
-pub fn chain(base:&Texture)->Result<Vec<Texture>,String>{
+pub fn chain(base:&Texture)->Result<Vec<Texture>,String>{chain_budgeted(base,usize::MAX)}
+/// Generate the finest contiguous mip prefix within an explicit byte cap.
+pub fn chain_budgeted(base:&Texture,budget:usize)->Result<Vec<Texture>,String>{
     base.validate()?;
+    if budget<((base.width/2).max(1) as usize)*((base.height/2).max(1) as usize)*4{return Ok(Vec::new());}
+    let mut remaining=budget;
     let linear:[f32;256]=std::array::from_fn(|i|{let v=i as f32/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
     let encode:[u8;4096]=std::array::from_fn(|i|{let v=i as f32/4095.;let s=if v<=0.0031308{12.92*v}else{1.055*v.powf(1./2.4)-0.055};(s.clamp(0.,1.)*255.).round() as u8});
     let mut levels:Vec<Texture>=Vec::new();
@@ -15,7 +19,10 @@ pub fn chain(base:&Texture)->Result<Vec<Texture>,String>{
         let p=levels.last().unwrap_or(base);
         if p.width==1&&p.height==1{break;}
         let w=(p.width/2).max(1);let h=(p.height/2).max(1);
-        let mut rgba=Vec::with_capacity((w*h*4) as usize);
+        let bytes=(w as usize)*(h as usize)*4;
+        if bytes>remaining{break;}
+        remaining-=bytes;
+        let mut rgba=Vec::with_capacity(bytes);
         for y in 0..h{for x in 0..w{
             let x0=x*p.width/w;let x1=(x+1)*p.width/w;
             let y0=y*p.height/h;let y1=(y+1)*p.height/h;
@@ -39,6 +46,7 @@ mod tests{
         let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,255,255,255,255]};
         let l=chain(&t).unwrap();assert_eq!(l.len(),1);assert!((i32::from(l[0].rgba[0])-188).abs()<=1);assert_eq!(l[0].rgba[3],128);
     }
+    #[test]fn partial_chain_respects_budget(){let t=Texture{width:8,height:8,rgba:vec![255;256]};assert!(chain_budgeted(&t,63).unwrap().is_empty());let levels=chain_budgeted(&t,80).unwrap();assert_eq!(levels.iter().map(|t|t.rgba.len()).sum::<usize>(),80);assert_eq!((levels[1].width,levels[1].height),(2,2));assert_eq!(chain_budgeted(&t,84).unwrap().len(),3);}
     #[test]fn odd_sizes_include_final_texels(){
         let t=Texture{width:3,height:5,rgba:vec![255;60]};
         let l=chain(&t).unwrap();assert_eq!((l[0].width,l[0].height),(1,2));assert_eq!((l[1].width,l[1].height),(1,1));

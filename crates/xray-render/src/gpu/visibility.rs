@@ -44,27 +44,32 @@ impl Frustum {
 pub(super) struct Chunk { range: Range<u32>, bounds: Bounds }
 
 /// Camera-only authored LOD ranges; full-detail gaps stay intact.
-pub(super) struct LodDraw{near:Range<u32>,far:Option<Range<u32>>,bounds:Bounds}
+pub(super) struct LodDraw{near:Range<u32>,far:Option<Range<u32>>,bounds:Bounds,coarse:std::cell::Cell<bool>}
 pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate::LodSpan>,bounds:Bounds)->Vec<LodDraw>{
     let full_count=indices.len() as u32;let mut cursor=0;let mut out=Vec::new();
     for span in spans{
-        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds});}
+        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds,coarse:std::cell::Cell::new(false)});}
         let mut min=Vec3::splat(f32::INFINITY);let mut max=Vec3::splat(f32::NEG_INFINITY);
         for &i in indices[span.near.start as usize..span.near.end as usize].iter().chain(span.far.iter()){
             let p=Vec3::from_array(vertices[i as usize].position);min=min.min(p);max=max.max(p);
         }
         let start=indices.len() as u32;indices.extend(span.far);
-        cursor=span.near.end;out.push(LodDraw{near:span.near,far:Some(start..indices.len() as u32),bounds:Bounds::extents(min,max)});
+        cursor=span.near.end;out.push(LodDraw{near:span.near,far:Some(start..indices.len() as u32),bounds:Bounds::extents(min,max),coarse:std::cell::Cell::new(false)});
     }
-    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds});}
+    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds,coarse:std::cell::Cell::new(false)});}
     out
 }
-fn use_far(bounds:Bounds,eye:Vec3)->bool{
-    bounds.valid()&&eye.is_finite()&&bounds.center.distance_squared(eye)>(bounds.radius*50.).max(60.).powi(2)
+fn use_far(bounds:Bounds,eye:Vec3,previous:bool)->bool{
+    let threshold=(bounds.radius*50.).max(60.)*if previous{0.90}else{1.10};
+    bounds.valid()&&eye.is_finite()&&bounds.center.distance_squared(eye)>threshold.powi(2)
 }
-pub(super) fn lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Vec3)->impl Iterator<Item=Range<u32>>+'a{
+pub(super) fn lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Option<Vec3>)->impl Iterator<Item=Range<u32>>+'a{
     let mut it=draws.iter().filter(move |d|frustum.visible(d.bounds)).map(move |d|{
-        if use_far(d.bounds,eye){d.far.clone().unwrap_or_else(||d.near.clone())}else{d.near.clone()}
+        if let (Some(eye),Some(far))=(eye,&d.far){
+            let coarse=use_far(d.bounds,eye,d.coarse.get());d.coarse.set(coarse);
+            if coarse{return far.clone();}
+        }
+        d.near.clone()
     });
     let mut pending=None;
     std::iter::from_fn(move ||{
@@ -150,10 +155,12 @@ mod tests {
         let spans=vec![crate::LodSpan{near:0..6,far:vec![0,1,2]}];
         let draws=build_lod(&vertices,&mut indices,spans,bounds);let f=Frustum::new(Mat4::IDENTITY);
         assert_eq!(&indices[..9],&[0,1,2,0,2,1,0,1,2]);
-        assert_eq!(lod_ranges(&draws,&f,Vec3::ZERO).collect::<Vec<_>>(),vec![0..9]);
-        assert_eq!(lod_ranges(&draws,&f,Vec3::new(0.,0.,200.)).collect::<Vec<_>>(),vec![9..12,6..9]);
+        assert_eq!(lod_ranges(&draws,&f,Some(Vec3::ZERO)).collect::<Vec<_>>(),vec![0..9]);
+        assert_eq!(lod_ranges(&draws,&f,Some(Vec3::new(0.,0.,200.))).collect::<Vec<_>>(),vec![9..12,6..9]);
+        assert_eq!(lod_ranges(&draws,&f,None).collect::<Vec<_>>(),vec![0..9]);
     }
-    #[test] fn lod_large_object_stays_detailed(){assert!(!use_far(Bounds{center:Vec3::ZERO,radius:20.},Vec3::new(0.,0.,100.)));assert!(use_far(b(0.,0.5),Vec3::new(0.,0.,100.)));}
+    #[test] fn lod_large_object_stays_detailed(){assert!(!use_far(Bounds{center:Vec3::ZERO,radius:20.},Vec3::new(0.,0.,100.),false));assert!(use_far(b(0.,0.5),Vec3::new(0.,0.,100.),false));}
+    #[test] fn lod_hysteresis_retains_previous_level(){let bounds=b(0.,0.5);let eye=Vec3::new(60.,0.,0.5);assert!(!use_far(bounds,eye,false));assert!(use_far(bounds,eye,true));assert!(!use_far(bounds,Vec3::ZERO,true));}
     #[test] fn identity_clip() {
         assert!(b(0.,0.5).visible(Mat4::IDENTITY)); assert!(!b(2.,0.5).visible(Mat4::IDENTITY));
         assert!(!b(0.,-1.).visible(Mat4::IDENTITY)); assert!(b(1.05,0.5).visible(Mat4::IDENTITY));

@@ -28,10 +28,10 @@ struct GpuMesh {
 }
 impl GpuMesh {
     fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum,eye:Option<Vec3>)->impl Iterator<Item=std::ops::Range<u32>>+'a {
-        let authored=eye.filter(|_|!self.lod.is_empty()&&!self.dynamic);
-        let normal=visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count).take(if authored.is_some(){0}else{usize::MAX});
-        let draws=if authored.is_some(){self.lod.as_slice()}else{&[]};
-        normal.chain(visibility::lod_ranges(draws,frustum,authored.unwrap_or(Vec3::ZERO)))
+        let authored=!self.lod.is_empty()&&!self.dynamic;
+        let normal=visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count).take(if authored{0}else{usize::MAX});
+        let draws=if authored{self.lod.as_slice()}else{&[]};
+        normal.chain(visibility::lod_ranges(draws,frustum,eye))
     }
 }
 struct State {
@@ -162,7 +162,7 @@ impl State {
             let mip_allowed=matches!(m.material.mode,crate::DrawMode::Opaque)&&t.width.max(t.height)>16;
             let key=(t.width,t.height,hasher.finish(),mip_allowed);
             let texture=if let Some(cached)=texture_cache.get(&key){Arc::clone(cached)}else{
-            let mips=if mip_allowed&&crate::mip::cost(t.width,t.height)<=mip_budget.saturating_sub(mip_bytes){crate::mip::chain(&t).unwrap_or_default()}else{Vec::new()};
+            let mips=if mip_allowed{crate::mip::chain_budgeted(&t,mip_budget.saturating_sub(mip_bytes)).unwrap_or_default()}else{Vec::new()};
             let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1+mips.len() as u32,sample_count:1,
                 dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
             queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -637,7 +637,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                     if let Some(l)=state.live.as_ref(){println!("XRAY_NPC_VISIBILITY: online={}; allocated_slots={}; visible_slots={}",l.sim.agents.iter().filter(|a|a.online).count(),l.visuals.len(),l.visuals.iter().filter(|a|state.meshes.get(a.first).is_some_and(|m|!m.hidden)).count());}
 
                                     println!("XRAY_PERF: frames={}; fps={:.1}; average_ms={:.2}; max_ms={:.2}; submitted_meshes={visible}; submitted_triangles={triangles}; shadow_triangles={shadow_triangles}; resolution={}x{}",r.frames,r.fps,r.average_ms,r.max_ms,state.config.width,state.config.height);
-                                    println!("XRAY_CULL: draw_calls={visible}; culled_triangles={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
+                                    println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
                                     performance_label=format!(" | {:.0} FPS",r.fps);
                                 }
                                 frame_stats.reset();perf_time=now;
