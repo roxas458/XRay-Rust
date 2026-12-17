@@ -6,6 +6,19 @@ use xray_game::skeleton::{Joint,PoseLayer,mix_layer};
 struct Channel{sample:Sample,weight:f32}
 #[derive(Default)]
 pub(super) struct Mixer{channels:Vec<Channel>}
+fn fx_weight(power:f32,accrue:f32,falloff:f32,time:f32,duration:f32)->f32{
+    if !time.is_finite()||!duration.is_finite()||duration<=0.{return 0.;}
+    power*(time.max(0.)*accrue).min((duration-time).max(0.)*falloff).clamp(0.,1.)
+}
+fn desired_weight(model:&Model,s:&Sample)->f32{
+    let Some(meta)=model.meta(s)else{return 1.;};
+    if meta.flags&1==0{return meta.weight();}
+    let ClipKey::Named(n,_)=&s.key else{return 0.;};
+    let Some(clip)=model.named.get(n).filter(|c|c.valid())else{return 0.;};
+    if s.wrap{return 0.;}
+    let t=s.frame/clip.len().saturating_sub(1).max(1) as f32*clip.seconds;
+    fx_weight(meta.weight(),meta.fade_rate(true),meta.fade_rate(false),t,clip.seconds)
+}
 fn approach(value:f32,target:f32,rate:f32,dt:f32)->f32{
     let step=rate*dt.clamp(0.,0.25);
     if value<target{(value+step).min(target)}else{(value-step).max(target)}
@@ -38,7 +51,7 @@ impl Mixer{
             let incoming=desired.is_some_and(|s|s.key==c.sample.key);
             let meta=model.meta(&c.sample);
             let rate=meta.map_or(5.,|m|m.fade_rate(incoming));
-            let target=if incoming{meta.map_or(1.,|m|m.weight())}else{0.};
+            let target=desired.filter(|s|s.key==c.sample.key).map_or(0.,|s|desired_weight(model,s));
             c.weight=approach(c.weight,target,rate,dt);
             if let Some(s)=desired.filter(|s|s.key==c.sample.key){c.sample=s.clone();}
             else if let ClipKey::Named(n,_)=&c.sample.key{
@@ -53,7 +66,7 @@ impl Mixer{
         if let Some(s)=desired.filter(|s|!self.channels.iter().any(|c|c.sample.key==s.key)){
             if self.channels.len()>=4{self.channels.remove(0);}
             let meta=model.meta(s);
-            let weight=approach(0.,meta.map_or(1.,|m|m.weight()),meta.map_or(5.,|m|m.fade_rate(true)),dt);
+            let weight=approach(0.,desired_weight(model,s),meta.map_or(5.,|m|m.fade_rate(true)),dt);
             if weight>0.{self.channels.push(Channel{sample:s.clone(),weight});}
         }
     }
@@ -90,6 +103,11 @@ mod tests{
         assert_eq!(restored.channels.len(),2);assert_eq!(restored.channels[1].sample.key,ClipKey::Named("b".into(),0));assert!((restored.channels[0].weight-0.4).abs()<0.0001);
         mixer.update(&model,None,0.25);assert_eq!(mixer.channels.len(),1);
         mixer.update(&model,None,0.25);assert!(!mixer.active());
+    }
+    #[test]fn fx_envelope_is_zero_at_clip_ends(){
+        assert_eq!(fx_weight(0.8,4.,4.,0.,1.),0.);
+        assert!((fx_weight(0.8,4.,4.,0.5,1.)-0.8).abs()<0.0001);
+        assert_eq!(fx_weight(0.8,4.,4.,1.,1.),0.);
     }
     #[test]fn independent_fade_rates_are_bounded(){
         assert_eq!(approach(0.,1.,2.,0.1),0.2);

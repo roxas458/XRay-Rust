@@ -127,6 +127,16 @@ impl Rig{
         let (i,_)=matches.next()?;matches.next().is_none().then_some(i)
     }
     /// Map an authored partition by unique bone names, never by bank run indices.
+    /// FX targets a skeleton bone and its descendants, not an OMF partition.
+    pub fn fx_mask(&self,target:u16)->Option<Vec<f32>>{
+        let root=if target==u16::MAX{self.single_root()?}else{target as usize};
+        if root>=self.joint_count(){return None;}
+        let mut mask=vec![0.;self.joint_count()];
+        for &i in &self.order{
+            if i==root||self.parents[i].is_some_and(|p|mask[p]>0.){mask[i]=1.;}
+        }
+        Some(mask)
+    }
     pub fn partition_mask<'a>(&self,names:impl IntoIterator<Item=&'a str>)->Option<Vec<f32>>{
         let mut mask=vec![0.;self.joint_count()];let mut count=0;
         for name in names{
@@ -285,6 +295,12 @@ mod tests{
         assert!(r.tilt_joint(&mut pose,1,Vec3::new(0.2,1.,0.),0.1));
         let q=r.world_pose(&pose).unwrap();assert!(q[1].w_axis.truncate().distance(p[1].w_axis.truncate())<0.0001);
         assert!(!r.tilt_joint(&mut pose,1,-Vec3::Y,0.1));
+    }
+    #[test]fn fx_target_selects_descendants_only(){
+        let r=Rig::new(vec![None,Some(0),Some(1),Some(0)],&[Mat4::IDENTITY.to_cols_array();4],vec![]).unwrap();
+        assert_eq!(r.fx_mask(1),Some(vec![0.,1.,1.,0.]));
+        assert_eq!(r.fx_mask(u16::MAX),Some(vec![1.;4]));
+        assert!(r.fx_mask(4).is_none());
     }
     #[test]fn partition_names_map_to_bones_not_run_order(){
         let r=rig().with_names(vec!["root".into(),"head".into()]);

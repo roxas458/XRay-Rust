@@ -230,11 +230,13 @@ impl Installation{
                     }
                 }
                 metadata.insert(key.clone(),meta);
-                // Fx targets a bone, not a partition; NoMix must not be layered.
-                // These bits are defined in the pinned XRF SkeletonMotionFlag.
-                if key.starts_with("auto-")||motion.definition.flags&0b101!=0{continue;}
-                let Some(part)=bank.parts.get(motion.definition.bone_or_part as usize)else{continue;};
-                if let Some(mask)=rig.partition_mask(part.list_bone_names()){
+                // Original FX targets a bone subtree; cycle targets a partition.
+                // NoMix and auto-selected base cycles keep their previous path.
+                if key.starts_with("auto-")||d.flags&0b100!=0{continue;}
+                let mask=if d.flags&1!=0{rig.fx_mask(d.bone_or_part)}else{
+                    bank.parts.get(d.bone_or_part as usize).and_then(|part|rig.partition_mask(part.list_bone_names()))
+                };
+                if let Some(mask)=mask{
                     let cost=mask.len()*std::mem::size_of::<f32>();
                     if bytes.saturating_add(cost)<=budget{bytes+=cost;masks.insert(key.clone(),mask);}
                 }

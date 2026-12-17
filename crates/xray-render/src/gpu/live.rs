@@ -86,10 +86,10 @@ impl LivePreview{
         }).collect()
     }
     pub(super) fn channel_snapshot(&self)->Vec<xray_ui::SavedChannel>{
-        let mut rows=self.pending_channels.values().flatten().cloned().collect::<Vec<_>>();
         let current=self.animation_snapshot();
+        let mut rows=self.pending_channels.values().flatten().filter(|r|self.sim.exit_sample(r.0).is_none()&&self.sim.agents.iter().any(|a|a.seed.id==r.0)).cloned().map(|mut r|{r.5=r.5&&current.iter().any(|c|c.0==r.0&&c.2==r.1);r}).collect::<Vec<_>>();
         for v in &self.visuals{
-            if self.sim.exit_sample(v.actor_id).is_some(){continue;}
+            if self.pending_channels.contains_key(&v.actor_id)||self.sim.exit_sample(v.actor_id).is_some()||!self.sim.agents.iter().any(|a|a.seed.id==v.actor_id){continue;}
             let key=v.blend.last.as_ref().map(|s|&s.key).filter(|k|matches!(k,ClipKey::Named(n,_) if current.iter().any(|r|r.0==v.actor_id&&r.2==*n)));
             rows.extend(v.blend.channels.snapshot(v.actor_id,&v.model,key));
         }
