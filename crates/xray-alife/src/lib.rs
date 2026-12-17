@@ -153,7 +153,7 @@ impl Simulation{
         let Some(job)=self.job(id)else{return false;};
         let Some(agent)=self.agents.iter().find(|a|a.seed.id==id)else{return false;};
         let path=match self.active_logic.get(&id).and_then(|a|self.logic.get(&(job.terrain,job.name.clone())).and_then(|s|s.states.get(&a.state))){Some(state)=>state.patrol,None=>Some(job.patrol)};
-        path.and_then(|i|self.patrols.get(i)).is_some_and(|p|p.nodes.contains(&agent.node))
+        self.nav.position(agent.node).is_some_and(|p|distance(p,agent.position)<0.001)&&path.and_then(|i|self.patrols.get(i)).is_some_and(|p|p.nodes.contains(&agent.node))
     }
     /// Assign at most one NPC to each explicit job, preserving stable priority
     /// order and requiring the NPC's authored home and exact section.
@@ -304,7 +304,9 @@ impl Simulation{
         // pass, so an entering NPC participates in the same tick.
         for a in &mut self.agents{
             let d=distance(a.position,observer);
-            a.online=if a.online{d<=100.}else{d<=80.};
+            let was=a.online;a.online=if was{d<=100.}else{d<=80.};
+            // Do not spend accumulated offline time in a single online sweep.
+            if a.online&&!was{a.offline_time=0.;}
         }
         let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,a.online)).collect::<Vec<_>>();
         let mut reroute_budget=2;
@@ -341,7 +343,7 @@ impl Simulation{
             let curve=if a.online{self.root_curves.get(&a.seed.id).and_then(|c|c[usize::from(running)].as_deref())}else{None};
             if a.root_mode!=Some(running){a.root_mode=Some(running);a.root_distance=0.;}
             let mut travel=curve.map_or(speed*dt,|c|c.travel(a.root_distance,dt));let mut obstructed=false;
-            let before=a.distance_travelled;
+            let before=a.distance_travelled;let mut turn_budget=dt*(if running{8.}else{6.});
             // Spend movement only on edges belonging to the current route.
             for _ in 0..32{
                 if travel<=0.||a.cursor>=a.route.len(){break;}
@@ -357,7 +359,9 @@ impl Simulation{
                 if fraction<0.95{obstructed=true;}
                 let moved=requested*fraction;
                 if moved<=0.0001{break;}
-                a.yaw=turn_toward(a.yaw,delta[0].atan2(delta[2]),dt*(if running{8.}else{6.}));a.motion=if running{Motion::Run}else{Motion::Walk};
+                let old=a.yaw;a.yaw=turn_toward(old,delta[0].atan2(delta[2]),turn_budget);
+                turn_budget=(turn_budget-((a.yaw-old+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI).abs()).max(0.);
+                a.motion=if running{Motion::Run}else{Motion::Walk};
                 a.distance_travelled+=moved;
                 if fraction>=1.&&len<=travel{a.position=target;a.node=n;a.cursor+=1;travel=(travel-len).max(0.);}
                 else{for i in 0..3{a.position[i]+=delta[i]*moved/len;}break;}
@@ -431,6 +435,13 @@ mod tests{
         assert!(!s.register_root_speeds(1,Some(f32::NAN),Some(100.)));
     }
     #[test]fn moves_on_patrol(){let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,2],links:vec![(0,1)]}],vec![seed()]);for _ in 0..20{s.advance(0.1,[0.;3]);}assert_eq!(s.agents[0].position,[2.,0.,0.]);}
+    #[test]fn entering_online_does_not_spend_offline_backlog(){
+        let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,2],links:vec![(0,1)]}],vec![seed()]);
+        for _ in 0..8{s.advance(0.1,[200.,0.,0.]);}
+        let before=s.agents[0].position;
+        s.advance_checked(0.1,[0.;3],|_,_|1.);
+        assert!(distance(before,s.agents[0].position)<=0.151);
+    }
     #[test]fn online_hysteresis(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);s.advance(0.1,[0.;3]);assert!(s.agents[0].online);s.advance(0.1,[90.,0.,0.]);assert!(s.agents[0].online);s.advance(0.1,[110.,0.,0.]);assert!(!s.agents[0].online);}
     #[test]fn offline_advances(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);for _ in 0..30{s.advance(0.1,[200.,0.,0.]);}assert!(s.agents[0].position[0]>0.);assert!(!s.agents[0].online);}
     #[test]fn duplicate_seeds(){let s=Simulation::new(nav(),vec![],vec![],vec![seed(),seed()]);assert_eq!(s.agents.len(),1);}
@@ -472,6 +483,7 @@ impl Simulation{
             let from=self.nav.position(a.node).ok_or("motion anchor missing")?;let to=self.nav.position(*next).ok_or("motion target missing")?;
             let mut path=vec![a.node];path.extend(self.nav.route(*next,*goal,12_000).ok_or("motion route missing")?);
             a.position=std::array::from_fn(|i|from[i]+(to[i]-from[i])* *progress);a.route=path;a.cursor=1;a.pause=0.;
+            if let Some((p,_))=a.patrol{if let Some(j)=self.patrols.get(p).and_then(|p|p.nodes.iter().position(|n|n==goal)){a.patrol=Some((p,j));}}
             if let Some((running,d))=root{
                 let c=self.root_curves[id][usize::from(*running)].as_ref().unwrap();
                 a.root_mode=Some(*running);a.root_distance=*d;a.root_phase=Some(c.phase_at(*d));

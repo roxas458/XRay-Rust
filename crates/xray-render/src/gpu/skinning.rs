@@ -99,7 +99,7 @@ mod tests{
             let data=[SkinVertex{position:[point[0],point[1],point[2],1.],indices:weights.indices.map(u32::from),weights:weights.weights,surface:[0.25,0.5,0.75,0.]}];
             let matrices=palette.iter().map(|m|m.to_cols_array()).collect::<Vec<_>>();
             let settings=Settings{origin:[origin[0],origin[1],origin[2],0.],rotation:[s,c,0.,0.]};
-            let init=|label,contents,usage|device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some(label),contents,usage});
+            let init=|label:&str,contents:&[u8],usage:wgpu::BufferUsages|device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some(label),contents,usage});
             let rest=init("rest",bytemuck::cast_slice(&data),wgpu::BufferUsages::STORAGE);
             let joints=init("joints",bytemuck::cast_slice(&matrices),wgpu::BufferUsages::STORAGE);
             let params=init("settings",bytemuck::bytes_of(&settings),wgpu::BufferUsages::UNIFORM);

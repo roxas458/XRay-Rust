@@ -10,6 +10,14 @@ pub(super) struct Registry{actors:BTreeMap<u32,Body>,player:Option<(ColliderHand
 impl CollisionWorld{
     pub fn npc_contact(&self,id:u32)->Option<NpcContact>{self.npc.actors.get(&id).map(|b|b.state)}
     pub fn npc_count(&self)->usize{self.npc.actors.len()}
+    pub fn npc_overlaps_box(&self,min:[f32;3],max:[f32;3])->bool{
+        if !finite(min)||!finite(max){return false;}
+        self.npc.actors.values().any(|b|{
+            let p=b.state.feet;let lo=[p[0]-RADIUS-GAP,p[1]-GAP,p[2]-RADIUS-GAP];
+            let hi=[p[0]+RADIUS+GAP,p[1]+STAND+GAP,p[2]+RADIUS+GAP];
+            (0..3).all(|i|lo[i]<=max[i]&&hi[i]>=min[i])
+        })
+    }
     pub fn clear_character_registry(&mut self){
         let mut islands=IslandManager::new();
         for (_,b) in std::mem::take(&mut self.npc.actors){self.colliders.remove(b.handle,&mut islands,&mut self.bodies,false);}
@@ -78,6 +86,12 @@ mod tests{
         w.sync_npcs([(7,[1.1,0.,0.])],0.1);
         assert_eq!(w.npc.actors[&7].handle,h);assert_eq!(w.npc_count(),1);assert!(w.npc_contact(7).unwrap().grounded);
         w.sync_npcs([],0.1);assert_eq!(w.npc_count(),0);assert!(w.colliders.get(h).is_none());
+    }
+    #[test]fn door_proxy_detects_registered_npc(){
+        let mut w=floor();w.sync_npcs([(7,[1.,0.,0.])],0.1);
+        assert!(w.npc_overlaps_box([0.9,0.,-0.1],[1.1,2.,0.1]));
+        assert!(!w.npc_overlaps_box([3.,0.,0.],[4.,2.,1.]));
+        w.sync_npcs([],0.1);assert!(!w.npc_overlaps_box([0.9,0.,-0.1],[1.1,2.,0.1]));
     }
     #[test]fn player_and_npc_capsules_limit_motion(){
         let mut w=floor();w.sync_npcs([(7,[1.,0.,0.])],0.1);

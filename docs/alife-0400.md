@@ -5,3 +5,5 @@
 - Save load clears stale character colliders. Optional native motion rows preserve ordinary directed-edge progress, route goal and compatible root-curve distance; remaining route rebuilt from authored links. Backtracking/special exits retain anchor-only or existing exit save behavior. Physical contacts are re-derived after load.
 - Short-arc yaw smoothing for graph movement and root-yaw extraction from original retained samples (diagnostic metadata only; no authored rotation applied to world direction).
 - Six new tests authored, not run; manual Windows workflow retained.
+
+- Static audit: checked pinned Rapier 0.22 query/collider signatures, save constructors and call sites; explicitly typed GPU readback buffer helper parameters. Fixed premature job-arrival reporting between nodes, online catch-up sweeps and per-tick turn budget; door closing now checks registered NPC capsule bounds. Eight total new tests authored. No compilation, test execution or retail validation performed.

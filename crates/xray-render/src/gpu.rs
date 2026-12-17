@@ -205,7 +205,7 @@ impl State {
         let Some(i)=self.doors.iter().enumerate().filter(|(_,d)|feet.distance_squared(Vec3::from_array(d.center()))<=6.25)
             .min_by(|(_,a),(_,b)|feet.distance_squared(Vec3::from_array(a.center())).total_cmp(&feet.distance_squared(Vec3::from_array(b.center())))).map(|(i,_)|i) else{return;};
         let door=&mut self.doors[i];
-        if door.open&&session.world.player_overlaps_box(&session.player,door.min,door.max){return;}
+        if door.open&&(session.world.player_overlaps_box(&session.player,door.min,door.max)||session.world.npc_overlaps_box(door.min,door.max)){return;}
         let open=!door.open;
         if session.world.set_object_enabled(door.collider,!open){
             door.open=open;
