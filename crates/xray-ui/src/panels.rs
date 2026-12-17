@@ -3,11 +3,11 @@ use egui::{Color32,RichText};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty,Loading}
 #[derive(Clone,Debug)]
-pub enum Action{Save(usize),Load(usize),Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
+pub enum Action{Save(usize),Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
 pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>}
 pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pda_tab:u8,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,pda_tab:0,loading:(0.,String::new())}}}
+pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pda_tab:u8,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,pda_tab:0,loading:(0.,String::new())}}}
 impl Panels{
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
     pub fn escape(&mut self){self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}

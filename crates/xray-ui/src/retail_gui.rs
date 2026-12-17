@@ -50,13 +50,16 @@ impl Skin{
         let Some(l)=self.layout(name,canvas)else{return 0;};let mut count=0;
         for p in &l.pictures{
             if let Some((tex,uv))=self.picture_at(p,self.media_start.elapsed().as_secs_f64()){
-                if p.name.to_ascii_lowercase().contains("magnifire")||p.name.to_ascii_lowercase().contains("magnifier"){continue;}
+                if l.moving_art(p){continue;}
                 ui.painter().image(tex.id(),place(canvas,p.rect),uv,Color32::from_white_alpha(p.opacity));count+=1;
             }
         }count
     }
     pub fn bitmap_caption(&self,painter:&egui::Painter,pos:Pos2,text:&str,size:f32,color:Color32)->bool{
-        let Some(font)=&self.catalog.menu_font else{return false;};let Some((tex,w,h))=self.images.get(&font.texture)else{return false;};
+        self.bitmap_caption_for(painter,pos,text,size,color,None)
+    }
+    fn bitmap_caption_for(&self,painter:&egui::Painter,pos:Pos2,text:&str,size:f32,color:Color32,font_name:Option<&str>)->bool{
+        let Some(font)=font_name.and_then(|n|self.catalog.fonts.get(n)).or(self.catalog.menu_font.as_ref()) else{return false;};let Some((tex,w,h))=self.images.get(&font.texture)else{return false;};
         if text.chars().any(|c|!c.is_whitespace()&&font.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_none()){return false;}
         let scale=size/font.height;
         let width=text.chars().map(|c|if c.is_whitespace(){size*0.4}else{font.glyphs[&c].w*scale}).sum::<f32>();
@@ -129,61 +132,86 @@ impl Skin{
     pub fn menu(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let canvas=ctx.screen_rect();
         let layout=self.layout("ui_mm_main",canvas)?;
-        // Use the explicit page for this session state; fall back only to a page
-        // with recognised controls, never execute embedded script callbacks.
         let main=p.screen==Screen::Main;
         let difficulty=p.screen==Screen::Difficulty;
-        let entries=if difficulty{layout.pages.get("menu_new_game")}else if main{
-            layout.pages.get("menu_main_logout").or_else(||layout.pages.get("menu_main"))
-        }else{
-            layout.pages.get("menu_main_single").or_else(||layout.pages.get("menu_main_login")).or_else(||layout.pages.get("menu_main"))
-        }.or_else(||layout.pages.values().find(|v|v.iter().any(|e|kind(&e.name)==Some("load"))))?;
-        let controls=entries.iter().filter_map(|e|if difficulty{difficulty_kind(&e.name).map(|k|(e,k))}else{kind(&e.name).map(|k|(e,k))}).collect::<Vec<_>>();
-        if controls.is_empty()||!controls.iter().any(|(_,k)|if difficulty{matches!(*k,"novice"|"stalker"|"veteran"|"master")}else{*k==if main{"new"}else{"resume"}})||!layout.pictures.iter().any(|p|self.picture(p).is_some()){return None;}
+        let has_save=m.save_labels.iter().any(Option::is_some);
+        let (page,entries)=layout.page(main,difficulty,has_save,m.health<=0.)?;
+        let controls=entries.iter().map(|e|(e,if difficulty{difficulty_kind(&e.name)}else{kind(&e.name)})).collect::<Vec<_>>();
+        let has_art=layout.pictures.iter().any(|p|self.picture(p).is_some());
+        if controls.is_empty()||!has_art{return None;}
+        let enabled=|k:Option<&str>|match k{
+            Some("resume"|"save")=>!main&&!difficulty,
+            Some("new")=>main,
+            Some("load"|"lastsave")=>has_save,
+            Some("dialogue")=>!main&&m.can_talk,
+            Some("inventory")=>!main,
+            Some("credits"|"network"|"disconnect"|"logout")|None=>false,
+            _=>true,
+        };
+        let selectable=controls.iter().enumerate().filter(|(_,(_,k))|enabled(*k)).map(|(i,_)|i).collect::<Vec<_>>();
+        if p.menu_page!=page{
+            p.menu_page=page.to_owned();p.menu_focus=selectable.first().copied();
+        }
+        let old_focus=p.menu_focus;
+        let movement=ctx.input(|i|if i.key_pressed(egui::Key::ArrowDown){1}else if i.key_pressed(egui::Key::ArrowUp){-1}else{0});
+        if movement!=0&&!selectable.is_empty(){
+            let at=p.menu_focus.and_then(|f|selectable.iter().position(|&i|i==f)).unwrap_or(0);
+            p.menu_focus=Some(selectable[(at as isize+movement).rem_euclid(selectable.len() as isize) as usize]);
+        }
+        let keyboard=ctx.input(|i|i.key_pressed(egui::Key::Enter)||i.key_pressed(egui::Key::Space));
         let language=p.settings.language;
         let tr=|en,ru|language.text(en,ru);
+        let rows=layout.menu_rows(page,controls.len());
+        let font_name=layout.page_styles.get(page).and_then(|s|s.font.as_deref());
         let mut actions=Vec::new();
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(12,14,12))).show(ctx,|ui|{
+        let mut activate=None;
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
             let _=self.backgrounds(ui,"ui_mm_main",canvas);
-            let area=layout.menu;let h=layout.row_height.max(20.);
-            for (index,(entry,k)) in controls.iter().enumerate(){
-                let rect=place(canvas,Rect{x:area.x,y:area.y+h*index as f32,w:area.w,h});
-                let enabled=match *k{"resume"|"save"=>!main,"new"=>main,"dialogue"=>!main&&m.can_talk,"inventory"=>!main,_=>true};
-                let response=ui.interact(rect,ui.id().with((&entry.name,index)),Sense::click());
-                let fallback=match *k{"novice"=>tr("Novice","Новичок"),"stalker"=>tr("Stalker","Сталкер"),"veteran"=>tr("Veteran","Ветеран"),"master"=>tr("Master","Мастер"),"back"=>tr("Back","Назад"),"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit","Выход"),"inventory"=>tr("Inventory","Инвентарь"),_=>tr("Dialogue","Диалог")};
-                let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
-                let highlighted=enabled&&(response.hovered()||response.has_focus());
-                let fade=ctx.animate_bool(response.id,highlighted);
-                let color=if !enabled{Color32::GRAY}else{Color32::from_rgb((190.+32.*fade) as u8,(190.+8.*fade) as u8,(166.-22.*fade) as u8)};
-                if fade>0.01{
-                    if let Some(picture)=layout.pictures.iter().find(|p|p.name.to_ascii_lowercase().contains("magnifire")||p.name.to_ascii_lowercase().contains("magnifier")){
-                        if let Some((tex,uv))=self.picture_at(picture,ctx.input(|i|i.time)){
-                            let art=place(canvas,picture.rect);let target=egui::Rect::from_center_size(Pos2::new(art.center().x,rect.center().y),art.size());
-                            ui.painter().image(tex.id(),target,uv,Color32::from_white_alpha((fade*255.) as u8));
+            let mut responses=Vec::new();
+            for (index,((entry,k),row)) in controls.iter().zip(&rows).enumerate(){
+                let rect=place(canvas,*row);
+                let response=ui.interact(rect,ui.id().with((page,&entry.name,index)),Sense::click());
+                if enabled(*k)&&response.hovered()&&ui.input(|i|i.pointer.delta().length_sq()>0.){p.menu_focus=Some(index);}
+                if enabled(*k)&&response.clicked(){activate=Some(index);}
+                responses.push((rect,response));
+            }
+            if keyboard&&activate.is_none(){activate=p.menu_focus.filter(|i|selectable.contains(i));}
+            if let Some(i)=p.menu_focus.filter(|i|selectable.contains(i)){
+                let rect=responses[i].0;
+                let anchor=layout.pictures.iter().find(|pic|pic.name.eq_ignore_ascii_case("magnifire")||pic.name.eq_ignore_ascii_case("magnifier")).or_else(||layout.pictures.iter().find(|pic|layout.moving_art(pic)));
+                if let Some(anchor)=anchor{
+                    let dy=rect.center().y-place(canvas,anchor.rect).center().y;
+                    for pic in layout.pictures.iter().filter(|pic|layout.moving_art(pic)){
+                        if let Some((tex,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){
+                            ui.painter().image(tex.id(),place(canvas,pic.rect).translate(Vec2::new(0.,dy)),uv,Color32::from_white_alpha(pic.opacity));
                         }
                     }
                 }
-                let font=FontId::proportional((h*canvas.height()/768.*0.77).clamp(12.,34.));
-                if !self.bitmap_caption(ui.painter(),rect.center(),caption,font.size,color){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,font,color);}
-                if enabled&&(response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)))){match *k{
-                    "novice"|"stalker"|"veteran"|"master"=>{p.difficulty=match *k{"novice"=>0,"stalker"=>1,"veteran"=>2,_=>3};p.screen=Screen::Game;},"back"=>p.escape(),"new"=>p.open_difficulty(),"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"save"=>p.open_save(false),
-                    "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,
-                    "dialogue"=>{p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);},_=>{}
-                }}
             }
-            // Access the current preview's inventory and dialogue even where
-            // the retail pause menu has no corresponding entries.
-            if !main&&!difficulty{
-                egui::Area::new(egui::Id::new("preview_tools")).anchor(Align2::RIGHT_BOTTOM,[-14.,-30.]).show(ctx,|ui|{
-                    ui.horizontal(|ui|{
-                        if ui.button(tr("Inventory","Инвентарь")).clicked(){p.screen=Screen::Inventory;}
-                        if ui.add_enabled(m.can_talk,egui::Button::new(tr("Dialogue","Диалог"))).clicked(){p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);}
-                    });
-                });
+            for (index,((entry,k),(rect,response))) in controls.iter().zip(responses).enumerate(){
+                let k=k.unwrap_or("");
+                let fallback=match k{
+                    "novice"=>tr("Novice","Новичок"),"stalker"=>tr("Stalker","Сталкер"),"veteran"=>tr("Veteran","Ветеран"),"master"=>tr("Master","Мастер"),"back"=>tr("Back","Назад"),"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"lastsave"=>tr("Last save","Последнее сохранение"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit","Выход"),"credits"=>tr("Credits","Авторы"),"network"=>tr("Multiplayer","Сетевая игра"),"disconnect"=>tr("Exit to menu","Выйти в меню"),"logout"=>tr("Log out","Выйти"),"inventory"=>tr("Inventory","Инвентарь"),"dialogue"=>tr("Dialogue","Диалог"),_=>entry.caption.as_str(),
+                };
+                let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
+                let active=enabled(controls[index].1);
+                let fade=ctx.animate_bool(response.id,active&&p.menu_focus==Some(index));
+                let color=if !active{Color32::from_gray(110)}else if response.is_pointer_button_down_on(){Color32::from_rgb(240,213,147)}else{Color32::from_rgb((190.+32.*fade) as u8,(190.+8.*fade) as u8,(166.-22.*fade) as u8)};
+                let size=(rect.height()*0.77).clamp(10.,48.);
+                if !self.bitmap_caption_for(ui.painter(),rect.center(),caption,size,color,font_name){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,FontId::proportional(size),color);}
+                if !active&&response.hovered(){response.on_hover_text(tr("Unavailable in this engine build","Недоступно в этой версии движка"));}
             }
-            ui.painter().text(canvas.right_bottom()-Vec2::new(12.,8.),Align2::RIGHT_BOTTOM,concat!("XRay-Rust ",env!("CARGO_PKG_VERSION")," · preview"),FontId::proportional(11.),Color32::GRAY);
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
         });
+        if old_focus!=p.menu_focus{p.menu_sound=true;}
+        if let Some(index)=activate.filter(|i|selectable.contains(i)){
+            p.menu_sound=true;
+            match controls[index].1.unwrap_or(""){
+                "novice"|"stalker"|"veteran"|"master"=>{p.difficulty=match controls[index].1{Some("novice")=>0,Some("stalker")=>1,Some("veteran")=>2,_=>3};p.screen=Screen::Game;},
+                "back"=>p.escape(),"new"=>p.open_difficulty(),"resume"=>p.screen=Screen::Game,"load"=>p.open_save(true),"lastsave"=>actions.push(Action::LoadLatest),"save"=>p.open_save(false),
+                "settings"=>p.open_settings(),"quit"=>actions.push(Action::Quit),"inventory"=>p.screen=Screen::Inventory,"dialogue"=>{p.screen=Screen::Dialogue;actions.push(Action::StartDialogue);},_=>{}
+            }
+        }
         Some(actions)
     }
     pub fn hud(&self,ctx:&egui::Context,m:&Model)->bool{
@@ -213,8 +241,10 @@ impl Skin{
 fn kind(name:&str)->Option<&'static str>{
     match name.to_ascii_lowercase().as_str(){
         "btn_new_game"|"btn_newgame"=>Some("new"),
-        "btn_return"|"btn_resume"|"btn_back"|"btn_return_game"=>Some("resume"),
-        "btn_load"|"btn_load_game"|"btn_loadgame"|"btn_last_save"=>Some("load"),
+        "btn_return"|"btn_resume"|"btn_back"|"btn_return_game"|"btn_ret"=>Some("resume"),
+        "btn_load"|"btn_load_game"|"btn_loadgame"=>Some("load"),
+        "btn_last_save"|"btn_lastsave"=>Some("lastsave"),
+        "btn_credits"=>Some("credits"),"btn_net_game"|"btn_multiplayer"|"btn_network_game"=>Some("network"),"btn_quit_to_mm"=>Some("disconnect"),"btn_logout"=>Some("logout"),
         "btn_save"|"btn_save_game"|"btn_savegame"=>Some("save"),
         "btn_options"|"btn_opt"|"btn_settings"=>Some("settings"),
         "btn_quit"|"btn_exit"|"btn_quit_game"=>Some("quit"),
@@ -222,7 +252,7 @@ fn kind(name:&str)->Option<&'static str>{
     }
 }
 #[cfg(test)]
-mod tests{use super::*;#[test]fn callbacks_are_whitelisted(){assert_eq!(kind("btn_new_game"),Some("new"));assert_eq!(kind("btn_credits"),None);}}
+mod tests{use super::*;#[test]fn callbacks_are_whitelisted(){assert_eq!(kind("btn_new_game"),Some("new"));assert_eq!(kind("btn_credits"),Some("credits"));assert_eq!(kind("btn_ret"),Some("resume"));assert_eq!(kind("btn_lastsave"),Some("lastsave"));assert_eq!(kind("unknown"),None);}}
 
 fn difficulty_kind(name:&str)->Option<&'static str>{
     match name.to_ascii_lowercase().as_str(){
@@ -230,8 +260,8 @@ fn difficulty_kind(name:&str)->Option<&'static str>{
         "btn_stalker"|"btn_new_game_stalker"|"btn_game_stalker"|"btn_game_1"=>Some("stalker"),
         "btn_veteran"|"btn_new_game_veteran"|"btn_game_veteran"|"btn_game_2"=>Some("veteran"),
         "btn_master"|"btn_new_game_master"|"btn_game_master"|"btn_game_3"=>Some("master"),
-        "btn_back"|"btn_cancel"|"btn_return"=>Some("back"),_=>None,
+        "btn_back"|"btn_cancel"|"btn_return"|"btn_new_back"=>Some("back"),_=>None,
     }
 }
 #[cfg(test)]
-mod difficulty_tests{use super::*;#[test]fn known_buttons(){assert_eq!(difficulty_kind("btn_game_3"),Some("master"));assert_eq!(difficulty_kind("unknown"),None);}}
+mod difficulty_tests{use super::*;#[test]fn known_buttons(){assert_eq!(difficulty_kind("btn_game_3"),Some("master"));assert_eq!(difficulty_kind("unknown"),None);assert_eq!(difficulty_kind("btn_new_back"),Some("back"));}}

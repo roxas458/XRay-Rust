@@ -13,10 +13,12 @@ pub struct Sprite{pub texture:String,pub rect:Option<Rect>}
 pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:Option<Rect>,pub animation:Option<Animation>,pub node:usize,pub opacity:u8}
 #[derive(Clone,Debug)]
 pub struct MenuEntry{pub name:String,pub caption:String}
+#[derive(Clone,Debug,Default)]
+pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub equipment:BTreeMap<u16,Rect>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,
+    pub equipment:BTreeMap<u16,Rect>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
 pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
@@ -118,7 +120,7 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,pages:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
     let mut ids=BTreeMap::new();
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
@@ -146,7 +148,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
                 l.equipment.entry(slot).or_insert(r);
             }
             if tag=="shniaga_wnd"{l.menu=r;}
-            if tag=="buttons_region"{l.menu=r;}
+            if tag=="buttons_region"{l.menu=r;l.row_gap=attr(n,"vert_interval").unwrap_or(0.).clamp(0.,40.);}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
                 if let Some(reference)=t.text().or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
                     if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity});}
@@ -160,7 +162,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
                 Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
             }).take(40).collect::<Vec<_>>();
-            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);}
+            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned)});}
         }
     }
     Ok(l)
@@ -405,4 +407,41 @@ mod startup_ui_tests{
     #[test]fn seq_forward(){let s=Sequence::parse("10\nui/a\nui/b\nui/c").unwrap();assert_eq!(s.index(0.4),1);}
     #[test]fn seq_ping_pong(){let s=Sequence::parse("cycled\n10\nui/a\nui/b\nui/c").unwrap();assert_eq!(s.index(0.3),1);assert_eq!(s.index(0.4),0);}
     #[test]fn seq_reject(){assert!(Sequence::parse("0\nui/a").is_err());assert!(Sequence::parse("10\nui/../x").is_err());}
+}
+
+impl Layout{
+    pub fn page(&self,main:bool,difficulty:bool,has_save:bool,dead:bool)->Option<(&str,&[MenuEntry])>{
+        let candidates:&[&str]=if difficulty{&["menu_new_game"]}else if main&&has_save{&["menu_main_last_save","menu_main","menu_main_logout"]}else if main{&["menu_main","menu_main_logout","menu_main_last_save"]}else if dead{&["menu_main_single_dead","menu_main_single","menu_main_login"]}else{&["menu_main_single","menu_main_login","menu_main_mm"]};
+        candidates.iter().find_map(|k|self.pages.get_key_value(*k).map(|(key,entries)|(key.as_str(),entries.as_slice())))
+    }
+    pub fn menu_rows(&self,page:&str,count:usize)->Vec<Rect>{
+        if count==0{return vec![];}
+        let h=self.page_styles.get(page).and_then(|s|s.height).unwrap_or(self.row_height).max(10.);
+        let gap=self.row_gap;
+        let need=h*count as f32+gap*count.saturating_sub(1) as f32;
+        let scale=(self.menu.h/need).min(1.);
+        (0..count).map(|i|Rect{x:self.menu.x,y:self.menu.y+i as f32*(h+gap)*scale,w:self.menu.w,h:h*scale}).collect()
+    }
+    pub fn moving_art(&self,p:&Picture)->bool{
+        let mut node=Some(p.node);
+        while let Some(i)=node{let Some(n)=self.nodes.get(i)else{break;};
+            if n.name.eq_ignore_ascii_case("shniaga")||n.name.eq_ignore_ascii_case("magnifire")||n.name.eq_ignore_ascii_case("magnifier"){return true;}
+            node=n.parent;
+        }false
+    }
+}
+#[cfg(test)]
+mod menu_050_tests{
+    use super::*;
+    #[test]fn page_selection_and_spacing(){
+        let l=parse_layout("ui_mm_main","<shniaga_wnd x='10' y='100' width='300' height='300'><buttons_region x='15' y='5' width='200' height='90' vert_interval='10'/></shniaga_wnd><menu_main btn_height='30'><btn name='a' caption='A'/><btn name='b' caption='B'/></menu_main><menu_main_last_save><btn name='c' caption='C'/></menu_main_last_save>").unwrap();
+        assert_eq!(l.page(true,false,false,false).unwrap().0,"menu_main");
+        assert_eq!(l.page(true,false,true,false).unwrap().0,"menu_main_last_save");
+        let rows=l.menu_rows("menu_main",2);assert_eq!((rows[0].x,rows[0].y,rows[1].y,rows[1].h),(25.,105.,145.,30.));
+        assert!(l.page(false,false,false,false).is_none());
+    }
+    #[test]fn moving_art_keeps_child_group(){
+        let l=parse_layout("test","<shniaga_wnd width='300' height='300'><shniaga width='100' height='40'><texture>ui/a</texture><auto_static width='20' height='20'><texture>ui/b</texture></auto_static></shniaga></shniaga_wnd>").unwrap();
+        assert_eq!(l.pictures.len(),2);assert!(l.pictures.iter().all(|p|l.moving_art(p)));
+    }
 }
