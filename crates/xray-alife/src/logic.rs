@@ -29,8 +29,13 @@ impl Simulation{
     }
     pub fn active_scheme(&self,id:u32)->Option<&str>{self.active_logic.get(&id).map(|a|a.state.as_str())}
     pub fn animation_names(&self,id:u32)->Vec<String>{
-        let Some(j)=self.job(id)else{return Vec::new();};
-        self.logic.get(&(j.terrain,j.name.clone())).map(|s|s.states.values().filter_map(|s|s.animation.clone()).collect::<BTreeSet<_>>().into_iter().collect()).unwrap_or_default()
+        let Some(a)=self.agents.iter().find(|a|a.seed.id==id)else{return Vec::new();};
+        let Some(home)=self.assigned.get(&id)else{return Vec::new();};
+        // Include all compatible authored jobs, including currently vacant ones.
+        self.jobs.iter().filter(|j|j.terrain==*home&&j.section==a.seed.section)
+            .filter_map(|j|self.logic.get(&(j.terrain,j.name.clone())))
+            .flat_map(|s|s.states.values().filter_map(|s|s.animation.clone()))
+            .collect::<BTreeSet<_>>().into_iter().collect()
     }
     fn state_for(&self,id:u32,state:&str)->Option<&State>{
         let j=self.job(id)?;self.logic.get(&(j.terrain,j.name.clone()))?.states.get(state)

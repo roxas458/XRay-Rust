@@ -170,7 +170,7 @@ impl Installation{
         let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
         let available=motions.list_names(&self.search,&deps);
         let mut clips=std::collections::BTreeMap::new();
-        for key in requested.iter().take(19){
+        for key in requested.iter().take(35){
             let name=match key.as_str(){
                 "auto-idle"|"auto-walk"|"auto-run"=>{
                     let mode=match key.as_str(){"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};

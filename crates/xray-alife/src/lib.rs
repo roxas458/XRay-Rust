@@ -111,7 +111,7 @@ pub mod logic;
 pub mod animation;
 #[derive(Clone,Debug)]
 pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
-pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
+pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -124,7 +124,7 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,pending_signals:HashMap::new()}
+        Self{nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,pending_signals:HashMap::new()}
     }
     /// Keep a starting agent associated with its authored smart terrain.
     pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
@@ -150,14 +150,36 @@ impl Simulation{
         jobs.truncate(1024);
         let mut keys=std::collections::BTreeSet::new();jobs.retain(|j|keys.insert((j.terrain,j.name.clone())));
         self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();self.pending_signals.clear();
+        self.refill_jobs();self.job_by_agent.len()
+    }
+    /// Refill vacancies without stealing a valid exclusive job. Stable priority
+    /// and exact authored home/section restrictions remain in force.
+    pub fn refill_jobs(&mut self)->usize{
+        let stale=self.job_by_agent.iter().filter_map(|(&id,&i)|{
+            let valid=self.jobs.get(i).is_some_and(|j|self.agents.iter().any(|a|a.seed.id==id&&a.seed.section==j.section)&&self.assigned.get(&id)==Some(&j.terrain));
+            (!valid).then_some(id)
+        }).collect::<Vec<_>>();
+        for id in stale{
+            self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.pending_signals.remove(&id);
+            if let Some(a)=self.agents.iter_mut().find(|a|a.seed.id==id){a.patrol=None;a.route.clear();a.cursor=0;a.pause=0.;}
+        }
+        let mut occupied=self.job_by_agent.values().copied().collect::<std::collections::BTreeSet<_>>();
+        let mut added=0;
         let mut ids=(0..self.agents.len()).collect::<Vec<_>>();ids.sort_by_key(|i|self.agents[*i].seed.id);
         for (index,job) in self.jobs.iter().enumerate(){
+            if occupied.contains(&index){continue;}
             let Some(i)=ids.iter().copied().find(|i|{
                 let a=&self.agents[*i];!self.job_by_agent.contains_key(&a.seed.id)&&self.assigned.get(&a.seed.id)==Some(&job.terrain)&&a.seed.section==job.section
             })else{continue;};
-            let a=&mut self.agents[i];self.job_by_agent.insert(a.seed.id,index);a.patrol=Some((job.patrol,0));a.route.clear();a.cursor=0;a.pause=0.;
+            let a=&mut self.agents[i];let id=a.seed.id;
+            self.job_by_agent.insert(id,index);occupied.insert(index);added+=1;
+            a.patrol=Some((job.patrol,0));a.route.clear();a.cursor=0;a.pause=0.;
+            if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){
+                a.patrol=s.states[&s.initial].patrol.map(|p|(p,0));
+                self.active_logic.insert(id,logic::Active{state:s.initial.clone(),age:0.,epoch:0});
+            }
         }
-        self.job_by_agent.len()
+        added
     }
     /// Stable group identities: authored spawn squad IDs and separately
     /// namespaced generated startup groups, never individual NPC IDs.
@@ -234,6 +256,8 @@ impl Simulation{
         while self.accumulator>=0.1{self.accumulator-=0.1;self.step(observer);}
     }
     fn step(&mut self,observer:Point){
+        self.job_refresh+=0.1;
+        if self.job_refresh>=1.{self.job_refresh=0.;self.refill_jobs();}
         self.refresh_cover_owners();
         let count=self.agents.len();if count==0{return;}
         for _ in 0..count.min(4){let i=self.plan_cursor%count;self.plan_cursor=(self.plan_cursor+1)%count;self.plan(i);}
@@ -298,7 +322,7 @@ impl Simulation{
             if let Some(job)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i)){
                 let p=&self.patrols[job.patrol];a.patrol=Some((job.patrol,p.nodes.iter().position(|n|*n==node).unwrap_or(0)));
             }
-        }self.accumulator=0.;self.plan_cursor=0;Ok(())
+        }self.accumulator=0.;self.plan_cursor=0;self.job_refresh=0.;Ok(())
     }
 }
 
@@ -318,6 +342,14 @@ mod job_tests{
         for i in 0..2{assert!(s.assign_terrain(0x8000_0000+i,0));}s
     }
     #[test]fn exclusive_and_stable(){let mut s=sim();let job=Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:100};assert_eq!(s.install_jobs(vec![job.clone(),job]),1);assert!(s.job(0x8000_0000).is_some());assert!(s.job(0x8000_0001).is_none());for _ in 0..100{s.advance(0.1,[0.;3]);}assert!(s.job_arrived(0x8000_0000));assert_eq!(s.agents[0].position,[2.,0.,0.]);}
+    #[test]fn refill_vacancy_preserves_exclusivity(){
+        let mut s=sim();let job=Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:1};
+        s.install_jobs(vec![job]);assert_eq!(s.refill_jobs(),0);
+        s.agents.retain(|a|a.seed.id!=0x8000_0000);
+        for _ in 0..12{s.advance(0.1,[0.;3]);}
+        assert!(s.job(0x8000_0000).is_none());assert_eq!(s.job(0x8000_0001).unwrap().name,"one");
+        assert_eq!(s.refill_jobs(),0);
+    }
     #[test]fn exact_section_required(){let mut s=sim();assert_eq!(s.install_jobs(vec![Job{name:"one".into(),terrain:0,section:"other".into(),patrol:0,priority:1}]),0);}
     #[test]fn startup_group_identity(){let mut s=sim();s.advance(0.1,[0.;3]);assert_eq!(s.groups(),vec![Group{key:0x8000_0000,members:vec![0x8000_0000,0x8000_0001],online:2}]);}
 }

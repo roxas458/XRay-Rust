@@ -59,7 +59,9 @@ impl LivePreview{
     }
     pub(super) fn animation_snapshot(&self)->Vec<xray_alife::animation::SavedPlayback>{
         self.playbacks.iter().filter_map(|(id,clock)|{
-            let (clip,epoch,_)=self.sim.active_animation(*id)?;
+            let (base,epoch,looped)=self.sim.active_animation(*id)?;
+            let clip=clock.current(*id,epoch)?;
+            if if looped{xray_alife::animation::variant(base,clip).is_none()}else{base!=clip}{return None;}
             let state=self.sim.active_scheme(*id)?;let duration=self.named_clip(*id,clip)?.seconds;
             let (phase,done)=clock.phase(*id,clip,epoch,duration)?;
             Some((*id,state.to_owned(),clip.to_owned(),phase,done))
@@ -71,18 +73,23 @@ impl LivePreview{
         for (id,state,clip,phase,done) in rows{
             if !ids.insert(*id)||!logic.iter().any(|r|r.0==*id&&r.2==*state){return Err("animation state mismatch".into());}
             let (expected,looped)=self.sim.animation_for_state(*id,state).ok_or("animation state unavailable")?;
-            if expected!=clip.as_str(){return Err("animation clip mismatch".into());}
+            let clip_loop=if looped{
+                match xray_alife::animation::variant(expected,clip).ok_or("animation clip mismatch")?{
+                    xray_alife::animation::Variant::Idle=>true,_=>false
+                }
+            }else{if expected!=clip.as_str(){return Err("animation clip mismatch".into());}false};
             let duration=self.named_clip(*id,clip).ok_or("saved clip unavailable")?.seconds;
-            if !xray_alife::animation::Playback::default().restore(*id,clip,0,*phase,*done,duration,looped){return Err("invalid animation phase".into());}
+            if !xray_alife::animation::Playback::default().restore(*id,clip,0,*phase,*done,duration,clip_loop){return Err("invalid animation phase".into());}
         }Ok(())
     }
     pub(super) fn restore_animations(&mut self,rows:&[xray_alife::animation::SavedPlayback])->Result<(),String>{
         self.validate_animation_save(rows,&self.sim.logic_snapshot())?;self.reset_animations();
         for (id,state,clip,phase,done) in rows{
-            let (_,looped)=self.sim.animation_for_state(*id,state).ok_or("animation state unavailable")?;
+            let (base,looped)=self.sim.animation_for_state(*id,state).ok_or("animation state unavailable")?;
+            let clip_loop=looped&&base==clip.as_str();
             let duration=self.named_clip(*id,clip).ok_or("saved clip unavailable")?.seconds;
             let mut clock=xray_alife::animation::Playback::default();
-            if !clock.restore(*id,clip,0,*phase,*done,duration,looped){return Err("invalid animation phase".into());}
+            if !clock.restore(*id,clip,0,*phase,*done,duration,clip_loop){return Err("invalid animation phase".into());}
             self.playbacks.insert(*id,clock);
             if *done&&!looped{let _=self.sim.queue_signal(*id,"anim_end");}
         }Ok(())
@@ -116,10 +123,16 @@ impl LivePreview{
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
             let mut phase=None;let mut looped=false;let mut named_key=None;
             let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch,is_loop)|{
-                let clip=visual.model.named.get(name).filter(|c|c.valid())?;
-                let clock=self.playbacks.entry(a.seed.id).or_default();looped=is_loop;
-                let (fraction,done)=if is_loop{(clock.advance_loop(a.seed.id,name,epoch,elapsed,clip.seconds)?,false)}else{clock.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?};
-                phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));if done{completed.push(a.seed.id);}Some(clip)
+                let clock=self.playbacks.entry(a.seed.id).or_default();
+                if is_loop{
+                    let (selected,fraction,wrap)=clock.advance_graph(a.seed.id,name,epoch,elapsed,|n|visual.model.named.get(n).filter(|c|c.valid()).map(|c|c.seconds))?;
+                    let clip=visual.model.named.get(&selected)?;
+                    phase=Some(fraction);looped=wrap;named_key=Some(ClipKey::Named(selected,epoch));Some(clip)
+                }else{
+                    let clip=visual.model.named.get(name).filter(|c|c.valid())?;
+                    let (fraction,done)=clock.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?;
+                    phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));if done{completed.push(a.seed.id);}Some(clip)
+                }
             });
             let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));

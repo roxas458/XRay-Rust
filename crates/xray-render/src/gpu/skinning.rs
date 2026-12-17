@@ -1,7 +1,7 @@
 //! GPU deformation for validated NPC rigs. Compute writes the existing
 //! interleaved render vertex buffer, shared by color and shadow passes.
 use super::{GpuMesh,live::LivePreview};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap,sync::Arc};
 use wgpu::util::DeviceExt;
 const BUDGET:u64=32*1024*1024;
 #[repr(C)]
@@ -11,7 +11,7 @@ struct SkinVertex{position:[f32;4],indices:[u32;4],weights:[f32;4],surface:[f32;
 #[derive(Clone,Copy,bytemuck::Pod,bytemuck::Zeroable)]
 struct Settings{origin:[f32;4],rotation:[f32;4]}
 struct Part{
-    _rest:wgpu::Buffer,palette:wgpu::Buffer,settings:wgpu::Buffer,
+    _rest:Arc<wgpu::Buffer>,palette:wgpu::Buffer,settings:wgpu::Buffer,
     group:wgpu::BindGroup,count:u32,joints:usize,
 }
 pub(super) struct Skinning{pipeline:wgpu::ComputePipeline,parts:BTreeMap<usize,Part>}
@@ -27,6 +27,7 @@ impl Skinning{
         let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("NPC skinning"),layout:None,module:&shader,entry_point:"skin"});
         let layout=pipeline.get_bind_group_layout(0);
         let mut parts=BTreeMap::new();let mut bytes=0u64;
+        let mut shared=BTreeMap::<(String,usize),Arc<wgpu::Buffer>>::new();
         let binding_limit=u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
         for visual in &live.visuals{
             let Some(rig)=visual.model.rig.as_ref()else{continue;};
@@ -39,12 +40,15 @@ impl Skinning{
                 let joints=rig.joint_count();
                 let input_bytes=u64::from(count)*64;let palette_bytes=joints as u64*64;
                 let output_bytes=u64::from(count)*24;
-                let cost=input_bytes+palette_bytes+32;
+                let key=(visual.key.clone(),j);
+                let cost=if shared.contains_key(&key){0}else{input_bytes}+palette_bytes+32;
                 if [input_bytes,palette_bytes,output_bytes].iter().any(|n|*n>binding_limit)||bytes+cost>BUDGET{continue;}
-                let packed=rest.iter().zip(weights).zip(&mesh.base_vertices).map(|((p,w),v)|SkinVertex{
-                    position:[p[0],p[1],p[2],1.],indices:w.indices.map(u32::from),weights:w.weights,surface:[v.uv[0],v.uv[1],v.light,0.]
-                }).collect::<Vec<_>>();
-                let rest=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("NPC rest"),contents:bytemuck::cast_slice(&packed),usage:wgpu::BufferUsages::STORAGE});
+                let rest=Arc::clone(shared.entry(key).or_insert_with(||{
+                    let packed=rest.iter().zip(weights).zip(&mesh.base_vertices).map(|((p,w),v)|SkinVertex{
+                        position:[p[0],p[1],p[2],1.],indices:w.indices.map(u32::from),weights:w.weights,surface:[v.uv[0],v.uv[1],v.light,0.]
+                    }).collect::<Vec<_>>();
+                    Arc::new(device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("NPC rest"),contents:bytemuck::cast_slice(&packed),usage:wgpu::BufferUsages::STORAGE}))
+                }));
                 let palette=device.create_buffer(&wgpu::BufferDescriptor{label:Some("NPC palette"),size:palette_bytes,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
                 let settings=device.create_buffer(&wgpu::BufferDescriptor{label:Some("NPC transform"),size:32,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
                 let group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("NPC skinning"),layout:&layout,entries:&[
@@ -56,7 +60,7 @@ impl Skinning{
                 parts.insert(index,Part{_rest:rest,palette,settings,group,count,joints});bytes+=cost;
             }
         }
-        eprintln!("XRAY_GPU_SKINNING_ALLOC: parts={}; extra_payload_bytes={bytes}",parts.len());
+        eprintln!("XRAY_GPU_SKINNING_ALLOC: parts={}; unique_rest_buffers={}; extra_payload_bytes={bytes}",parts.len(),shared.len());
         (!parts.is_empty()).then_some(Self{pipeline,parts})
     }
     pub(super) fn encode(&self,index:usize,palette:&[glam::Mat4],origin:[f32;3],s:f32,c:f32,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder)->bool{

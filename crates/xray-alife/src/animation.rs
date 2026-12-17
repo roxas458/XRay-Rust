@@ -4,7 +4,7 @@ pub fn valid_name(s:&str)->bool{
     !s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))&&!s.starts_with("auto-")
 }
 #[derive(Clone,Debug,Default)]
-pub struct Playback{key:Option<(u32,String,u64)>,elapsed:f32,finished:bool}
+pub struct Playback{key:Option<(u32,String,u64)>,elapsed:f32,finished:bool,cycles:u32}
 /// Conservative preview of the default idle variant from the CoP state
 /// library. Does not emulate item-slot variants, props or action sequences.
 pub fn idle_alias(state:&str)->Option<&'static str>{
@@ -20,6 +20,76 @@ pub fn idle_alias(state:&str)->Option<&'static str>{
 }
 /// Save normalized phase, so the exact clip duration is checked at restore.
 pub type SavedPlayback=(u32,String,String,f32,bool);
+
+/// Only resolved exact OMF names may play. These candidates are a limited
+/// naming-convention projection, not a Lua state-library interpreter.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Variant{Idle,Entry,Background}
+pub fn variants(base:&str)->Vec<(String,Variant)>{
+    if !valid_name(base){return Vec::new();}
+    let mut result=vec![(base.to_owned(),Variant::Idle)];
+    if base=="idle_0_idle_1"||base.starts_with("animpoint_"){
+        if let Some(prefix)=base.strip_suffix("_idle_1"){
+            if base.starts_with("animpoint_"){
+                for suffix in ["_in_0","_in_1","_into_0","_into_1"]{
+                    let n=format!("{prefix}{suffix}");if valid_name(&n){result.push((n,Variant::Entry));}
+                }
+            }
+            for suffix in ["_idle_0","_idle_2","_idle_3","_idle_4"]{
+                let n=format!("{prefix}{suffix}");if valid_name(&n){result.push((n,Variant::Background));}
+            }
+        }
+    }
+    result
+}
+pub fn variant(base:&str,name:&str)->Option<Variant>{variants(base).into_iter().find(|(n,_)|n==name).map(|(_,v)|v)}
+/// Looping graph has an optional entry, an idle loop and occasional
+/// deterministic background one-shots. No gameplay anim_end is generated.
+impl Playback{
+    pub fn current(&self,id:u32,epoch:u64)->Option<&str>{
+        self.key.as_ref().filter(|(i,_,e)|*i==id&&*e==epoch).map(|(_,n,_)|n.as_str())
+    }
+    pub fn advance_graph(&mut self,id:u32,base:&str,epoch:u64,dt:f32,mut duration:impl FnMut(&str)->Option<f32>)->Option<(String,f32,bool)>{
+        if !valid_name(base)||!dt.is_finite()||dt<0.{return None;}
+        let valid_duration=|d:f32|d.is_finite()&&d>0.;
+        let base_seconds=duration(base).filter(|d|valid_duration(*d))?;
+        let options=variants(base);
+        let mut current=self.current(id,epoch).filter(|n|variant(base,n).is_some()).map(str::to_owned);
+        if current.as_deref().is_some_and(|n|duration(n).filter(|d|valid_duration(*d)).is_none()){current=None;}
+        let name=if let Some(n)=current{n}else{
+            self.cycles=0;
+            options.iter().find(|(n,k)|*k==Variant::Entry&&duration(n).is_some_and(valid_duration)).map(|(n,_)|n.clone()).unwrap_or_else(||base.to_owned())
+        };
+        let kind=variant(base,&name)?;
+        let seconds=duration(&name).filter(|d|valid_duration(*d))?;
+        if kind!=Variant::Idle{
+            let (phase,done)=self.advance(id,&name,epoch,dt,seconds)?;
+            if done||self.finished{
+                let phase=self.advance_loop(id,base,epoch,0.,base_seconds)?;
+                return Some((base.to_owned(),phase,true));
+            }
+            return Some((name,phase,false));
+        }
+        let before=self.phase(id,base,epoch,seconds).map_or(0.,|p|p.0);
+        let phase=self.advance_loop(id,base,epoch,dt,seconds)?;
+        if before+dt.min(0.25)/seconds>=1.{
+            self.cycles=self.cycles.wrapping_add(1);
+            // Seeded by NPC/state/cycle, not wall-clock or global RNG.
+            let seed=id.wrapping_mul(0x9e3779b9)^(epoch as u32).rotate_left(13)^self.cycles.wrapping_mul(0x85ebca6b);
+            if self.cycles%3==0{
+                let ready=options.iter().filter(|(n,k)|*k==Variant::Background&&duration(n).is_some_and(valid_duration)).collect::<Vec<_>>();
+                if !ready.is_empty(){
+                    let n=ready[(seed as usize)%ready.len()].0.clone();
+                    let d=duration(&n).filter(|d|valid_duration(*d))?;
+                    let (p,_)=self.advance(id,&n,epoch,0.,d)?;
+                    return Some((n,p,false));
+                }
+            }
+        }
+        Some((base.to_owned(),phase,true))
+    }
+}
+
 impl Playback{
     pub fn phase(&self,id:u32,name:&str,epoch:u64,duration:f32)->Option<(f32,bool)>{
         if !duration.is_finite()||duration<=0.||!self.key.as_ref().is_some_and(|(i,n,e)|*i==id&&n==name&&*e==epoch){return None;}
@@ -49,6 +119,27 @@ impl Playback{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn graph_entry_and_background(){
+        let base="animpoint_sit_normal_idle_1";let entry="animpoint_sit_normal_in_0";let bg="animpoint_sit_normal_idle_2";
+        let d=|n:&str|[base,entry,bg].contains(&n).then_some(0.5);
+        let mut p=Playback::default();
+        assert_eq!(p.advance_graph(1,base,4,0.25,d),Some((entry.into(),0.5,false)));
+        assert_eq!(p.advance_graph(1,base,4,0.25,d),Some((base.into(),0.,true)));
+        for _ in 0..5{p.advance_graph(1,base,4,0.25,d).unwrap();}
+        assert_eq!(p.advance_graph(1,base,4,0.25,d),Some((bg.into(),0.,false)));
+        assert_eq!(p.advance_graph(1,base,4,0.25,d),Some((bg.into(),0.5,false)));
+        assert_eq!(p.advance_graph(1,base,4,0.25,d),Some((base.into(),0.,true)));
+    }
+    #[test]fn graph_restore_and_missing_clips(){
+        let base="animpoint_sit_low_idle_1";let entry="animpoint_sit_low_in_1";
+        let mut p=Playback::default();
+        assert!(p.restore(7,entry,0,0.5,false,1.,false));
+        assert_eq!(p.advance_graph(7,base,0,0.25,|n|[base,entry].contains(&n).then_some(1.)),Some((entry.into(),0.75,false)));
+        p.clear();
+        assert_eq!(p.advance_graph(7,base,0,0.25,|n|(n==base).then_some(1.)),Some((base.into(),0.25,true)));
+        assert!(p.advance_graph(7,base,0,0.25,|_|None).is_none());
+        assert_eq!(variants("unknown"),vec![("unknown".to_owned(),Variant::Idle)]);
+    }
     #[test]fn one_shot_and_reentry(){
         let mut p=Playback::default();assert_eq!(p.advance(1,"wait",0,0.25,0.5),Some((0.5,false)));
         assert_eq!(p.advance(1,"wait",0,0.25,0.5),Some((1.,true)));

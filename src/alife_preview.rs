@@ -34,7 +34,13 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 let rest=parts.iter().map(|p|p.positions.clone()).collect();
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();
                 let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
-                let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(names.iter().take(16).cloned()).collect::<Vec<_>>();
+                let mut named_requests=names.iter().take(16).cloned().collect::<Vec<_>>();
+                for name in &names{
+                    for (candidate,kind) in xray_rust::alife::animation::variants(name){
+                        if kind!=xray_rust::alife::animation::Variant::Idle&&named_requests.len()<32&&!named_requests.contains(&candidate){named_requests.push(candidate);}
+                    }
+                }
+                let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(named_requests.iter().cloned()).collect::<Vec<_>>();
                 if let Ok(asset)=install.skeletal_model(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
                     frame_bytes+=asset.bytes;rig_bytes+=asset.rig.bytes();skeletal_models+=1;skeletal_clips+=asset.clips.len();
                     for (key,(bones,seconds)) in asset.clips{baked_clips+=1;let clip=Clip{frames:Vec::new(),bones:Some(bones),seconds};match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}}
@@ -49,7 +55,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     frame_bytes+=bytes;baked_clips+=1;
                     clips[i]=Some(Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
                 }
-                for name in names.into_iter().take(16){
+                for name in named_requests{
                     if frame_bytes>=32*1024*1024{break;}
                     let Ok(animation)=install.animate(&path,&name)else{continue;};
                     if animation.name!=name||animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}

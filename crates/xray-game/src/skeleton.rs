@@ -57,6 +57,27 @@ pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>
 impl Rig{
     pub fn influences(&self,part:usize)->Option<&[Influence]>{self.skins.get(part)?.as_deref()}
     pub fn joint_count(&self)->usize{self.parents.len()}
+    /// One bounded CCD joint correction in skeleton space. Caller supplies an
+    /// authored chain/target; no foot or hand bone names are guessed.
+    pub fn aim_joint(&self,local:&mut [Joint],joint:usize,tip:usize,target:Vec3,max_angle:f32)->bool{
+        if local.len()!=self.parents.len()||joint>=local.len()||tip>=local.len()||joint==tip||
+            !target.is_finite()||!max_angle.is_finite()||!(0.0..=std::f32::consts::PI).contains(&max_angle){return false;}
+        let mut parent=self.parents[tip];let mut descendant=false;
+        while let Some(p)=parent{if p==joint{descendant=true;break;}parent=self.parents[p];}
+        if !descendant{return false;}
+        let mut world=vec![Mat4::IDENTITY;local.len()];
+        for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
+        let pivot=world[joint].w_axis.truncate();
+        let a=(world[tip].w_axis.truncate()-pivot).normalize_or_zero();
+        let b=(target-pivot).normalize_or_zero();
+        if a.length_squared()<0.5||b.length_squared()<0.5{return false;}
+        let correction=Quat::from_rotation_arc(a,b);
+        let angle=2.*correction.w.abs().clamp(0.,1.).acos();
+        let q=if angle>max_angle&&angle>0.{Quat::IDENTITY.slerp(correction,max_angle/angle)}else{correction};
+        let parent_rotation=self.parents[joint].map(|p|world[p].to_scale_rotation_translation().1).unwrap_or(Quat::IDENTITY);
+        let next=(parent_rotation.inverse()*q*parent_rotation*local[joint].rotation).normalize();
+        if !next.is_finite(){return false;}local[joint].rotation=next;true
+    }
     pub fn new(parents:Vec<Option<usize>>,bind_world:&[[f32;16]],skins:Vec<Option<Vec<Influence>>>)->Result<Self,String>{
         let n=parents.len();
         if n==0||n>256||bind_world.len()!=n||parents.iter().enumerate().any(|(i,p)|p.is_some_and(|p|p>=n||p==i)){return Err("invalid skeleton parents".into());}
@@ -113,6 +134,14 @@ impl Rig{
 mod tests{
     use super::*;
     fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn bounded_joint_aim(){
+        let r=rig();let mut pose=r.bind_pose();
+        assert!(r.aim_joint(&mut pose,0,1,Vec3::Y,std::f32::consts::FRAC_PI_2));
+        let p=r.palette(&pose).unwrap();let v=Vec3::from_array(r.skin_vertex(0,0,[1.,0.,0.],&p));
+        assert!(v.distance(Vec3::Y)<0.0001);
+        assert!(!r.aim_joint(&mut pose,1,0,Vec3::X,1.));
+        assert!(!r.aim_joint(&mut pose,0,1,Vec3::splat(f32::NAN),1.));
+    }
     #[test]fn masked_layers_preserve_unselected_joints(){
         let r=rig();let base=r.bind_pose();
         let target=r.local_pose(&[Mat4::from_translation(Vec3::Y).to_cols_array(),Mat4::from_translation(Vec3::X+Vec3::Y).to_cols_array()]).unwrap();
