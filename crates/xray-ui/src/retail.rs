@@ -556,10 +556,11 @@ impl Layout{
         for name in names{
             for (i,n) in self.nodes.iter().enumerate(){
                 if n.name!=*name||!n.visible||!self.node_within(i,"hud_states"){continue;}
-                if let Some(r)=n.rect{return Some(Rect{x:n.origin[0],y:n.origin[1],..r});}
+                if let Some(r)=n.rect{let r=Rect{x:n.origin[0],y:n.origin[1],..r};if r.valid(){return Some(r);}}
             }
         }
-        names.iter().find_map(|name|self.anchor(name))
+        // The global anchor table includes hidden templates. A HUD fallback must not.
+        names.iter().find_map(|name|self.nodes.iter().filter(|n|n.name==*name&&n.visible).filter_map(|n|n.rect.map(|r|Rect{x:n.origin[0],y:n.origin[1],..r})).find(|r|r.valid()))
     }
     pub fn node_within(&self,index:usize,name:&str)->bool{
         let mut next=Some(index);
@@ -575,6 +576,12 @@ impl Layout{
 #[cfg(test)]
 mod hud_052_tests{
     use super::*;
+    #[test]fn hud_fallback_ignores_hidden_templates(){
+        let l=parse_layout("hud","<template visible='0'><clock x='1' y='2' width='3' height='4'/></template><clock x='20' y='30' width='40' height='10'/>").unwrap();
+        assert_eq!(l.hud_anchor(&["clock"]),Some(Rect{x:20.,y:30.,w:40.,h:10.}));
+        let hidden=parse_layout("hud","<clock visible='0' width='10' height='10'/>").unwrap();
+        assert_eq!(hidden.hud_anchor(&["clock"]),None);
+    }
     #[test]fn nested_bar_uses_real_coordinates_and_texture(){
         let l=parse_layout("maingame","<progress_bar_health x='1' y='2' width='3' height='4'/><hud_states x='758' y='647' width='266' height='121'><progress_bar_health x='35' y='56' width='114' height='9'><progress><texture>ui_hud_shk_health</texture></progress></progress_bar_health></hud_states>").unwrap();
         assert_eq!(l.hud_anchor(&["progress_bar_health"]),Some(Rect{x:793.,y:703.,w:114.,h:9.}));

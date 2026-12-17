@@ -43,14 +43,19 @@ pub fn supplies(text:&str)->(BTreeMap<String,u32>,usize){
         if !active{continue;}
         let (key,value)=line.split_once('=').unwrap_or((line,""));
         let key=key.trim();let value=value.trim();
-        let count=if value.is_empty(){Some(1)}else{value.parse::<u32>().ok().filter(|v|*v<=64).map(|v|v.max(1))};
-        if key.is_empty()||key.len()>128||!key.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_')||count.is_none()||out.len()>=256{skipped+=1;continue;}
-        let v=out.entry(key.to_owned()).or_default();*v=(*v+count.unwrap()).min(64);
+        let count=if value.is_empty(){Some(1)}else{value.parse::<u32>().ok().filter(|v|*v<=64)};
+        if key.is_empty()||key.len()>128||!key.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_')||count.is_none(){skipped+=1;continue;}
+        let count=count.unwrap();
+        if count==0{continue;}
+        if out.len()>=256&&!out.contains_key(key){skipped+=1;continue;}
+        let v=out.entry(key.to_owned()).or_default();*v=(*v+count).min(64);
     }(out,skipped)
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn zero_count_does_not_create_supply(){let (s,n)=supplies("[spawn]\nfood=0\nwater=2\nfood=0");assert_eq!(s,BTreeMap::from([("water".into(),2)]));assert_eq!(n,0);}
+    #[test]fn repeated_existing_key_at_capacity(){let mut text=String::from("[spawn]\n");for i in 0..256{text.push_str(&format!("item_{i}=1\n"));}text.push_str("item_0=2\nextra=1\n");let(s,n)=supplies(&text);assert_eq!(s.len(),256);assert_eq!(s.get("item_0"),Some(&3));assert_eq!(n,1);}
     #[test]fn simple_authored_supplies(){let (s,n)=supplies("[spawn]\\nfood = 3\\nwater\\noptional = 1, prob=0.5\\n[other]\\nignore=1");assert_eq!(s,BTreeMap::from([("food".into(),3),("water".into(),1)]));assert_eq!(n,1);}
     #[test]fn merchant_direction_and_disabled(){let p=TradePolicy{merchant_buy:Factors::parse("0.4,0.6").unwrap(),merchant_sell:Factors::parse("1.2,1.8").unwrap(),buy_overrides:BTreeMap::from([("blocked".into(),None)]),sell_overrides:BTreeMap::new()};assert_eq!(p.quote("food",100,true),Some(150));assert_eq!(p.quote("food",100,false),Some(50));assert_eq!(p.quote("blocked",100,false),None);assert!(Factors::parse("NaN").is_none());}
 }

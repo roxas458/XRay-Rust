@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.70.0 — Full Engine Integration, Compilation & Retail Gameplay Validation (stabilization candidate)
+
+- Static audit of accumulated changes, with targeted HUD, supply-count and task-plan validation fixes and new regression tests. No new gameplay systems. Windows build and interactive retail validation pending; see [validation gate](validation-0700.md).
+
 ## 0.69.0 — Native Original GUI, HUD & Interface Architecture (widget geometry foundation)
 
 - Resolve scoped authored windows, use explicit menu rows where present, correct 16:10 fitting and minimap transforms, remove duplicate PDA tabs, select inventory mode backgrounds, prioritize core textures and handle opaque grayscale font masks. Seven tests added; not run. [UI migration notes](gui-0690.md).

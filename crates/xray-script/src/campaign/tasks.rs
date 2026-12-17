@@ -51,6 +51,11 @@ impl TaskPlan{
         }Ok(())
     }
 }
+fn task_marker(id:&str)->Result<String,String>{
+    let marker=format!("xrr.task.init.{id}");
+    if !identifier(id)||marker.len()>256{return Err("invalid task marker".into());}
+    Ok(marker)
+}
 fn permits(r:&Runtime,b:&Branch,s:&Story)->bool{
     b.gate.permits(s)&&b.zones.iter().all(|(name,inside)|r.zone_status(name)==Some(*inside))
 }
@@ -65,7 +70,7 @@ impl Runtime{
     /// Drop unresolved native plans after the complete level catalog is known.
     /// Metadata remains visible, but unsupported tasks are never auto-completed.
     pub fn validate_task_plans(&mut self){
-        let bad=self.task_plans.iter().filter_map(|(id,p)|p.validate(self).err().map(|e|(id.clone(),e))).collect::<Vec<_>>();
+        let bad=self.task_plans.iter().filter_map(|(id,p)|task_marker(id).and_then(|_|if self.tasks.contains_key(id){p.validate(self)}else{Err("missing task metadata".into())}).err().map(|e|(id.clone(),e))).collect::<Vec<_>>();
         for (id,e) in bad{self.task_plans.remove(&id);eprintln!("XRAY_TASK_PLAN_SKIP: {id}: {e}");}
     }
     /// Snapshot active tasks, so newly granted tasks wait until the next tick.
@@ -76,8 +81,7 @@ impl Runtime{
         let mut next=story.clone();let mut money=inventory.money();let mut changed=0;
         for id in active{
             let p=&self.task_plans[&id];
-            let marker=format!("xrr.task.init.{id}");
-            if !identifier(&id)||marker.len()>256{return Err("invalid task marker".into());}
+            let marker=task_marker(&id)?;
             if !next.has(&marker){
                 apply(self,&p.init,&mut next)?;next.set_info(&marker,true)?;
             }
@@ -103,6 +107,11 @@ mod tests{
         for id in ["first","second"]{r.tasks.insert(id.into(),TaskMeta{title:id.into(),description:String::new(),target:String::new()});}
         let rows=BTreeMap::from([("condlist_0".into(),"{+ready} complete".into()),("condlist_1".into(),"{+lost} fail".into()),("on_init".into(),"%+started%".into()),("on_complete".into(),"%+done =give_task(second)%".into()),("on_fail".into(),"%+failed%".into()),("reward_money".into(),"100".into())]);
         r.task_plans.insert("first".into(),TaskPlan::parse(&rows).unwrap().unwrap());r
+    }
+    #[test]fn invalid_task_plan_cannot_pause_valid_tasks(){
+        let mut r=runtime();let id="x".repeat(256);let meta=r.tasks["first"].clone();let plan=r.task_plans["first"].clone();r.tasks.insert(id.clone(),meta);r.task_plans.insert(id.clone(),plan.clone());r.task_plans.insert("missing".into(),plan);
+        r.validate_task_plans();assert!(!r.task_plans.contains_key(&id));assert!(!r.task_plans.contains_key("missing"));assert!(r.task_plans.contains_key("first"));
+        let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();r.grant_task(&mut s,&id).unwrap();r.grant_task(&mut s,"first").unwrap();s.set_info("ready",true).unwrap();assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),1);assert_eq!(i.money(),110);
     }
     #[test]fn reward_once_across_save_restore(){
         let r=runtime();let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();
