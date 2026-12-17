@@ -457,6 +457,7 @@ impl Skin{
                     if *selected==Some(row.id)||response.hovered(){ui.painter().rect_stroke(rect,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
                     if response.clicked()||response.drag_started(){*selected=Some(row.id);}
                     if response.drag_started(){*drag=Some(row.id);}
+                    if released&&ui.input(|i|i.pointer.interact_pos().is_some_and(|v|rect.contains(v))){*selected=Some(row.id);}
                     response.on_hover_text(&row.name);
                 }
             });
@@ -478,21 +479,20 @@ impl Skin{
             let top=place(canvas,Rect{x:12.,y:18.,w:312.,h:98.});
             ui.allocate_ui_at_rect(top,|ui|{ui.set_clip_rect(top);p.partner_controls(ui,m,&mut actions);});
             let partner=m.partners.iter().find(|v|Some(v.id)==p.partner);
-            let player_spec=if let Some(other)=partner.filter(|v|v.trader){let _=other;l.inventory_grid(&["dragdrop_actor_trade_bag"]).unwrap_or(bag)}else{bag};
+            let player_spec=if partner.is_some_and(|v|v.trader){l.inventory_grid(&["dragdrop_actor_trade_bag"]).unwrap_or(bag)}else{bag};
             let player_area=place(canvas,player_spec.rect);
             let released_player=self.inventory_cells(ui,player_area,player_spec,&m.rows,&p.order,&mut p.selected,&mut p.drag,"player");
-            let mut released_partner=false;
             if let Some(other)=partner{
                 let spec=l.inventory_grid(if other.trader{&["dragdrop_partner_bag","dragdrop_deadbody_bag"]}else{&["dragdrop_deadbody_bag","dragdrop_partner_bag"]}).unwrap_or(crate::retail::GridSpec{rect:Rect{x:12.,y:140.,w:310.,h:560.},cols:7,rows:14});
                 let ids=other.rows.iter().map(|r|r.id).collect::<Vec<_>>();
-                released_partner=self.inventory_cells(ui,place(canvas,spec.rect),spec,&other.rows,&ids,&mut p.partner_selected,&mut p.drag,"partner");
+                let released_partner=self.inventory_cells(ui,place(canvas,spec.rect),spec,&other.rows,&ids,&mut p.partner_selected,&mut p.drag,"partner");
                 if released_player{if let Some(id)=p.drag.filter(|id|other.rows.iter().any(|r|r.id==*id)){p.partner_selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:true});}}}
                 if released_partner{if let Some(id)=p.drag.filter(|id|m.rows.iter().any(|r|r.id==*id)){p.selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:false});}}}
             }
             let mut equip=l.equipment.clone();
             // The common original named slot anchors are used only when a matching
             // logical slot exists in the parsed item definitions.
-            for (slot,name) in [(2,"dragdrop_pistol"),(3,"dragdrop_automatic"),(7,"dragdrop_outfit"),(8,"dragdrop_detector"),(12,"dragdrop_helmet")]{
+            for (slot,name) in [(2,"dragdrop_pistol"),(3,"dragdrop_automatic"),(7,"dragdrop_outfit"),(9,"dragdrop_detector"),(12,"dragdrop_helmet")]{
                 if let Some(rect)=l.anchor(name){equip.entry(slot).or_insert(rect);}
             }
             if partner.is_none(){for (slot,r) in equip{
@@ -511,6 +511,7 @@ impl Skin{
                     if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected){
                         ui.heading(&row.name);self.item_icon(ui,&row.section);ui.label(format!("{:.2} kg",row.grams as f32/1000.));ui.label(&row.description);
                         if let Some(price)=row.buy{ui.label(format!("{} RU",price));}
+                        if let Some(other)=partner{let caption=if other.trader{format!("{} · {} RU",tr("Sell","Продать"),row.sell.map_or("—".into(),|v|v.to_string()))}else{tr("Store","Переложить").into()};if ui.add_enabled(!other.trader||row.sell.is_some_and(|v|v<=other.money),egui::Button::new(caption)).clicked(){actions.push(Action::Exchange{item:row.id,holder:other.id,incoming:false});}}
                         if ui.button(tr("Drop","Выбросить")).clicked(){actions.push(Action::Drop(row.id));}
                         for &slot in &row.slots{if ui.button(format!("{} {slot}",tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}}
                         for &(slot,id) in &m.equipped{if id==row.id&&ui.button(tr("Unequip","Снять")).clicked(){actions.push(Action::Unequip(slot));}}

@@ -379,3 +379,8 @@ Settings and save/load windows use mounted retail XML backgrounds, dialog anchor
 ## 0.52.0 — Native In-Game HUD Reconstruction
 
 Mounted maingame and zone_map layouts, nested hud_states progress textures, bounded circular rotating minimap with authored frame/compass where available, nearby container/trader markers, interaction hints and task notifications. Four session-local quick selection slots resolve owned items and open inventory; direct item consumption is not implemented. See [runtime notes](docs/ui-0520.md). Windows validation remains manual-only.
+
+
+## 0.53.0 — Native Inventory & Trading Interface
+
+Uses mounted actor menu grid geometry and DDS item icons, available equipment anchors, localized item descriptions, and a nearby holder selector. Buy/sell and container exchanges use existing inventory ownership, capacity, distance and balance checks. Trading is per-item at preview prices, not full retail barter. See [runtime notes](docs/ui-0530.md). Windows validation remains manual-only.
