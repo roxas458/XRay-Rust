@@ -36,7 +36,27 @@ impl BoneClip{
 pub fn blend(a:&[Joint],b:&[Joint],t:f32)->Option<Vec<Joint>>{
     if a.len()!=b.len()||!t.is_finite(){return None;}Some(a.iter().zip(b).map(|(a,b)|a.mix(*b,t.clamp(0.,1.))).collect())
 }
+/// Ordered override layers in local joint space. Missing masks affect all
+/// joints; a zero mask preserves the underlying pose.
+pub struct PoseLayer<'a>{pub pose:&'a [Joint],pub weight:f32,pub mask:Option<&'a [f32]>}
+pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>>{
+    if base.is_empty()||base.len()>256||layers.len()>8{return None;}
+    let mut result=base.to_vec();
+    for layer in layers{
+        if layer.pose.len()!=result.len()||!layer.weight.is_finite()||!(0.0..=1.0).contains(&layer.weight){return None;}
+        if let Some(mask)=layer.mask{
+            if mask.len()!=result.len()||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
+        }
+        for (i,(joint,target)) in result.iter_mut().zip(layer.pose).enumerate(){
+            let w=layer.weight*layer.mask.map_or(1.,|m|m[i]);
+            *joint=joint.mix(*target,w);
+        }
+    }
+    Some(result)
+}
 impl Rig{
+    pub fn influences(&self,part:usize)->Option<&[Influence]>{self.skins.get(part)?.as_deref()}
+    pub fn joint_count(&self)->usize{self.parents.len()}
     pub fn new(parents:Vec<Option<usize>>,bind_world:&[[f32;16]],skins:Vec<Option<Vec<Influence>>>)->Result<Self,String>{
         let n=parents.len();
         if n==0||n>256||bind_world.len()!=n||parents.iter().enumerate().any(|(i,p)|p.is_some_and(|p|p>=n||p==i)){return Err("invalid skeleton parents".into());}
@@ -93,6 +113,22 @@ impl Rig{
 mod tests{
     use super::*;
     fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn masked_layers_preserve_unselected_joints(){
+        let r=rig();let base=r.bind_pose();
+        let target=r.local_pose(&[Mat4::from_translation(Vec3::Y).to_cols_array(),Mat4::from_translation(Vec3::X+Vec3::Y).to_cols_array()]).unwrap();
+        let result=evaluate_layers(&base,&[PoseLayer{pose:&target,weight:0.5,mask:Some(&[1.,0.])}]).unwrap();
+        let p=r.palette(&result).unwrap();
+        assert_eq!(r.skin_vertex(0,0,[1.,0.,0.],&p),[1.,0.5,0.]);
+        assert!(evaluate_layers(&base,&[PoseLayer{pose:&target,weight:1.,mask:Some(&[f32::NAN,0.])}]).is_none());
+    }
+    #[test]fn ordered_layers_and_validation(){
+        let r=rig();let base=r.bind_pose();
+        let target=r.local_pose(&[Mat4::from_translation(Vec3::Y).to_cols_array(),Mat4::from_translation(Vec3::X+Vec3::Y).to_cols_array()]).unwrap();
+        let layers=[PoseLayer{pose:&target,weight:1.,mask:None},PoseLayer{pose:&base,weight:0.5,mask:None}];
+        let p=r.palette(&evaluate_layers(&base,&layers).unwrap()).unwrap();
+        assert_eq!(r.skin_vertex(0,0,[1.,0.,0.],&p),[1.,0.5,0.]);
+        assert!(evaluate_layers(&base,&[PoseLayer{pose:&target[..1],weight:1.,mask:None}]).is_none());
+    }
     #[test]fn bind_pose_is_identity_skin(){let r=rig();let p=r.palette(&r.bind_pose()).unwrap();assert_eq!(r.skin_vertex(0,0,[1.,2.,3.],&p),[1.,2.,3.]);}
     #[test]fn parent_rotation_preserves_child_distance(){
         let r=rig();let rotation=Mat4::from_quat(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));

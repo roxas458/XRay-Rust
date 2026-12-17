@@ -82,11 +82,13 @@ impl LivePreview{
         }Ok(())
     }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
-    pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue){
+    pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>){
         self.sim.advance(dt,observer);
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
         let elapsed=self.upload_clock;self.upload_clock=0.;
+        let mut encoder=skinning.map(|_|device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("NPC skinning")}));
+        let mut dispatched=false;
         // Reassign compatible visual slots to nearest online agents, without
         // allocating or uploading a new model when the player moves.
         let mut candidates=(0..self.sim.agents.len()).filter(|&i|self.sim.agents[i].online).collect::<Vec<_>>();
@@ -125,7 +127,7 @@ impl LivePreview{
             if alpha>=1.&&far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
             let palette=visual.model.rig.as_ref().and_then(|rig|{
                 let target=visual.model.bone_pose(&sample)?;
-                let pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target};
+                let pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
                 rig.palette(&pose)
             });
             let (positions,next,blend)=visual.model.sample(&sample);
@@ -135,6 +137,11 @@ impl LivePreview{
                 let Some(mesh)=meshes.get_mut(visual.first+j) else{continue;};
                 mesh.hidden=!a.online;
                 if mesh.hidden||mesh.base_vertices.len()!=local.len(){continue;}
+                if let (Some(skinning),Some(encoder),Some(palette))=(skinning,encoder.as_mut(),palette.as_ref()){
+                    if skinning.encode(visual.first+j,palette,a.position,s,c,queue,encoder){
+                        mesh.center=Vec3::from_array(a.position);dispatched=true;continue;
+                    }
+                }
                 let other=next.get(j).filter(|p|p.len()==local.len()).unwrap_or(local);
                 let from=source.and_then(|(a,b,t)|Some((a.get(j)?,b.get(j)?,t))).filter(|(a,b,_)|a.len()==local.len()&&b.len()==local.len());
                 for (i,((v,p),q)) in mesh.base_vertices.iter_mut().zip(local).zip(other).enumerate(){
@@ -148,6 +155,7 @@ impl LivePreview{
                 queue.write_buffer(&mesh.vertices,0,bytemuck::cast_slice(&mesh.base_vertices));
             }
         }
+        if dispatched{if let Some(encoder)=encoder{queue.submit(std::iter::once(encoder.finish()));}}
         for id in completed{let _=self.sim.queue_signal(id,"anim_end");}
     }
 }

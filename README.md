@@ -278,3 +278,7 @@ Limited CoP idle-state aliases, exclusive non-combat cover reservations, looped 
 ## 0.32.0 — Native Skeletal Animation & Advanced NPC Behavior
 
 Experimental local-space skeletal interpolation, quaternion crossfades, CPU weighted skinning, shared bone-key clips and bounded legacy vertex-frame fallback. See [runtime notes](docs/alife-0320.md). Manual Windows build only; no compilation or retail test performed.
+
+## 0.33.0 — GPU Skeletal Animation & Native Animation Graph (experimental)
+
+NPC compute skinning writes the existing color/shadow vertex buffer from validated bind-space weights and CPU joint palettes. Bounded GPU allocation, optional CPU fallback (`XRAY_DISABLE_GPU_SKINNING=1`), and ordered masked local-pose layer evaluation integrated into crossfades. The full retail state graph, animpoint entry/exit clips, background actions and new save fields remain pending. See [runtime notes](docs/alife-0330.md). Windows workflow remains manual-only; no compilation or retail test performed.

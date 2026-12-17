@@ -1,0 +1,7 @@
+# 0.33.0 — GPU Skeletal Animation & Native Animation Graph (experimental)
+
+- wgpu 0.19 compute deformation for validated weighted NPC mesh parts: static local positions/weights/UV/light, per-part CPU joint palette and actor transform, direct output to the existing 24-byte interleaved vertex buffer. Color and shadow passes read the same buffer after submission. No new dependencies or upstream imports.
+- Extra GPU payload capped at 32 MiB, with storage binding and dispatch limits checked. Parts without matching influences or allocation capacity retain CPU skinning. Initialization validation errors disable compute; XRAY_DISABLE_GPU_SKINNING=1 also selects CPU. XRAY_GPU_SKINNING and XRAY_GPU_SKINNING_ALLOC report initialized parts and estimated extra payload. No FPS claims.
+- Ordered override pose layers support per-joint masks with bounded counts and validated weights; the existing crossfade uses a single full-body layer. Retail state graph import, authored masks, simultaneous NPC overlays, animpoint entry/exit, random actions, further LOD and save extensions are not yet integrated. Existing saves remain unchanged.
+- Added layout and dispatch tests, masked and ordered layer tests, and included the compute WGSL in the existing Naga syntax/validation test. Tests not executed here. GPU readback/CPU parity and retail runtime verification remain required.
+- Windows x64 workflow remains workflow_dispatch only. No build was requested. Original assets remain local.
