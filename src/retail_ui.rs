@@ -66,7 +66,10 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             let Ok(source)=install.read(&ini,2*1024*1024)else{continue;};
             // Font metadata is ASCII in most releases; decode legacy text with
             // the same engine XML text decoder rather than rejecting non-UTF8 comments.
-            let source=String::from_utf8_lossy(&source);
+            let source=if source.starts_with(&[0xff,0xfe])||source.starts_with(&[0xfe,0xff]){
+                let little=source[0]==0xff;
+                String::from_utf16_lossy(&source[2..].chunks_exact(2).map(|p|if little{u16::from_le_bytes([p[0],p[1]])}else{u16::from_be_bytes([p[0],p[1]])}).collect::<Vec<_>>())
+            }else{String::from_utf8_lossy(&source).into_owned()};
             match xray_rust::ui::retail::bitmap_font(norm(&path),&source){
                 Ok(parsed)=>{
                     let score=parsed.glyphs.keys().filter(|c|c.is_ascii_alphabetic()||('А'..='я').contains(c)).count();

@@ -240,13 +240,13 @@ impl MapImage{
 pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
     if source.len()>2*1024*1024{return Err("font metadata exceeds limit".into());}
     let source=source.trim_start_matches('\u{feff}');
-    let mut group="";let mut rows=BTreeMap::<u32,[f32;3]>::new();let mut height=0.;let mut unicode=false;
+    let mut group=String::new();let mut rows=BTreeMap::<u32,[f32;3]>::new();let mut height=0.;let mut unicode=false;
     let mut widths=BTreeMap::<u32,f32>::new();let mut fixed=[0f32;3];
     for line in source.lines(){
         let line=line.split(';').next().unwrap_or("").trim();
-        if line.starts_with('[')&&line.ends_with(']'){group=&line[1..line.len()-1];continue;}
+        if line.starts_with('[')&&line.ends_with(']'){group=line[1..line.len()-1].trim().to_ascii_lowercase();continue;}
         let Some((k,v))=line.split_once('=')else{continue;};
-        let k=k.trim();let v=v.trim();
+        let k=k.trim().trim_matches('"');let v=v.trim().trim_matches('"');
         if group=="char widths"{
             if k=="height"{height=v.parse().unwrap_or(0.);}else if let (Ok(id),Ok(w))=(k.parse::<u32>(),v.parse::<f32>()){if id<256{widths.insert(id,w);}}
             continue;
@@ -259,7 +259,7 @@ pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
         if group=="mb_symbol_coords"{unicode=true;}
         if k.trim()=="height"{height=v.trim().parse::<f32>().unwrap_or(0.);continue;}
         let Ok(id)=k.trim().parse::<u32>()else{continue;};
-        let values=v.split(',').map(|s|s.trim().parse::<f32>()).collect::<Result<Vec<_>,_>>().unwrap_or_default();
+        let values=v.split(|c:char|c==','||c.is_ascii_whitespace()).filter(|s|!s.is_empty()).map(str::parse::<f32>).collect::<Result<Vec<_>,_>>().unwrap_or_default();
         if values.len()==3&&rows.len()<65536{rows.insert(id,[values[0],values[1],values[2]]);}
     }
     if rows.is_empty()&&!widths.is_empty(){
@@ -275,7 +275,7 @@ pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
         let r=Rect{x,y,w:right-x+if unicode{1.}else{0.},h:height};
         if r.valid()&&x>=0.&&y>=0.{if let Some(ch)=char::from_u32(code){glyphs.insert(ch,r);}}
     }
-    if glyphs.is_empty(){return Err("no valid glyphs".into());}
+    if glyphs.is_empty(){return Err(format!("no valid glyphs (height={height}, unicode={unicode})"));}
     Ok(BitmapFont{texture,height,glyphs})
 }
 pub fn menu_audio(text:&str)->Result<(Vec<String>,Option<String>),String>{
@@ -287,6 +287,7 @@ pub fn menu_audio(text:&str)->Result<(Vec<String>,Option<String>),String>{
 #[cfg(test)]
 mod fidelity_tests{
     use super::*;
+    #[test]fn font_coordinates_accept_legacy_spacing(){let f=bitmap_font("f".into(),"[ MB_SYMBOL_COORDS ]\nheight=16\n01041=\"2 4 9\"").unwrap();assert_eq!(f.glyphs[&'Б'].w,8.);}
     #[test]fn font_coordinates(){let f=bitmap_font("f".into(),"[mb_symbol_coords]\nheight=16\n01041=2,4,9").unwrap();assert_eq!(f.glyphs[&'Б'].w,8.);}
     #[test]fn map_axis(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,200.]};assert_eq!(m.position([25.,9.,150.]),Some([0.25,0.25]));assert!(m.position([-1.,0.,0.]).is_none());}
     #[test]fn sound_tags(){let (m,c)=menu_audio("<menu_sound><menu_music>music/test</menu_music><whell_click>ui/click</whell_click></menu_sound>").unwrap();assert_eq!(m,vec!["music/test"]);assert_eq!(c.as_deref(),Some("ui/click"));}

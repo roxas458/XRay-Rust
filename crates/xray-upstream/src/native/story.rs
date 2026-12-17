@@ -174,11 +174,20 @@ impl Installation{
             }
         }
         let mut out=xray_script::dialogue::Bindings::default();let mut needed=BTreeSet::new();
+        let mut missing=0;let mut empty=0;let mut alias_hits=0;
         for (npc,(specific,profile)) in profiles.iter().take(128){
-            let exact=if !specific.trim().is_empty(){Some(specific.trim())}else{aliases.get(profile.trim()).map(String::as_str)};
-            let Some(ids)=exact.and_then(|id|characters.get(id))else{continue;};
-            if !ids.is_empty(){needed.extend(ids.iter().cloned());out.by_npc.insert(*npc,ids.clone());}
+            let specific=specific.trim().trim_matches('"');let profile=profile.trim().trim_matches('"');
+            let ids=characters.get(specific).or_else(||{
+                // Only fall back to an exact authored profile alias when the
+                // specific identifier is absent, never when it has no dialogs.
+                let ids=aliases.get(profile).and_then(|id|characters.get(id)).or_else(||characters.get(profile));
+                if ids.is_some(){alias_hits+=1;}ids
+            });
+            let Some(ids)=ids else{missing+=1;continue;};
+            if ids.is_empty(){empty+=1;continue;}
+            needed.extend(ids.iter().cloned());out.by_npc.insert(*npc,ids.clone());
         }
+        println!("XRAY_NPC_DIALOGUE_ID_AUDIT: unmatched={missing}; empty={empty}; exact_profile_fallbacks={alias_hits}; ambiguous={}",ambiguous_chars.len());
         println!("XRAY_NPC_DIALOGUE_RESOLUTION: profiles={}; matched_npcs={}; requested_dialogs={}; character_records={}",profiles.len(),out.by_npc.len(),needed.len(),characters.len());
         if needed.is_empty(){return out;}
         // Parse each candidate once; retain only required IDs. Conflicting

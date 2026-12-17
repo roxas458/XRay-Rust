@@ -773,8 +773,8 @@ impl Skin{
                 if let Some(r)=l.anchor("eptMap"){if self.dialog_button(ui,l,"eptMap",place(canvas,r),&loc("pda_btn_map",tr("Map","Карта")),true,p.pda_tab==1){p.pda_tab=1;}}
                 let tabs=place(canvas,Rect{x:55.,y:49.,w:790.,h:36.});
                 ui.allocate_ui_at_rect(tabs,|ui|{ui.horizontal_wrapped(|ui|{
-                    if l.anchor("eptTasks").is_none(){ui.selectable_value(&mut p.pda_tab,0,loc("pda_btn_quests",tr("Tasks","Задания")));}
-                    if l.anchor("eptMap").is_none(){ui.selectable_value(&mut p.pda_tab,1,loc("pda_btn_map",tr("Map","Карта")));}
+                    ui.selectable_value(&mut p.pda_tab,0,tr("Tasks","Задания"));
+                    ui.selectable_value(&mut p.pda_tab,1,tr("Map","Карта"));
                     ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
                 });});
                 let area=if p.pda_tab==1{
@@ -786,10 +786,12 @@ impl Skin{
                         }else{t.anchor("level_frame").unwrap_or(Rect{x:45.,y:105.,w:930.,h:595.})}
                     }else{Rect{x:45.,y:105.,w:930.,h:595.}}
                 }else{Rect{x:45.,y:105.,w:930.,h:595.}};
-                let area=place(canvas,area);
+                let fallback=place(canvas,Rect{x:45.,y:105.,w:930.,h:595.});
+                let content=place(canvas,area).intersect(fallback);
+                let area=if content.width()>=160.&&content.height()>=120.{content}else{fallback};
                 if p.pda_tab==0{self.draw_strip(ui.painter(),"ui_ingame2_servers_list_button",egui::Rect::from_min_size(area.min,Vec2::new(area.width(),22.)));}
                 ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));
-                    if p.pda_tab==1{self.pda_map(ui,m,p,Vec2::new(area.width(),(area.height()-36.).max(1.)));}else{egui::ScrollArea::vertical().id_source("pda_tasks").max_height(area.height()).show(ui,|ui|{p.task_journal(ui,m);});}
+                    if p.pda_tab==1{ui.set_max_height(area.height());self.pda_map(ui,m,p,Vec2::new(area.width(),(area.height()-36.).max(1.)));}else{egui::ScrollArea::vertical().id_source("pda_tasks").max_height(area.height()).show(ui,|ui|{p.task_journal(ui,m);});}
                 });
                 let r=l.anchor("close_button").unwrap_or(Rect{x:940.,y:720.,w:65.,h:30.});
                 if self.dialog_button(ui,l,"close_button",place(canvas,r),tr("Close","Закрыть"),true,false){p.screen=Screen::Game;}
