@@ -23,7 +23,7 @@ pub type SavedPlayback=(u32,String,String,f32,bool);
 impl Playback{
     pub fn phase(&self,id:u32,name:&str,epoch:u64,duration:f32)->Option<(f32,bool)>{
         if !duration.is_finite()||duration<=0.||!self.key.as_ref().is_some_and(|(i,n,e)|*i==id&&n==name&&*e==epoch){return None;}
-        Some(((self.elapsed/duration).clamp(0.,1.),self.finished))
+        let phase=if self.finished{1.}else{(self.elapsed/duration).clamp(0.,1.-f32::EPSILON)};Some((phase,self.finished))
     }
     pub fn restore(&mut self,id:u32,name:&str,epoch:u64,fraction:f32,finished:bool,duration:f32,looped:bool)->bool{
         if !valid_name(name)||!fraction.is_finite()||!(0.0..=1.).contains(&fraction)||!duration.is_finite()||duration<=0.||

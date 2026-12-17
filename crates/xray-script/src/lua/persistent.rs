@@ -169,7 +169,7 @@ impl SessionVm{
             let mt=self.lua.create_table().map_err(err)?;
             mt.set("__index",self.lua.globals()).map_err(err)?;env.set_metatable(Some(mt));
             // Namespace declarations and module-local state persist in this environment.
-            let value=self.lua.load(&source.bytes).set_name(&source.name).set_mode(ChunkMode::Text).set_environment(env.clone()).eval::<Value>().map_err(err)?;
+            let value=self.lua.load(source.bytes.as_slice()).set_name(source.name.as_str()).set_mode(ChunkMode::Text).set_environment(env.clone()).eval::<Value>().map_err(err)?;
             let table=match value{Value::Nil=>env,Value::Table(t)=>t,_=>return Err("module must return a table or no value".into())};
             self.lua.globals().set(source.name.as_str(),table).map_err(err)?;
             Ok(())

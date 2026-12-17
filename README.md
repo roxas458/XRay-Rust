@@ -272,3 +272,5 @@ Experimental non-combat smart-cover anchors, exact animpoint navigation projecti
 ## 0.31.0 — Native Animation Controller & Dynamic Smart Terrain Runtime
 
 Limited CoP idle-state aliases, exclusive non-combat cover reservations, looped animpoint poses and optional named-clip phase saves. See [runtime notes](docs/alife-0310.md). Manual Windows build only; no compilation or retail test performed.
+
+0.31.0 also adds a bounded 0.2-second crossfade using existing sampled vertex poses; not a full skeletal blend controller.

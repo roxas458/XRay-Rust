@@ -5,10 +5,41 @@ use xray_alife::Simulation;
 use xray_game::Motion;
 pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32}
 pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>}
-pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion}
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum ClipKey{Rest,Motion(usize),Named(String,u64)}
+#[derive(Clone,Debug)]
+struct Sample{key:ClipKey,frame:f32,wrap:bool}
+type Pose<'a>=(&'a [Vec<[f32;3]>],&'a [Vec<[f32;3]>],f32);
+impl Model{
+    fn sample(&self,s:&Sample)->Pose<'_>{
+        let clip=match &s.key{ClipKey::Rest=>None,ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)};
+        let Some(c)=clip.filter(|c|!c.frames.is_empty())else{return (&self.rest,&self.rest,0.);};
+        let frame=s.frame.max(0.).min(c.frames.len() as f32);
+        let i=(frame as usize).min(c.frames.len()-1);
+        let j=if s.wrap{(i+1)%c.frames.len()}else{(i+1).min(c.frames.len()-1)};
+        (&c.frames[i],&c.frames[j],frame.fract())
+    }
+}
+/// Freeze the last sampled source pose, then blend in model space.
+/// No extra baked frames or GPU resources are allocated.
+#[derive(Default)]
+pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32}
+impl Crossfade{
+    fn reset(&mut self){*self=Self::default();}
+    fn update(&mut self,next:&Sample,dt:f32)->f32{
+        if self.last.as_ref().is_some_and(|s|s.key!=next.key){self.source=self.last.clone();self.age=0.;}
+        self.last=Some(next.clone());
+        if self.source.is_none(){return 1.;}
+        self.age=(self.age+dt.clamp(0.,0.25)).min(0.2);
+        let alpha=self.age/0.2;
+        if alpha>=1.{self.source=None;}
+        alpha
+    }
+}
+pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
 pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 impl LivePreview{
-    pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;}}
+    pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
         let index=self.sim.agents.iter().position(|a|a.seed.id==id)?;
         let key=self.agent_models.get(index)?.as_ref()?;
@@ -59,40 +90,47 @@ impl LivePreview{
         for visual in &mut self.visuals{
             let target=candidates.iter().copied().find(|i|!used.contains(i)&&self.agent_models.get(*i).and_then(Option::as_deref)==Some(visual.key.as_str()));
             let Some(target)=target else{
+                visual.blend.reset();
                 for j in 0..visual.model.rest.len(){if let Some(m)=meshes.get_mut(visual.first+j){m.hidden=true;}}
                 continue;
             };
             used.insert(target);
-            if visual.agent!=target{visual.agent=target;visual.elapsed=0.;}
+            if visual.agent!=target{visual.agent=target;visual.elapsed=0.;visual.blend.reset();}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
             visual.elapsed+=elapsed;
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
-            let mut phase=None;let mut looped=false;
+            let mut phase=None;let mut looped=false;let mut named_key=None;
             let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch,is_loop)|{
                 let clip=visual.model.named.get(name).filter(|c|!c.frames.is_empty())?;
                 let clock=self.playbacks.entry(a.seed.id).or_default();looped=is_loop;
                 let (fraction,done)=if is_loop{(clock.advance_loop(a.seed.id,name,epoch,elapsed,clip.seconds)?,false)}else{clock.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?};
-                phase=Some(fraction);if done{completed.push(a.seed.id);}Some(clip)
+                phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));if done{completed.push(a.seed.id);}Some(clip)
             });
-            // Far actors retain playback time even when skipping mesh uploads.
-            let far=xray_alife::distance(a.position,observer)>55.;
-            if far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
-            let clip=named.or_else(||visual.model.clips[mode].as_ref().or_else(||if mode==2{visual.model.clips[1].as_ref()}else{None}));
-            let (positions,next,blend)=clip.filter(|c|c.seconds.is_finite()&&c.seconds>0.&&!c.frames.is_empty()).map(|c|{
+            let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
+            let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
+            let sample=clip.filter(|c|c.seconds.is_finite()&&c.seconds>0.&&!c.frames.is_empty()).map(|c|{
                 let frame=phase.map(|p|p*(if looped{c.frames.len()}else{c.frames.len()-1}) as f32).unwrap_or_else(||(visual.elapsed.rem_euclid(c.seconds)/c.seconds)*c.frames.len() as f32);
-                let i=(frame as usize).min(c.frames.len()-1);
-                let next=if phase.is_some()&&!looped{(i+1).min(c.frames.len()-1)}else{(i+1)%c.frames.len()};
-                (&c.frames[i],&c.frames[next],frame.fract())
-            }).unwrap_or((&visual.model.rest,&visual.model.rest,0.));
+                Sample{key:named_key.unwrap_or_else(||fallback.map(ClipKey::Motion).unwrap_or(ClipKey::Rest)),frame,wrap:phase.is_none()||looped}
+            }).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
+            let alpha=visual.blend.update(&sample,elapsed);
+            // Do not skip uploads during the short transition.
+            let far=xray_alife::distance(a.position,observer)>55.;
+            if alpha>=1.&&far&&visual.elapsed>elapsed&&((visual.elapsed*20.) as u32)%3==1{continue;}
+            let (positions,next,blend)=visual.model.sample(&sample);
+            let source=visual.blend.source.as_ref().map(|s|visual.model.sample(s));
             let (s,c)=a.yaw.sin_cos();
             for (j,local) in positions.iter().enumerate(){
                 let Some(mesh)=meshes.get_mut(visual.first+j) else{continue;};
                 mesh.hidden=!a.online;
                 if mesh.hidden||mesh.base_vertices.len()!=local.len(){continue;}
                 let other=next.get(j).filter(|p|p.len()==local.len()).unwrap_or(local);
-                for ((v,p),q) in mesh.base_vertices.iter_mut().zip(local).zip(other){
-                    let p:[f32;3]=std::array::from_fn(|k|p[k]+(q[k]-p[k])*blend);
+                let from=source.and_then(|(a,b,t)|Some((a.get(j)?,b.get(j)?,t))).filter(|(a,b,_)|a.len()==local.len()&&b.len()==local.len());
+                for (i,((v,p),q)) in mesh.base_vertices.iter_mut().zip(local).zip(other).enumerate(){
+                    let p:[f32;3]=std::array::from_fn(|k|{
+                        let target=p[k]+(q[k]-p[k])*blend;
+                        if let Some((a,b,t))=from{let origin=a[i][k]+(b[i][k]-a[i][k])*t;origin+(target-origin)*alpha}else{target}
+                    });
                     v.position=[a.position[0]+c*p[0]+s*p[2],a.position[1]+p[1],a.position[2]-s*p[0]+c*p[2]];
                 }
                 mesh.center=Vec3::from_array(a.position);
@@ -100,5 +138,16 @@ impl LivePreview{
             }
         }
         for id in completed{let _=self.sim.queue_signal(id,"anim_end");}
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn crossfade_changes_clip_without_vertex_storage(){
+        let mut b=Crossfade::default();
+        let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};
+        assert_eq!(b.update(&a,0.05),1.);assert_eq!(b.update(&c,0.05),0.25);
+        assert!(b.source.is_some());assert_eq!(b.update(&c,0.2),1.);assert!(b.source.is_none());
     }
 }

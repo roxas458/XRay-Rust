@@ -61,7 +61,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
         if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}
         for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=a.position[i];}}}
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
-        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle});
+        visuals.push(ActorVisual{agent:index,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle,blend:Default::default()});
     }
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.

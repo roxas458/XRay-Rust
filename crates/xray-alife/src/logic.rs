@@ -46,7 +46,7 @@ impl Simulation{
             let Some(name)=self.active_scheme(id).and_then(|s|self.state_for(id,s)).and_then(|s|s.cover.as_ref())else{continue;};
             if self.covers.contains_key(name){requested.entry(name.clone()).or_default().push((self.job(id).map(|j|j.priority).unwrap_or(0),id));}
         }
-        self.cover_owners.retain(|name,id|requested.get(name).is_some_and(|v|v.iter().any(|(_,i)|i==id)));
+        self.cover_owners.retain(|name,id|requested.get(name).is_some_and(|v|v.iter().any(|(_,i)|*i==*id)));
         for (name,mut candidates) in requested{
             candidates.sort_by(|a,b|b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             if let Some((_,id))=candidates.first(){self.cover_owners.entry(name).or_insert(*id);}
