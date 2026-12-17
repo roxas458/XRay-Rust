@@ -20,7 +20,14 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     // Reserve slots for distinct authored models first, then allocate nearby duplicates.
     let mut unique=std::collections::BTreeSet::new();
     let mut duplicates=Vec::new();let mut preferred=Vec::new();
-    for index in order{
+    // Reserve the first slots for authored non-random identities, then
+    // prefer distinct generic models. Keep distance ordering within each set.
+    let (named,generic):(Vec<_>,Vec<_>)=order.into_iter().partition(|&i|sim.characters.get(&sim.agents[i].seed.id).is_some_and(|c|c.no_random));
+    for index in named{
+        if let Some(path)=&agent_models[index]{unique.insert(path.clone());}
+        preferred.push(index);
+    }
+    for index in generic{
         if agent_models[index].as_ref().is_some_and(|p|unique.insert(p.clone())){preferred.push(index);}else{duplicates.push(index);}
     }
     preferred.extend(duplicates);
@@ -97,6 +104,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
+    println!("XRAY_NPC_NAMED_RENDER: rendered={}; known={}",visuals.iter().filter(|v|sim.characters.get(&v.actor_id).is_some_and(|c|c.no_random)).count(),sim.characters.values().filter(|c|c.no_random).count());
     println!("XRAY_NPC_IDLE: visual_slots_without_idle={missing_idle}");
     println!("XRAY_SKELETAL: models={skeletal_models}; bone_clips={skeletal_clips}; legacy_models={legacy_models}; rig_bytes={rig_bytes}; retained_animation_bytes={frame_bytes}");
     // Register only clips actually loaded by the original resource reader.

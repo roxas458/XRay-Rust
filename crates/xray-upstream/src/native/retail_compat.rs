@@ -40,7 +40,8 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 /// Profiles can refer to a specific-character ID instead of containing a
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
-    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>){
+    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>,BTreeMap<String,xray_alife::character::Identity>){
+        let mut records=BTreeMap::new();let mut conflicting=std::collections::BTreeSet::new();
         let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::<String,Vec<String>>::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
@@ -53,9 +54,23 @@ impl Installation{
             let Ok(text)=XmlEngineSource::decode(&bytes) else{continue;};
             let Ok((doc,_))=parse_xml(&text) else{continue;};
             for c in doc.elements_named("specific_character"){
-                if let (Some(id),Some(v))=(c.find_attribute("id"),c.children_named("visual").next()){
-                    let v=v.get_text().trim();if !v.is_empty(){visuals.insert(id.to_owned(),v.to_owned());for class in c.children_named("class").flat_map(|c|class_names(c.get_text())){classes.entry(class).or_default().push(id.to_owned());}}
+                let Some(id)=c.find_attribute("id").filter(|s|!s.trim().is_empty())else{continue;};
+                if conflicting.contains(id){continue;}
+                let field=|tag|c.children_named(tag).next().map(|v|v.get_text().trim().to_owned()).filter(|v|!v.is_empty());
+                let record=xray_alife::character::Identity{
+                    specific_id:id.to_owned(),profile_id:String::new(),name_key:field("name"),
+                    community:field("community"),rank:field("rank").and_then(|v|v.parse().ok()),
+                    reputation:field("reputation").and_then(|v|v.parse().ok()),
+                    no_random:c.find_attribute("no_random").is_some_and(|v|v.trim()=="1"),
+                    team_default:c.find_attribute("team_default").is_some_and(|v|v.trim()=="1"),
+                    visual:field("visual"),
+                };
+                if records.get(id).is_some_and(|old|old!=&record){
+                    records.remove(id);visuals.remove(id);conflicting.insert(id.to_owned());continue;
                 }
+                if let Some(v)=&record.visual{visuals.insert(id.to_owned(),v.clone());}
+                if record.eligible_for_class(){for class in c.children_named("class").flat_map(|c|class_names(c.get_text())){classes.entry(class).or_default().push(id.to_owned());}}
+                records.insert(id.to_owned(),record);
             }
             for c in doc.elements_named("character"){
                 if let Some(id)=c.find_attribute("id"){
@@ -77,7 +92,7 @@ impl Installation{
             pool.sort();pool.dedup();
             if !pool.is_empty(){pools.insert(profile,pool);}
         }
-        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles)
+        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles,records)
     }
 }
 fn class_names(value:&str)->std::vec::IntoIter<String>{

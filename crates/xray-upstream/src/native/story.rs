@@ -178,6 +178,7 @@ impl Installation{
         for (npc,(specific,profile)) in profiles.iter().take(128){
             let specific=specific.trim().trim_matches('"');let profile=profile.trim().trim_matches('"');
             let ids=characters.get(specific).or_else(||{
+                if !specific.is_empty(){return None;}
                 // Only fall back to an exact authored profile alias when the
                 // specific identifier is absent, never when it has no dialogs.
                 let ids=aliases.get(profile).and_then(|id|characters.get(id)).or_else(||characters.get(profile));

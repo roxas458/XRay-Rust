@@ -61,7 +61,7 @@ impl Installation{
         let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
         let short=match level{"zaton"=>"zat","jupiter"=>"jup","pripyat"=>"pri",v=>v};
         let short_cfg=configs.config_path(&format!("misc\\squad_descr_{short}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
-        let (profiles,profile_pools,profile_aliases)=self.character_visuals();
+        let (profiles,profile_pools,profile_aliases,character_records)=self.character_visuals();
         let choose=|profile:&str,id:u32|super::retail_compat::select_character(&profiles,&profile_pools,&profile_aliases,profile,id);
         if let Err(e)=&system{eprintln!("system config unavailable: {e}");}
         let field=|section:&str,key:&str|->Option<String>{
@@ -121,12 +121,19 @@ impl Installation{
             if matches!(class,AlifeClass::SeStalker|AlifeClass::SeMonster|AlifeClass::CseAlifeTrader)&&!h.has_parent(){
                 if seeds.len()<128{
                     let id=(i as u32)*16;
-                    let identity=o.inherited.get_trader().and_then(|t|choose(&t.specific_character,id).or_else(||choose(&t.character_profile,id))).or_else(||identity_for(&h.section,id));
-                    let visual=o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned)
-                        .or_else(||identity.as_ref().map(|(_,v)|v.clone())).or_else(||visual_for(&h.section,id));
+                    let explicit=o.inherited.get_trader().map(|t|t.specific_character.trim().trim_matches('"')).filter(|s|!s.is_empty());
+                    // A specific spawn identity is authoritative, even when its XML is missing.
+                    let identity=if let Some(specific)=explicit{
+                        profiles.get(specific).map(|v|(specific.to_owned(),v.clone()))
+                    }else{
+                        o.inherited.get_trader().and_then(|t|choose(&t.character_profile,id)).or_else(||identity_for(&h.section,id))
+                    };
+                    let visual=identity.as_ref().map(|(_,v)|v.clone())
+                        .or_else(||o.inherited.get_visual().filter(|s|!s.is_empty()).map(str::to_owned))
+                        .or_else(||if explicit.is_none(){visual_for(&h.section,id)}else{None});
                     spawn_names.insert(id,h.name.clone());
                     if let Some(t)=o.inherited.get_trader(){
-                        let specific=if !t.specific_character.trim().is_empty(){t.specific_character.clone()}else{identity.as_ref().filter(|(_,v)|visual.as_ref()==Some(v)).map(|(name,_)|name.clone()).unwrap_or_default()};
+                        let specific=if let Some(specific)=explicit{specific.to_owned()}else{identity.as_ref().filter(|(_,v)|visual.as_ref()==Some(v)).map(|(name,_)|name.clone()).unwrap_or_default()};
                         npc_profiles.insert(id,(specific,t.character_profile.clone()));
                     }else if let Some((name,v))=identity.filter(|(_,v)|visual.as_ref()==Some(v)){
                         let _=v;npc_profiles.insert(id,(name,field(&h.section,"character_profile").unwrap_or_default()));
@@ -224,6 +231,11 @@ impl Installation{
         // Do not retain profile bindings for spawn candidates that could not be placed.
         let agent_ids=simulation.agents.iter().map(|a|a.seed.id).collect::<std::collections::BTreeSet<_>>();
         npc_profiles.retain(|id,_|agent_ids.contains(id));
+        for (&id,(specific,profile)) in &npc_profiles{
+            if let Some(record)=character_records.get(specific){let mut record=record.clone();record.profile_id=profile.clone();simulation.characters.insert(id,record);}
+        }
+        println!("XRAY_NPC_CHARACTER_DATA: resolved={}; unresolved={}; names={}; communities={}; ranks={}; reputations={}; non_random={}",simulation.characters.len(),npc_profiles.len().saturating_sub(simulation.characters.len()),simulation.characters.values().filter(|c|c.name_key.is_some()).count(),simulation.characters.values().filter(|c|c.community.is_some()).count(),simulation.characters.values().filter(|c|c.rank.is_some()).count(),simulation.characters.values().filter(|c|c.reputation.is_some()).count(),simulation.characters.values().filter(|c|c.no_random).count());
+        for (id,c) in simulation.characters.iter().filter(|(_,c)|c.no_random){println!("XRAY_NPC_NAMED: id={id}; specific={}; profile={}; name_key={:?}; community={:?}; rank={:?}; reputation={:?}; visual={:?}",c.specific_id,c.profile_id,c.name_key,c.community,c.rank,c.reputation,c.visual);}
         let unique_identities=npc_profiles.values().filter(|(id,_)|!id.is_empty()).map(|(id,_)|id).collect::<std::collections::BTreeSet<_>>().len();
         println!("XRAY_NPC_IDENTITIES: profiles={}; specific={}; unique={}",npc_profiles.len(),npc_profiles.values().filter(|(id,_)|!id.is_empty()).count(),unique_identities);
         let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,_))=npc_profiles.get(&id){names.push(specific.clone());}(id,names)}).collect::<Vec<_>>();

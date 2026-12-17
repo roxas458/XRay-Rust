@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.57.0 — Original A-Life Architecture & Native NPC Reconstruction (initial milestone)
+
+- Authored NPC identity metadata, non-random exclusion, explicit identity preservation and named model priority. See [validation notes](alife-0570.md). Source only; compilation and retail verification pending.
+
 Archived from the previous README at 0.55.0. Earlier descriptions and commands reflect their respective historical revisions, not current support status. See the [current README](../README.md).
 
 # XRay-Rust
