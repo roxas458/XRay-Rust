@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.3 — Advanced Material Loading & Texture Cache Optimization
+
+- Cache final nearest-resized DDS variants, expand bounded disk/RAM storage, avoid redundant source reads on compatible RAM hits, pass material size budgets directly to the loader, decode only retained normal/gloss texels and share terrain sampling calculations. Add five regression fixtures and bounded texture timing diagnostics. Native build and retail measurements pending. [Notes](stability-0813.md).
+
 ## 0.81.2 — Native Skeletal Animation & T-Pose Fix
 
 - Map unique bone names, normalize near-unit skin weights, retry original locomotion candidates, adapt sample counts to memory, prioritize active authored states and preserve a valid base pose during missing-idle and channel failures. Four new regression fixtures. Build and retail validation pending. [Notes](stability-0812.md).

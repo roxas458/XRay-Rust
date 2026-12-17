@@ -35,6 +35,7 @@ pub(super) fn resize(t:RgbaTexture,side:u32)->Result<RgbaTexture,String>{
 fn payload_digest(width:u32,height:u32,pixels:&[u8])->[u8;32]{
     let mut h=Sha256::new();h.update(width.to_le_bytes());h.update(height.to_le_bytes());h.update(pixels);h.finalize().into()
 }
+#[cfg(test)]
 fn decode_record(buf:&[u8],id:&[u8;32])->Option<RgbaTexture>{
     if buf.len()<HEADER||buf.len()>HEADER+SLOT||&buf[..8]!=MAGIC||&buf[8..40]!=id{return None;}
     let width=u32::from_le_bytes(buf[40..44].try_into().ok()?);let height=u32::from_le_bytes(buf[44..48].try_into().ok()?);
@@ -100,6 +101,14 @@ impl Cache{
         if let Some(i)=self.ram.iter().position(|(k,_)|k==&index){
             let row=self.ram.remove(i).unwrap();let t=row.1.clone();self.ram.push_back(row);self.ram_hits+=1;return Ok(t);
         }
+        if let Request::Side(side)=request{
+            let full=(index.0.clone(),Request::Mip(0));
+            if let Some(i)=self.ram.iter().position(|(k,_)|k==&full){
+                let row=self.ram.remove(i).unwrap();let t=resize(row.1.clone(),side)?;
+                self.ram.push_back(row);self.ram_hits+=1;
+                self.remember(index,&t);return Ok(t);
+            }
+        }
         let started=std::time::Instant::now();
         let phase=std::time::Instant::now();let source=read()?;let source_ms=phase.elapsed().as_millis();self.source_ms+=source_ms;
         let phase=std::time::Instant::now();
@@ -109,7 +118,16 @@ impl Cache{
         let disk_hit=cached.is_some();
         let t=if let Some(t)=cached{self.disk_hits+=1;t}else{
             let phase=std::time::Instant::now();
-            let t=match request{Request::Mip(mip)=>decode_texture(&source,mip)?,Request::Side(side)=>resize(decode_texture(&source,0)?,side)?};
+            let t=match request{
+                Request::Mip(mip)=>decode_texture(&source,mip)?,
+                Request::Side(side)=>{
+                    let original=decode_texture(&source,0)?;
+                    if original.pixels.len()<=4*1024*1024&&original.width.max(original.height)>side{
+                        self.remember((index.0.clone(),Request::Mip(0)),&original);
+                    }
+                    resize(original,side)?
+                }
+            };
             self.decode_ms+=phase.elapsed().as_millis();self.decoded+=1;
             let phase=std::time::Instant::now();
             if let Some((d,k))=self.dir.as_ref().zip(id.as_ref()){let _=write_slot(d,k,&t);}
@@ -119,13 +137,18 @@ impl Cache{
         if elapsed>=100&&self.slow_logs<64{
             self.slow_logs+=1;println!("XRAY_DDS_SLOW: path={path}; request={request:?}; disk_hit={disk_hit}; source_bytes={}; rgba_bytes={}; source_ms={source_ms}; total_ms={elapsed}",source.len(),t.pixels.len());
         }
-        if t.pixels.len()<=RAM/2{
-            while self.bytes+t.pixels.len()>RAM{
-                let Some((_,old))=self.ram.pop_front()else{break;};self.bytes-=old.pixels.len();
-            }
-            self.bytes+=t.pixels.len();self.ram.push_back((index,t.clone()));
-        }
+        self.remember(index,&t);
         Ok(t)
+    }
+    fn remember(&mut self,index:(String,Request),t:&RgbaTexture){
+        if t.pixels.len()>RAM/2{return;}
+        if let Some(i)=self.ram.iter().position(|(k,_)|k==&index){
+            if let Some((_,old))=self.ram.remove(i){self.bytes-=old.pixels.len();}
+        }
+        while self.bytes+t.pixels.len()>RAM||self.ram.len()>=1024{
+            let Some((_,old))=self.ram.pop_front()else{break;};self.bytes-=old.pixels.len();
+        }
+        self.bytes+=t.pixels.len();self.ram.push_back((index,t.clone()));
     }
     pub fn report(&self){println!("XRAY_DDS_CACHE: ram_hits={}; disk_hits={}; decoded={}; ram_bytes={}; disk_enabled={}",self.ram_hits,self.disk_hits,self.decoded,self.bytes,self.dir.is_some());println!("XRAY_DDS_TIMING: source_ms={}; decode_resize_ms={}; disk_hash_io_ms={}; slow_logs={}",self.source_ms,self.decode_ms,self.disk_ms,self.slow_logs); }
 }
@@ -148,6 +171,13 @@ impl Cache{
         let t=RgbaTexture{width:4,height:2,pixels:(0..32).collect()};
         let t=resize(t,2).unwrap();assert_eq!((t.width,t.height),(2,1));
         assert_eq!(t.pixels,vec![0,1,2,3,8,9,10,11]);
+    }
+    #[test]fn full_ram_entry_serves_sized_variant_without_source_read(){
+        let mut c=Cache::new();c.dir=None;
+        c.remember(("textures\\test.dds".into(),Request::Mip(0)),&RgbaTexture{width:4,height:2,pixels:(0..32).collect()});
+        let t=c.get_sized("Textures/test.dds",2,||panic!("unexpected source read")).unwrap();
+        assert_eq!(t.pixels,vec![0,1,2,3,8,9,10,11]);
+        assert_eq!(c.ram_hits,1);assert_eq!(c.bytes,40);
     }
     #[test]fn ram_hit_does_not_read_source_again(){
         let mut c=Cache{dir:None,ram:VecDeque::from([(("test".into(),Request::Mip(0)),RgbaTexture{width:1,height:1,pixels:vec![0;4]})]),bytes:4,ram_hits:0,disk_hits:0,decoded:0,slow_logs:0,source_ms:0,decode_ms:0,disk_ms:0};
