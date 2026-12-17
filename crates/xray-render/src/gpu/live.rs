@@ -37,10 +37,8 @@ impl Model{
     fn sample(&self,s:&Sample)->Pose<'_>{
         let clip=match &s.key{ClipKey::Rest=>None,ClipKey::Motion(i)=>self.clips.get(*i).and_then(Option::as_ref),ClipKey::Named(n,_)=>self.named.get(n)};
         let Some(c)=clip.filter(|c|!c.frames.is_empty())else{return (&self.rest,&self.rest,0.);};
-        let frame=s.frame.max(0.).min(c.frames.len() as f32);
-        let i=(frame as usize).min(c.frames.len()-1);
-        let j=if s.wrap{(i+1)%c.frames.len()}else{(i+1).min(c.frames.len()-1)};
-        (&c.frames[i],&c.frames[j],frame.fract())
+        let Some((i,j,t))=xray_game::skeleton::sample_indices(c.frames.len(),s.frame,s.wrap)else{return (&self.rest,&self.rest,0.);};
+        (&c.frames[i],&c.frames[j],t)
     }
 }
 /// Freeze the last sampled source pose, then blend in model space.
@@ -69,7 +67,13 @@ fn skip_pose_at_rate(far:bool,idle:bool,stable:bool,clock:f32,dt:f32,hz:f32)->bo
     far&&idle&&stable&&clock.is_finite()&&dt.is_finite()&&dt>0.&&clock>dt&&
         ((clock-dt)*hz).floor()==(clock*hz).floor()
 }
-fn same_yaw(last:Option<f32>,now:f32)->bool{last.is_some_and(|last|(last-now).abs()<0.001)}
+fn same_yaw(last:Option<f32>,now:f32)->bool{last.is_some_and(|last|((last-now+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI).abs()<0.001)}
+#[derive(Clone,Copy)]
+struct DistanceOrder(f32);
+impl PartialEq for DistanceOrder{fn eq(&self,o:&Self)->bool{self.0.total_cmp(&o.0).is_eq()}}
+impl Eq for DistanceOrder{}
+impl PartialOrd for DistanceOrder{fn partial_cmp(&self,o:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(o))}}
+impl Ord for DistanceOrder{fn cmp(&self,o:&Self)->std::cmp::Ordering{self.0.total_cmp(&o.0)}}
 impl LivePreview{
     pub(super) fn reset_animations(&mut self){self.playbacks.clear();self.pending_channels.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
@@ -143,17 +147,24 @@ impl LivePreview{
     }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
     pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>,world:&mut xray_physics::CollisionWorld){
+        if !dt.is_finite()||dt<0.||observer.iter().any(|v|!v.is_finite()){return;}
         self.sim.advance_with_ids(dt,observer,|id,from,to|world.npc_edge_fraction_for(Some(id),from,to));
         world.sync_npcs(self.sim.agents.iter().filter(|a|a.online).map(|a|(a.seed.id,a.position)),dt);
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
         let elapsed=self.upload_clock;self.upload_clock=0.;
         let mut encoder=skinning.map(|_|device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("NPC skinning")}));
-        let mut dispatched=false;
+        let mut dispatched=false;let mut packed_palette=Vec::new();
         // Reassign compatible visual slots to nearest online agents, without
         // allocating or uploading a new model when the player moves.
         let mut candidates=(0..self.sim.agents.len()).filter(|&i|self.sim.agents[i].online).collect::<Vec<_>>();
-        candidates.sort_by(|&a,&b|xray_alife::distance(self.sim.agents[a].position,observer).total_cmp(&xray_alife::distance(self.sim.agents[b].position,observer)));
+        // Named authored characters keep precedence within a compatible
+        // model quota. Stable IDs break equal-distance ties.
+        candidates.sort_by_cached_key(|&i|{
+            let a=&self.sim.agents[i];let named=self.sim.characters.get(&a.seed.id).is_some_and(|c|c.no_random);
+            (!named,DistanceOrder(xray_alife::distance(a.position,observer)),a.seed.id)
+        });
+        self.pending_channels.retain(|id,_|self.agent_models.contains_key(id)&&self.sim.agents.iter().any(|a|a.seed.id==*id));
         self.playbacks.retain(|id,clock|{
             let Some((base,epoch,looped))=self.sim.active_animation(*id)else{return false;};
             clock.current(*id,epoch).is_some_and(|n|if looped{xray_alife::animation::variant(base,n).is_some()}else{base==n})
@@ -292,15 +303,17 @@ impl LivePreview{
                 }else{visual.blend.ik=Default::default();}
                 rig.palette(&pose)
             });
+            packed_palette.clear();
+            if skinning.is_some(){if let Some(palette)=palette.as_ref().filter(|p|p.iter().all(|m|m.is_finite())){packed_palette.extend(palette.iter().map(|m|m.to_cols_array()));}}
             let (positions,next,blend)=visual.model.sample(&sample);
             let source=visual.blend.source.as_ref().map(|s|visual.model.sample(s));
             let (s,c)=a.yaw.sin_cos();
             for (j,local) in positions.iter().enumerate(){
                 let Some(mesh)=meshes.get_mut(visual.first+j) else{continue;};
-                mesh.hidden=!a.online;
-                if mesh.hidden||mesh.base_vertices.len()!=local.len(){continue;}
-                if let (Some(skinning),Some(encoder),Some(palette))=(skinning,encoder.as_mut(),palette.as_ref()){
-                    if skinning.encode(visual.first+j,palette,feet,s,c,queue,encoder){
+                mesh.hidden=!a.online||mesh.base_vertices.len()!=local.len();
+                if mesh.hidden{continue;}
+                if let (Some(skinning),Some(encoder))=(skinning,encoder.as_mut()){
+                    if skinning.encode(visual.first+j,&packed_palette,feet,s,c,queue,encoder){
                         mesh.center=Vec3::from_array(feet);dispatched=true;continue;
                     }
                 }
@@ -333,7 +346,7 @@ mod tests{
         assert!(!skip_far_pose(true,false,true,0.16,0.04));
         assert!(!skip_far_pose(false,true,true,0.16,0.04));
     }
-    #[test]fn pose_lod_preserves_rotation_and_timing(){assert!(!same_yaw(None,0.));assert!(!same_yaw(Some(0.),0.2));assert!(same_yaw(Some(0.),0.0001));assert!(skip_pose_at_rate(true,true,true,0.15,0.05,5.));assert!(!skip_pose_at_rate(true,true,true,0.21,0.05,5.));}
+    #[test]fn pose_lod_preserves_rotation_and_timing(){assert!(!same_yaw(None,0.));assert!(!same_yaw(Some(0.),0.2));assert!(same_yaw(Some(0.),0.0001));assert!(same_yaw(Some(std::f32::consts::TAU-0.0001),0.0001));assert!(skip_pose_at_rate(true,true,true,0.15,0.05,5.));assert!(!skip_pose_at_rate(true,true,true,0.21,0.05,5.));}
     #[test]fn crossfade_changes_clip_without_vertex_storage(){
         let mut b=Crossfade::default();
         let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};

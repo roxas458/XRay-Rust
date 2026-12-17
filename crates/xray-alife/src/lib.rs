@@ -18,7 +18,28 @@ pub fn spawn_separated(a:Point,b:Point)->bool{
 fn valid(p:Point)->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 #[derive(Clone,Copy,Debug)]
 pub struct Node{pub position:Point,pub links:[u32;4]}
-pub struct Navigation{nodes:Vec<Node>}
+/// Static directed graph: cache only unconstrained, deterministic A* queries.
+type RouteKey=(u32,u32,usize);
+#[derive(Default)]
+struct RouteCache{rows:std::collections::VecDeque<(RouteKey,Option<Vec<u32>>)>,nodes:usize}
+impl RouteCache{
+    fn get(&mut self,key:RouteKey)->Option<Option<Vec<u32>>>{
+        let i=self.rows.iter().position(|r|r.0==key)?;
+        let row=self.rows.remove(i)?;let result=row.1.clone();self.rows.push_back(row);Some(result)
+    }
+    fn insert(&mut self,key:RouteKey,route:Option<Vec<u32>>){
+        const MAX_ENTRIES:usize=128;const MAX_CACHED_NODES:usize=32768;
+        let n=route.as_ref().map_or(0,Vec::len);if n>MAX_CACHED_NODES{return;}
+        if let Some(i)=self.rows.iter().position(|r|r.0==key){
+            if let Some((_,old))=self.rows.remove(i){self.nodes-=old.as_ref().map_or(0,Vec::len);}
+        }
+        while self.rows.len()>=MAX_ENTRIES||self.nodes+n>MAX_CACHED_NODES{
+            let Some((_,old))=self.rows.pop_front()else{break;};self.nodes-=old.as_ref().map_or(0,Vec::len);
+        }
+        self.rows.push_back((key,route));self.nodes+=n;
+    }
+}
+pub struct Navigation{nodes:Vec<Node>,routes:std::sync::Mutex<RouteCache>}
 #[derive(Clone,Copy)]
 struct Entry{node:u32,cost:f32,rank:f32}
 impl PartialEq for Entry{fn eq(&self,o:&Self)->bool{self.node==o.node&&self.rank.total_cmp(&o.rank)==Ordering::Equal&&self.cost.total_cmp(&o.cost)==Ordering::Equal}}
@@ -28,7 +49,7 @@ impl PartialOrd for Entry{fn partial_cmp(&self,o:&Self)->Option<Ordering>{Some(s
 impl Navigation{
     pub fn new(nodes:Vec<Node>)->Result<Self,String>{
         if nodes.is_empty()||nodes.len()>MAX_NODES||nodes.iter().any(|n|!valid(n.position)||n.links.iter().any(|&i|i!=NONE&&i as usize>=nodes.len())){return Err("invalid navigation map".into());}
-        Ok(Self{nodes})
+        Ok(Self{nodes,routes:Default::default()})
     }
     pub fn len(&self)->usize{self.nodes.len()}
     pub fn position(&self,i:u32)->Option<Point>{self.nodes.get(i as usize).map(|n|n.position)}
@@ -67,7 +88,11 @@ impl Navigation{
         self.spawn_neighbourhood(start,origin,radius).into_iter().find(|&n|self.position(n).is_some_and(|p|occupied.iter().all(|q|spawn_separated(p,*q)&&((p[1]-q[1]).abs()>2.|| (p[0]-q[0]).hypot(p[2]-q[2])>=spacing))))
     }
     pub fn route(&self,start:u32,goal:u32,budget:usize)->Option<Vec<u32>>{
-        self.route_avoiding(start,goal,budget,|_,_|false)
+        let key=(start,goal,budget.min(30_000));
+        if let Ok(mut cache)=self.routes.lock(){if let Some(route)=cache.get(key){return route;}}
+        let route=self.route_avoiding(start,goal,key.2,|_,_|false);
+        if let Ok(mut cache)=self.routes.lock(){cache.insert(key,route.clone());}
+        route
     }
     /// A* with temporary directed edge exclusions. Authored links remain authoritative.
     pub fn route_avoiding(&self,start:u32,goal:u32,budget:usize,mut blocked:impl FnMut(u32,u32)->bool)->Option<Vec<u32>>{
@@ -226,6 +251,8 @@ impl Simulation{
         jobs.sort_by(|a,b|b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)).then(a.terrain.cmp(&b.terrain)));
         jobs.truncate(1024);
         if !conflicts.is_empty(){eprintln!("XRAY_SMART_JOB_CONFLICTS: {}",conflicts.len());}
+        // A replaced job table cannot leave old patrols or active routes behind.
+        for a in &mut self.agents{if self.job_by_agent.contains_key(&a.seed.id){a.patrol=None;a.route.clear();a.cursor=0;a.pause=0.;a.motion=Motion::Idle;a.root_phase=None;}}
         self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();self.pending_signals.clear();self.logic.clear();self.cover_owners.clear();self.exits.clear();self.exit_catalog.clear();
         self.refill_jobs();self.job_by_agent.len()
     }
@@ -282,12 +309,18 @@ impl Simulation{
         groups.into_values().collect()
     }
     fn plan(&mut self,i:usize){
-        // Reserve occupied and already targeted endpoints before choosing a home destination.
         let id=self.agents[i].seed.id;
+        let a=&self.agents[i];
+        if self.exits.contains_key(&id)||a.cursor<a.route.len()||a.pause>0.{return;}
+        // Assignment changes can clear an unfinished route. Return along
+        // the unfinished edge to the last fully reached node before planning.
+        if self.nav.position(a.node).is_some_and(|p|distance(p,a.position)>=0.001){
+            let a=&mut self.agents[i];a.route=vec![a.node];a.cursor=0;a.blocked_time=0.;a.avoid=None;
+            a.root_mode=None;a.root_phase=None;a.root_distance=0.;return;
+        }
+        // Reserve endpoints only when an agent actually needs a new route.
         let occupied=self.agents.iter().filter(|a|a.seed.id!=id).flat_map(|a|std::iter::once(a.position).chain(a.route.last().and_then(|n|self.nav.position(*n)))).collect::<Vec<_>>();
         let a=&mut self.agents[i];
-        if self.exits.contains_key(&a.seed.id){return;}
-        if a.cursor<a.route.len()||a.pause>0.{return;}
         // Explicit jobs have precedence over incidental patrols and terrain
         // roaming; failed routes wait instead of leaving the assigned job.
         if let Some(job)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i)){
@@ -386,7 +419,9 @@ impl Simulation{
         // All visibility states are decided before the sequential movement
         // pass, so an entering NPC participates in the same tick.
         let transitions=switching::plan(self.switch_profile,self.agents.iter().enumerate().map(|(index,a)|switching::Candidate{index,id:a.seed.id,online:a.online,distance:distance(a.position,observer)}),if crowd_enabled{4}else{usize::MAX});
-        for i in transitions.leaving{self.agents[i].online=false;}
+        for i in transitions.leaving{
+            let a=&mut self.agents[i];a.online=false;a.motion=Motion::Idle;a.root_phase=None;a.root_mode=None;a.root_distance=0.;a.offline_time=0.;a.blocked_time=0.;a.avoid=None;
+        }
         for i in transitions.entering{
             // Online physics must not replay accumulated offline movement.
             let a=&mut self.agents[i];a.online=true;a.offline_time=0.;a.blocked_time=0.;a.avoid=None;
@@ -479,6 +514,25 @@ mod tests{
         let a=turn_toward(6.2,0.1,0.05);
         assert!(a>6.2&&a<6.26);
         assert!((turn_toward(6.2,0.1,0.3)-0.1).abs()<0.0001);
+    }
+    #[test]fn cached_routes_are_budget_specific_and_exclusions_uncached(){
+        let n=nav();assert!(n.route(0,2,0).is_none());assert_eq!(n.route(0,2,20),Some(vec![0,1,2]));
+        assert!(n.route_avoiding(0,2,20,|_,_|true).is_none());assert_eq!(n.route(0,2,20),Some(vec![0,1,2]));
+        assert_eq!(n.routes.lock().unwrap().rows.len(),2);
+        let mut cache=RouteCache::default();for i in 0..140{cache.insert((i,0,1),Some(vec![0;1024]));}
+        assert!(cache.rows.len()<=128);assert!(cache.nodes<=32768);assert!(cache.get((0,0,1)).is_none());
+    }
+    #[test]fn reassignment_mid_edge_returns_to_anchor(){
+        let mut s=Simulation::new(nav(),vec![Terrain{name:"home".into(),position:[2.,0.,0.],node:2}],vec![],vec![seed()]);
+        s.agents[0].position=[0.5,0.,0.];s.agents[0].route=vec![0,1,2];s.agents[0].cursor=1;
+        assert!(s.assign_terrain(1,2));s.plan(0);
+        assert_eq!(s.agents[0].route,vec![0]);assert_eq!(s.agents[0].cursor,0);
+        s.advance_checked(0.1,[0.;3],|_,_|1.);assert!(s.agents[0].position[0]<0.5);
+    }
+    #[test]fn offline_switch_clears_stale_motion(){
+        let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);
+        s.advance(0.1,[0.;3]);s.agents[0].motion=Motion::Run;s.agents[0].root_phase=Some(0.5);
+        s.advance(0.1,[200.,0.,0.]);assert!(!s.agents[0].online);assert_eq!(s.agents[0].motion,Motion::Idle);assert!(s.agents[0].root_phase.is_none());
     }
     #[test]fn directed_path(){let n=nav();assert_eq!(n.route(0,2,20),Some(vec![0,1,2]));assert!(n.route(2,0,20).is_none());}
     #[test]fn search_limit(){assert!(nav().route(0,2,0).is_none());}

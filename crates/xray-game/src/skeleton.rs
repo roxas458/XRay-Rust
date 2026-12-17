@@ -50,11 +50,18 @@ pub struct BoneClip{pub frames:Vec<Vec<Joint>>}
 impl BoneClip{
     pub fn bytes(&self)->usize{self.frames.iter().map(|f|f.len()*std::mem::size_of::<Joint>()).sum()}
     pub fn sample(&self,frame:f32,wrap:bool)->Option<Vec<Joint>>{
-        if self.frames.is_empty()||!frame.is_finite(){return None;}
-        let x=frame.clamp(0.,self.frames.len() as f32);
-        let i=(x as usize).min(self.frames.len()-1);let j=if wrap{(i+1)%self.frames.len()}else{(i+1).min(self.frames.len()-1)};
-        blend(&self.frames[i],&self.frames[j],x.fract())
+        let (i,j,t)=sample_indices(self.frames.len(),frame,wrap)?;
+        blend(&self.frames[i],&self.frames[j],t)
     }
+}
+/// Common sampling semantics for bone and legacy vertex clips. A looping
+/// clip's exact end is its first sample, not a frozen last frame.
+pub fn sample_indices(count:usize,frame:f32,wrap:bool)->Option<(usize,usize,f32)>{
+    if count==0||!frame.is_finite(){return None;}
+    let x=if wrap{frame.max(0.).rem_euclid(count as f32)}else{frame.clamp(0.,(count-1) as f32)};
+    let i=(x as usize).min(count-1);
+    let j=if wrap{(i+1)%count}else{(i+1).min(count-1)};
+    Some((i,j,x.fract()))
 }
 pub fn blend(a:&[Joint],b:&[Joint],t:f32)->Option<Vec<Joint>>{
     if a.len()!=b.len()||!t.is_finite(){return None;}
@@ -521,5 +528,16 @@ mod tests{
     #[test]fn cyclic_and_bad_weights_rejected(){
         let m=[Mat4::IDENTITY.to_cols_array();2];assert!(Rig::new(vec![Some(1),Some(0)],&m,vec![]).is_err());
         assert!(Rig::new(vec![None,Some(0)],&m,vec![Some(vec![Influence{indices:[2,0,0,0],weights:[1.,0.,0.,0.]}])]).is_err());
+    }
+}
+
+#[cfg(test)]mod sample_boundary_tests{
+    use super::*;
+    #[test]fn loop_end_matches_first_frame_and_nonloop_clamps(){
+        assert_eq!(sample_indices(4,4.,true),Some((0,1,0.)));
+        assert_eq!(sample_indices(4,3.5,true),Some((3,0,0.5)));
+        assert_eq!(sample_indices(4,4.,false),Some((3,3,0.)));
+        assert_eq!(sample_indices(1,8.,true),Some((0,0,0.)));
+        assert!(sample_indices(0,0.,true).is_none());assert!(sample_indices(4,f32::NAN,true).is_none());
     }
 }

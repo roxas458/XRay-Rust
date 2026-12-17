@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.5 — Advanced Animation, NPC & A-Life Stability
+
+- Bounded static A* route cache, backtrack to last graph node before new planning, clear stale job routes and offline locomotion, consistent looping clip endpoints and per-actor GPU palette packing. Prefer authored identities within compatible model quotas, report missing visual coverage. Four regression fixtures; consolidated validation pending. [Notes](stability-0805.md).
+
 ## 0.80.4 — Resource Residency & Memory Stability
 
 - Correct retained staging accounting, reclaim unused high-resolution textures under pressure, limit promotions, validate archive response content and preserve previous vegetation on invalid refresh. Three regression fixtures; build and measurements deferred for consolidated validation. [Notes](stability-0804.md).

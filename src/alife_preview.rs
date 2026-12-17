@@ -13,7 +13,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     }
     println!("XRAY_ANIMATION_LIBRARY: literal_names={}",authored.len());
     let mut order=(0..sim.agents.len()).collect::<Vec<_>>();
-    order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)));
+    order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)).then(sim.agents[a].seed.id.cmp(&sim.agents[b].seed.id)));
     let mut paths=BTreeMap::<String,Option<String>>::new();
     let agent_models=sim.agents.iter().map(|a|{
         let reference=a.seed.visual.as_deref().or(fallback)?.trim().trim_matches('"');
@@ -112,8 +112,8 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     motion_cache.report();drop(motion_cache);
     crate::objects::attach_model_normals(install,scene,first_model);
     scene.bounds()?;
-    // Initialise the visibility states before starting the renderer.
-    sim.advance(0.1,observer);
+    // Initial online admission occurs after authored root motion is registered,
+    // using the normal collision-checked runtime rather than a free movement tick.
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
     println!("XRAY_NPC_NAMED_RENDER: rendered={}; known={}",visuals.iter().filter(|v|sim.characters.get(&v.actor_id).is_some_and(|c|c.no_random)).count(),sim.characters.values().filter(|c|c.no_random).count());
     println!("XRAY_NPC_IDLE: visual_slots_without_idle={missing_idle}");
@@ -142,6 +142,9 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     }).collect::<Vec<_>>();
     let curved=curves.into_iter().map(|(id,w,r)|usize::from(sim.register_root_curves(id,w,r))).sum::<usize>();
     println!("XRAY_ROOT_NAVIGATION: models_resolved={paced}; sampled_curves={curved}");
+    let supported=visuals.iter().map(|v|v.key.as_str()).collect::<std::collections::BTreeSet<_>>();
+    let unresolved_slots=agent_models.iter().filter(|k|k.as_deref().is_some_and(|k|!supported.contains(k))).count();
+    println!("XRAY_NPC_VISUAL_COVERAGE: agents_without_loaded_model_slot={unresolved_slots}");
     let agent_models=sim.agents.iter().zip(agent_models).filter_map(|(a,key)|key.map(|k|(a.seed.id,k))).collect();
     Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default(),pending_channels:Default::default()})
 }
