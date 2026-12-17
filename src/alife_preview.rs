@@ -72,12 +72,15 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
                         }
                     }
                 }
-                let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(named_requests.iter().cloned()).collect::<Vec<_>>();
+                let mut requested=vec!["auto-idle".to_owned()];
+                requested.extend(active.iter().take(3).cloned());
+                requested.extend(["auto-walk".to_owned(),"auto-run".to_owned()]);
+                for name in &named_requests{if !requested.contains(name)&&requested.len()<35{requested.push(name.clone());}}
                 let (parts,asset,legacy)=match install.skeletal_model_with_meshes_cached(&path,&requested,model_budget,&mut motion_cache){
                     Ok((parts,asset))=>(parts,Some(asset),Vec::new()),
                     Err(e)=>{
                         println!("XRAY_NPC_SKELETAL_FALLBACK: model={path}; reason={e}; budget={model_budget}");
-                        let primary=requested.iter().take(3).cloned().chain(active.iter().take(5).cloned()).collect::<Vec<_>>();
+                        let primary=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(active.iter().take(5).cloned()).collect::<Vec<_>>();
                         println!("XRAY_NPC_LEGACY_DEFERRED: model={path}; secondary={}",requested.len().saturating_sub(primary.len()));
                         match install.npc_legacy_batch(&path,&primary,model_budget,&mut motion_cache){
                             Ok((parts,clips))=>(parts,None,clips),
@@ -107,7 +110,10 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
             models.insert(path.clone(),value);
         }
         let Some((parts,model))=models.get(&path).and_then(Option::as_ref) else{continue;};
-        if model.clips[0].is_none(){missing_idle+=1;}
+        if model.clips[0].is_none(){
+            missing_idle+=1;
+            println!("XRAY_NPC_IDLE_MISSING: id={}; model={path}; walk={}; run={}; named={}",a.seed.id,model.clips[1].is_some(),model.clips[2].is_some(),model.named.len());
+        }
         let Ok(mut meshes)=parts.iter().map(|p|crate::objects::mesh(install,p,None,&mut textures,&mut texture_bytes)).collect::<Result<Vec<_>,_>>() else{continue;};
         let cost:usize=meshes.iter().map(|m|m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).sum();
         if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}

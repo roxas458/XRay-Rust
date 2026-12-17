@@ -337,7 +337,7 @@ impl Rig{
         let next=(parent_rotation.inverse()*q*parent_rotation*local[joint].rotation).normalize();
         if !next.is_finite(){return false;}local[joint].rotation=next;true
     }
-    pub fn new(parents:Vec<Option<usize>>,bind_world:&[[f32;16]],skins:Vec<Option<Vec<Influence>>>)->Result<Self,String>{
+    pub fn new(parents:Vec<Option<usize>>,bind_world:&[[f32;16]],mut skins:Vec<Option<Vec<Influence>>>)->Result<Self,String>{
         let n=parents.len();
         if n==0||n>256||bind_world.len()!=n||parents.iter().enumerate().any(|(i,p)|p.is_some_and(|p|p>=n||p==i)){return Err("invalid skeleton parents".into());}
         let mut order=Vec::with_capacity(n);let mut visited=vec![false;n];
@@ -348,9 +348,11 @@ impl Rig{
         }
         let world=bind_world.iter().map(Mat4::from_cols_array).collect::<Vec<_>>();
         if world.iter().any(|m|Joint::from_matrix(*m).is_none()){return Err("nonrigid bind transform".into());}
-        for skin in skins.iter().flatten(){for v in skin{
+        for skin in skins.iter_mut().flatten(){for v in skin{
             let sum=v.weights.iter().sum::<f32>();
-            if v.weights.iter().zip(v.indices).any(|(w,i)|!w.is_finite()||*w<0.||(*w>0.&&i as usize>=n))||!(sum==0.||(sum-1.).abs()<0.02){return Err("invalid skin influences".into());}
+            if v.weights.iter().zip(v.indices).any(|(w,i)|!w.is_finite()||*w<0.||(*w>0.&&i as usize>=n))||!(sum==0.||(0.8..=1.2).contains(&sum)){return Err("invalid skin influences".into());}
+            if sum>0.{for w in &mut v.weights{*w/=sum;}}
+            for (index,w) in v.indices.iter_mut().zip(v.weights){if w==0.{*index=0;}}
         }}
         let inverse_bind=world.iter().map(|m|m.inverse()).collect();
         let bind=Self::localize(&parents,&world).ok_or("invalid local bind")?;
@@ -391,6 +393,11 @@ impl Rig{
 mod tests{
     use super::*;
     fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn normalizes_near_unit_skin_weights_and_unused_indices(){
+        let r=Rig::new(vec![None],&[Mat4::IDENTITY.to_cols_array()],vec![Some(vec![Influence{indices:[0,999,999,999],weights:[0.9,0.,0.,0.]}])]).unwrap();
+        let w=&r.influences(0).unwrap()[0];assert_eq!(w.indices,[0;4]);assert_eq!(w.weights,[1.,0.,0.,0.]);
+        assert!(Rig::new(vec![None],&[Mat4::IDENTITY.to_cols_array()],vec![Some(vec![Influence{indices:[0;4],weights:[0.1,0.,0.,0.]}])]).is_err());
+    }
     #[test]fn additive_reference_preserves_unmasked_bones(){
         let r=rig();let base=r.bind_pose();let mut target=base.clone();target[0].translation=Vec3::Y;
         let out=apply_additive(&base,&base,&target,&[0.5,0.],1.).unwrap();

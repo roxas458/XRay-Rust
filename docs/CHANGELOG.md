@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.2 — Native Skeletal Animation & T-Pose Fix
+
+- Map unique bone names, normalize near-unit skin weights, retry original locomotion candidates, adapt sample counts to memory, prioritize active authored states and preserve a valid base pose during missing-idle and channel failures. Four new regression fixtures. Build and retail validation pending. [Notes](stability-0812.md).
+
 ## 0.81.1 — Critical NPC Loading & Animation Performance
 
 - Batch fallback clips per OGF and bank set, bound attempted vertex/bone work and per-model allocation, prioritize active authored states, expand OMF cache and add clip/fallback diagnostics. Two regression fixtures; build and retail timing pending. [Notes](stability-0811.md).
