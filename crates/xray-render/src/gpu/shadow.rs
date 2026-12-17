@@ -3,7 +3,7 @@ use super::{Mat4,Vec3,GpuMesh,Vertex};
 pub(super) struct Shadow{
     pub layout:wgpu::BindGroupLayout,pub group:wgpu::BindGroup,
     sun:ShadowArray,spot:ShadowArray,rain:ShadowArray,rain_enabled:bool,pipeline:wgpu::RenderPipeline,
-    spot_enabled:bool,cascades:bool,previous_spot:std::cell::Cell<Option<[[f32;4];4]>>,
+    fast:bool,spot_enabled:bool,cascades:bool,previous_spot:std::cell::Cell<Option<[[f32;4];4]>>,
 }
 const SUN_EXTENTS:[f32;3]=[30.,90.,240.];
 const SUN_BUDGETS:[u64;3]=[150_000,150_000,150_000];
@@ -59,7 +59,7 @@ impl Shadow{
         let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("local sun depth"),layout:Some(&pipeline_layout),vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32]}]},
             fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[]}),primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
             depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:wgpu::DepthBiasState{constant:2,slope_scale:1.5,clamp:0.}}),multisample:Default::default(),multiview:None});
-        Self{layout,group,sun,spot,rain,rain_enabled,pipeline,spot_enabled,cascades,previous_spot:std::cell::Cell::new(None)}
+        Self{layout,group,sun,spot,rain,rain_enabled,pipeline,fast:std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1"),spot_enabled,cascades,previous_spot:std::cell::Cell::new(None)}
     }
     pub fn prepare(&self,queue:&wgpu::Queue,eye:Vec3,direction:Vec3,time:f32,enabled:bool)->[Option<Mat4>;3]{
         let dir=direction.normalize_or_zero();
@@ -87,7 +87,7 @@ impl Shadow{
     }
     pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vps:[Option<Mat4>;3],eye:Vec3)->u64{
         vps.into_iter().take(self.sun.layers.len()).enumerate().map(|(i,vp)|{
-            let layer=&self.sun.layers[i];self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,if self.cascades{SUN_BUDGETS[i]}else{450_000})
+            let layer=&self.sun.layers[i];self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,if self.fast{if self.cascades{100_000}else{250_000}}else if self.cascades{SUN_BUDGETS[i]}else{450_000})
         }).sum()
     }
     pub fn rain_pass(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],eye:Vec3,time:f32,wetness:f32)->u64{
@@ -108,7 +108,9 @@ impl Shadow{
         for (_,_,m) in candidates{
             if budget.saturating_sub(triangles)==0{break;}
             let mut bound=false;
-            for range in m.ranges(&frustum,None){
+            let authored=self.fast&&!m.dynamic&&!m.lod.is_empty();
+            let ranges=m.ranges(&frustum,None).take(if authored{0}else{usize::MAX}).chain(super::visibility::shadow_lod_ranges(if authored{&m.lod}else{&[]},&frustum,eye));
+            for range in ranges{
                 let n=u64::from(range.end-range.start)/3;
                 if triangles+n>budget{continue;}
                 if !bound{pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);bound=true;}

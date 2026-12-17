@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, ops::Range};
 const CELL: f32 = 64.;
 const MIN_TRIANGLES: usize = 512;
 const MAX_CHUNKS: usize = 128;
+fn fast_profile()->bool{static FAST:std::sync::OnceLock<bool>=std::sync::OnceLock::new();*FAST.get_or_init(||std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1"))}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bounds { pub center: Vec3, pub radius: f32 }
@@ -69,10 +70,23 @@ pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate
     if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds:indexed_bounds(vertices,&indices[cursor as usize..full_count as usize],bounds),coarse:std::cell::Cell::new(false),impostor:None});}
     out
 }
-fn aggressive_lod()->bool{static VALUE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();*VALUE.get_or_init(||std::env::var("XRAY_AGGRESSIVE_LOD").as_deref()==Ok("1"))}
+fn aggressive_lod()->bool{static VALUE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();*VALUE.get_or_init(||std::env::var("XRAY_AGGRESSIVE_LOD").as_deref()==Ok("1")||fast_profile())}
 fn use_far(bounds:Bounds,eye:Vec3,previous:bool)->bool{
     let threshold=if aggressive_lod(){(bounds.radius*40.).max(45.)}else{(bounds.radius*50.).max(60.)}*if previous{0.90}else{1.10};
     bounds.valid()&&eye.is_finite()&&bounds.center.distance_squared(eye)>threshold.powi(2)
+}
+pub(super) fn shadow_lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Vec3)->impl Iterator<Item=Range<u32>>+'a{
+    // Never replace a shadow caster with a camera-facing impostor.
+    let mut it=draws.iter().filter(move |d|frustum.visible(d.bounds)).map(move |d|{
+        if fast_profile()&&use_far(d.bounds,eye,false){if let Some(far)=&d.far{return far.clone();}}
+        d.near.clone()
+    });
+    let mut pending=None;
+    std::iter::from_fn(move ||{
+        let mut r:Range<u32>=pending.take().or_else(||it.next())?;
+        for next in it.by_ref(){if r.end==next.start{r.end=next.end;}else{pending=Some(next);break;}}
+        Some(r)
+    })
 }
 pub(super) fn lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Option<Vec3>)->impl Iterator<Item=Range<u32>>+'a{
     let mut it=draws.iter().filter(move |d|frustum.visible(d.bounds)&&!eye.zip(d.impostor).is_some_and(|(eye,g)|g.far(eye.to_array()))).map(move |d|{
@@ -97,19 +111,28 @@ pub(super) fn enabled() -> bool {
 /// triangles by centroid cell; bounds contain every referenced vertex, including
 /// triangles crossing cell boundaries. Never reorder transparent or dynamic meshes.
 pub(super) fn partition(vertices: &[Vertex], indices: &mut Vec<u32>) -> Vec<Chunk> {
+    partition_cells(vertices,indices,if fast_profile(){32.}else{CELL})
+}
+fn partition_cells(vertices:&[Vertex],indices:&mut Vec<u32>,mut cell_size:f32)->Vec<Chunk>{
     if indices.len()/3 < MIN_TRIANGLES || indices.len()%3 != 0 || indices.len() > u32::MAX as usize {
         return Vec::new();
     }
     let mut groups = BTreeMap::<[i32;3], Vec<u32>>::new();
+    // Retry larger cells rather than abandoning culling for expansive batches.
+    loop {
+    groups.clear();
     for tri in indices.chunks_exact(3) {
         let Some(a) = vertices.get(tri[0] as usize) else { return Vec::new(); };
         let Some(b) = vertices.get(tri[1] as usize) else { return Vec::new(); };
         let Some(c) = vertices.get(tri[2] as usize) else { return Vec::new(); };
         let p = (Vec3::from_array(a.position) + Vec3::from_array(b.position) + Vec3::from_array(c.position))/3.;
         if !p.is_finite() { return Vec::new(); }
-        let cell = p.to_array().map(|x| (x/CELL).floor() as i32);
+        let cell = p.to_array().map(|x| (x/cell_size).floor() as i32);
         groups.entry(cell).or_default().extend_from_slice(tri);
-        if groups.len() > MAX_CHUNKS { return Vec::new(); }
+        if groups.len() > MAX_CHUNKS { break; }
+    }
+    if groups.len()<=MAX_CHUNKS{break;}
+    cell_size*=2.;if cell_size>256.{return Vec::new();}
     }
     if groups.len() < 2 { return Vec::new(); }
     indices.clear();
@@ -244,10 +267,21 @@ mod tests {
         assert!(partition(&v,&mut small).is_empty()); assert_eq!(small,vec![0,1,2]);
         i[0]=99; let original=i.clone(); assert!(partition(&v,&mut i).is_empty()); assert_eq!(i,original);
     }
+    #[test] fn adaptive_cells_retain_large_batches(){
+        let mut v=Vec::new();let mut i=Vec::new();
+        for n in 0..129{for _ in 0..4{let a=v.len() as u32;let x=n as f32*128.;v.extend([vertex(x,0.,0.),vertex(x+1.,0.,0.),vertex(x,1.,0.)]);i.extend([a,a+1,a+2]);}}
+        let original=i.clone();let chunks=partition_cells(&v,&mut i,64.);
+        assert_eq!(chunks.len(),65);assert_eq!(i,original);
+    }
+    #[test] fn shadow_ranges_preserve_full_geometry_without_far_indices(){
+        let d=LodDraw{near:0..3,far:None,bounds:b(0.,0.5),coarse:std::cell::Cell::new(false),impostor:None};
+        let f=Frustum::new(Mat4::IDENTITY);
+        assert_eq!(shadow_lod_ranges(&[d],&f,Vec3::new(0.,0.,200.)).collect::<Vec<_>>(),vec![0..3]);
+    }
     #[test] fn excessive_cell_count_falls_back_without_reordering() {
         let mut v=Vec::new(); let mut i=Vec::new();
         for n in 0..129 { for _ in 0..4 { let a=v.len() as u32;
-            v.extend([vertex(n as f32*128.,0.,0.),vertex(n as f32*128.+1.,0.,0.),vertex(n as f32*128.,1.,0.)]);
+            v.extend([vertex(n as f32*512.,0.,0.),vertex(n as f32*512.+1.,0.,0.),vertex(n as f32*512.,1.,0.)]);
             i.extend([a,a+1,a+2]);
         }}
         let original=i.clone(); assert!(partition(&v,&mut i).is_empty()); assert_eq!(i,original);

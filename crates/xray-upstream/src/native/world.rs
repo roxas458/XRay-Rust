@@ -77,7 +77,7 @@ impl Installation {
             match self.read(&hom_path,16*1024*1024).and_then(|b|xrf_level::LevelHomFile::read_from_bytes(b).map_err(err)){
                 Ok(h)=>{
                     let valid=h.polygons.iter().filter(|p|p.vertices.iter().all(|v|[v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<1.0e6))).count();
-                    if h.version==0&&h.polygons.len()<=32768&&std::env::var("XRAY_HOM_CULL").as_deref()==Ok("1"){
+                    if h.version==0&&h.polygons.len()<=32768&&(match std::env::var("XRAY_HOM_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}){
                         // Flag zero is not assumed to be two-sided: the runtime
                         // only considers explicitly flagged double-sided polygons.
                         hom=h.polygons.iter().filter(|p|p.flags==1&&p.vertices.iter().all(|v|[v.x,v.y,v.z].iter().all(|x|x.is_finite()&&x.abs()<1.0e6))).map(|p|p.vertices.map(|v|[v.x,v.y,v.z])).collect();

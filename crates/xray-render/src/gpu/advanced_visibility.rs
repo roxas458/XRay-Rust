@@ -33,7 +33,7 @@ pub(super) fn portal_window(p:&Portal,vp:Mat4,eye:Vec3)->Option<Aperture>{
     }
     Aperture{min:(lo-Vec2::splat(EPS)).to_array(),max:(hi+Vec2::splat(EPS)).to_array()}.intersect(Aperture::FULL)
 }
-struct Occluder{p:[Vec2;3],depth:f32,area:f32}
+struct Occluder{p:[Vec2;3],depth:f32,area:f32,edges:[(Vec2,f32);3]}
 fn cross(a:Vec2,b:Vec2)->f32{a.x*b.y-a.y*b.x}
 impl Occluder{
     fn new(vp:Mat4,triangle:[[f32;3];3])->Option<Self>{
@@ -41,14 +41,15 @@ impl Occluder{
         let [a,b,c]=[project(vp,a)?,project(vp,b)?,project(vp,c)?];
         let depth=a.z.max(b.z).max(c.z);if depth>=1.{return None;}
         let p=[a.truncate(),b.truncate(),c.truncate()];
+        if p.iter().all(|p|p.x< -1.)||p.iter().all(|p|p.x>1.)||p.iter().all(|p|p.y< -1.)||p.iter().all(|p|p.y>1.){return None;}
         let area=cross(p[1]-p[0],p[2]-p[0]).abs();
         if !area.is_finite()||area<0.005{return None;}
-        Some(Self{p,depth,area})
+        let sign=cross(p[1]-p[0],p[2]-p[0]).signum();
+        let edges=std::array::from_fn(|i|{let a=p[i];let d=p[(i+1)%3]-a;let n=Vec2::new(-d.y,d.x)*sign;let k=-n.dot(a)-EPS*d.length();(n,k)});
+        Some(Self{p,depth,area,edges})
     }
     fn covers(&self,q:Vec2)->bool{
-        let [a,b,c]=self.p;
-        let sign=cross(b-a,c-a).signum();
-        [(a,b),(b,c),(c,a)].into_iter().all(|(a,b)|cross(b-a,q-a)*sign>EPS*(b-a).length())
+        self.edges.iter().all(|(n,k)|n.dot(q)+*k>0.000001)
     }
 }
 pub(super) struct HomFrame{vp:Mat4,occluders:Vec<Occluder>,depth:Option<TileDepth>}
@@ -114,6 +115,7 @@ impl TileDepth{
 #[cfg(test)]mod tests{
     use super::*;
     fn frame()->HomFrame{HomFrame::new(Mat4::IDENTITY,&[[[-1.,-1.,0.2],[1.,-1.,0.2],[0.,1.,0.2]]])}
+    #[test]fn offscreen_occluders_are_rejected(){assert!(Occluder::new(Mat4::IDENTITY,[[2.,0.,0.2],[3.,0.,0.2],[2.,1.,0.2]]).is_none());}
     #[test]fn full_coverage_and_depth_required(){let f=frame();assert!(f.occluded(Bounds{center:Vec3::new(0.,0.,0.7),radius:0.05}));assert!(!f.occluded(Bounds{center:Vec3::new(0.,0.,0.1),radius:0.05}));assert!(!f.occluded(Bounds{center:Vec3::new(0.9,0.9,0.7),radius:0.05}));}
     #[test]fn near_crossing_and_empty_are_visible(){let f=frame();assert!(!f.occluded(Bounds{center:Vec3::new(0.,0.,0.02),radius:0.05}));assert!(!HomFrame::new(Mat4::IDENTITY,&[]).occluded(Bounds{center:Vec3::new(0.,0.,0.7),radius:0.05}));}
     #[test]fn tile_union_respects_gaps_and_far_depth(){

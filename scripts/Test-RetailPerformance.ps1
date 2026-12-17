@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Game,
     [Parameter(Mandatory=$true)][string]$Cycle,
-    [ValidateSet('baseline','portal','hom','impostor','archive','ramstream','no-lod','no-spatial')][string]$Mode = 'baseline',
+    [ValidateSet('baseline','portal','hom','impostor','archive','ramstream','no-lod','no-spatial','fast')][string]$Mode = 'baseline',
     [ValidateSet('low','medium','high')][string]$Quality = 'low',
     [string]$Executable = (Join-Path $PSScriptRoot '..\xray-rust.exe'),
     [string]$Output = (Join-Path (Get-Location) 'retail-performance'),
@@ -22,12 +22,13 @@ $stdout = Join-Path $dir 'stdout.log'
 $stderr = Join-Path $dir 'stderr.log'
 $save = Join-Path $dir 'benchmark.xrsave'
 $flags = @{
-    XRAY_MT_LOD='0'; XRAY_HOM_CULL='0'; XRAY_PORTAL_CULL='0'
+    XRAY_FAST_RENDER='0'; XRAY_MT_LOD='0'; XRAY_HOM_CULL='0'; XRAY_PORTAL_CULL='0'
     XRAY_ARCHIVE_STREAM='0'; XRAY_TEXTURE_STREAM='0'
     XRAY_AUTHORED_LOD='1'; XRAY_SPATIAL_CULL='1'
     XRAY_GPU_TIMING=$(if ($NoGpuTiming) {'0'} else {'1'})
 }
 switch ($Mode) {
+    fast {$flags.XRAY_FAST_RENDER='1';$flags.XRAY_PORTAL_CULL='1';$flags.XRAY_HOM_CULL='1'}
     portal {$flags.XRAY_PORTAL_CULL='1'}
     hom {$flags.XRAY_HOM_CULL='1'}
     impostor {$flags.XRAY_MT_LOD='1'}

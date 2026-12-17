@@ -268,16 +268,18 @@ impl LivePreview{
                 }
                 visual.blend.marker=Some((sample.clone(),seconds));
             }else{visual.blend.marker=None;}
-            let fresh=visual.blend.last.is_none();
+            let fresh=visual.blend.last.as_ref().is_none_or(|last|last.key!=sample.key);
             let alpha=visual.blend.update(&sample,elapsed);
             // Do not skip uploads during the short transition.
             let observer_distance=xray_alife::distance(a.position,observer);
-            let far=observer_distance>55.;
+            static FAST:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+            let fast=*FAST.get_or_init(||std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1"));
+            let far=observer_distance>(if fast{35.}else{55.});
             let channel_transition=visual.blend.channels.active()||matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
             // Never retain a hidden slot or outdated world transform on reassignment.
-            let stable=!fresh&&alpha>=1.&&!channel_transition&&named_key_is_locomotion(&sample)&&same_yaw(visual.blend.last_uploaded_yaw,a.yaw)&&meshes.get(visual.first).is_some_and(|m|!m.hidden&&(m.center-Vec3::from_array(feet)).length_squared()<0.0001);
+            let stable=!fresh&&alpha>=1.&&!channel_transition&&(named_key_is_locomotion(&sample)||sample.wrap)&&same_yaw(visual.blend.last_uploaded_yaw,a.yaw)&&meshes.get(visual.first).is_some_and(|m|!m.hidden&&(m.center-Vec3::from_array(feet)).length_squared()<0.0001);
             let idle=a.motion==Motion::Idle;
-            let skip=if observer_distance>110.{skip_pose_at_rate(true,idle,stable,visual.elapsed,elapsed,5.)}else{skip_far_pose(far,idle,stable,visual.elapsed,elapsed)};
+            let skip=if observer_distance>(if fast{80.}else{110.}){skip_pose_at_rate(true,idle,stable,visual.elapsed,elapsed,5.)}else{skip_far_pose(far,idle,stable,visual.elapsed,elapsed)};
             if skip{continue;}
             visual.blend.last_uploaded_yaw=Some(a.yaw);
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
