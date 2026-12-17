@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
+            let scene=Scene{impostors:Default::default(),impostor_meshes:Default::default(),archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -482,6 +482,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
             let mut light_bytes=0usize;
             let mut parts=Vec::new();let mut terrain_uv=BTreeMap::<usize,([f32;2],[f32;2])>::new();
+            let impostor_children=world.impostors.iter().flat_map(|g|g.children.iter().map(move |&id|(id,g.id))).collect::<BTreeMap<_,_>>();
             for entry in world.meshes{
                 let s=&world.surfaces[entry.surface];
                 let light=if let Some(path)=&s.lightmap {
@@ -505,7 +506,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     Vertex{position,uv,light}
                 }).collect();
                 let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
-                parts.push(Part{sectors:entry.sectors,vertices,indices:m.indices,far_indices:entry.far_indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
+                parts.push(Part{impostor:impostor_children.get(&entry.visual_id).copied(),sectors:entry.sectors,vertices,indices:m.indices,far_indices:entry.far_indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
             for (id,(min,max)) in terrain_uv{println!("XRAY_TERRAIN_UV: surface={id}; min={min:?}; max={max:?}");}
@@ -542,6 +543,24 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            let mut impostor_bytes=0usize;
+            for g in world.impostors{
+                if scene.meshes.len()>=4096{break;}
+                let Ok(texture)=read(&g.texture).and_then(|t|shrink(t,quality.side()))else{continue;};
+                if texture.rgba.chunks_exact(4).all(|p|p[3]>=250){continue;}
+                let vertices=g.positions.into_iter().zip(g.uv).zip(g.light).map(|((position,uv),(hemi,sun))|Vertex{position,uv,light:pack_baked_light(0.15+0.85*f32::from(hemi)/255.,f32::from(sun)/255.)}).collect::<Vec<_>>();
+                let indices=(0..8u32).flat_map(|i|{let a=i*4;[a,a+1,a+2,a,a+2,a+3]}).collect::<Vec<_>>();
+                let cost=vertices.len()*std::mem::size_of::<Vertex>()+indices.len()*4+texture.rgba.len();
+                if cost>scene.remaining_bytes()||impostor_bytes+cost>8*1024*1024{continue;}
+                let name=format!("mt_lod:{}",g.id);
+                let mesh=xray_rust::render::Mesh{vertices,indices,material:xray_rust::render::Material{name:name.clone(),texture,mode:DrawMode::Cutout(96)}};
+                if mesh.validate().is_err(){continue;}
+                scene.impostors.insert(g.id,xray_rust::render::impostor::Group{center:g.center,radius:g.radius,normals:g.normals});
+                scene.impostor_meshes.insert(scene.meshes.len(),g.id);
+                scene.surface_properties.insert(name,xray_rust::render::SurfaceProperties{clamped:true,shadowless:true,emission:0});
+                scene.meshes.push(mesh);impostor_bytes+=cost;
+            }
+            println!("XRAY_MT_LOD: groups={}; bytes={impostor_bytes}",scene.impostors.len());
             if world.hom.len().saturating_mul(36)<=scene.remaining_bytes(){scene.hom=world.hom;}
             scene.topology=world.portals.and_then(|portals|xray_rust::render::portal::Topology::new(world.sector_count,portals.into_iter().map(|p|xray_rust::render::portal::Portal{sectors:p.sectors,vertices:p.vertices}).collect()));
             if std::env::var("XRAY_ARCHIVE_STREAM").as_deref()==Ok("1"){

@@ -21,10 +21,11 @@ pub struct Surface {
     pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
     pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub terrain_scale:f32, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
-pub struct WorldMesh { pub sectors:Vec<u16>,pub far_indices:Option<Vec<u32>>,pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
+pub struct WorldMesh { pub visual_id:u32,pub sectors:Vec<u16>,pub far_indices:Option<Vec<u32>>,pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
 pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
 pub struct PortalRecord{pub sectors:[u16;2],pub vertices:Vec<[f32;3]>}
-pub struct World { pub hom:Vec<[[f32;3];3]>,pub sector_count:usize,pub portals:Option<Vec<PortalRecord>>,pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
+pub struct WorldImpostor{pub id:u32,pub children:Vec<u32>,pub positions:Vec<[f32;3]>,pub uv:Vec<[f32;2]>,pub light:Vec<(u8,u8)>,pub normals:[[f32;3];8],pub texture:String,pub center:[f32;3],pub radius:f32}
+pub struct World { pub impostors:Vec<WorldImpostor>,pub hom:Vec<[[f32;3];3]>,pub sector_count:usize,pub portals:Option<Vec<PortalRecord>>,pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
 
 fn level_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 80 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -183,7 +184,7 @@ impl Installation {
                         Some(run.into_iter().map(u32::from).collect::<Vec<_>>())
                     })
                 }else{None};
-                Ok(WorldMesh{sectors:if portal_records.is_some(){std::mem::take(&mut visual_sectors[id])}else{Vec::new()},far_indices,mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv,vertex_light})
+                Ok(WorldMesh{visual_id:id as u32,sectors:if portal_records.is_some(){std::mem::take(&mut visual_sectors[id])}else{Vec::new()},far_indices,mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv,vertex_light})
             })();
             match result{
                 Ok(mesh)=>{
@@ -198,7 +199,47 @@ impl Installation {
             }
         }
         if meshes.is_empty(){return Err("no supported world geometry".into());}
-        Ok(World{hom,sector_count,portals:portal_records,meshes,surfaces,stats,lights})
+        let mut impostors=Vec::new();
+        if std::env::var("XRAY_MT_LOD").as_deref()==Ok("1"){
+            let loaded=meshes.iter().map(|m|(m.visual_id,m)).collect::<BTreeMap<_,_>>();
+            let mut claimed=std::collections::BTreeSet::new();
+            for (id,v) in visuals.visuals.iter().enumerate(){
+                if impostors.len()>=128{break;}
+                let Some(Ok(lod))=&v.lod else{continue;};
+                if v.geometry.is_some()||v.children.is_empty(){continue;}
+                let mut pending=v.children.clone();let mut seen=std::collections::BTreeSet::new();let mut children=Vec::new();let mut valid=true;
+                while let Some(child)=pending.pop(){
+                    if !seen.insert(child){continue;}
+                    if seen.len()>4096{valid=false;break;}
+                    let Some(c)=visuals.visuals.get(child as usize)else{valid=false;break;};
+                    if c.lod.is_some(){valid=false;break;}
+                    if c.geometry.is_some(){
+                        let Some(m)=loaded.get(&child)else{valid=false;break;};
+                        if c.tree.is_none()||surfaces[m.surface].mode>1||claimed.contains(&child){valid=false;break;}
+                        children.push(child);
+                    }
+                    pending.extend(c.children.iter().copied());
+                }
+                if !valid||children.is_empty(){continue;}
+                let reference=v.texture.as_ref().map(|t|t.texture_name.as_str()).filter(|s|!s.is_empty()).or_else(||match shaders.entries.get(usize::from(v.header.shader_id)){Some(LevelShaderEntry::Reference(r))=>r.textures.first().map(String::as_str),_=>None});
+                let Some(texture)=reference.and_then(|s|scope.locate_texture(&self.search,s))else{continue;};
+                let mut positions=Vec::with_capacity(32);let mut uv=Vec::with_capacity(32);let mut light=Vec::with_capacity(32);
+                let normals=std::array::from_fn(|i|{let n=lod.facets[i].get_normal();[n.x,n.y,n.z]});
+                for facet in &lod.facets{for corner in &facet.vertices{
+                    positions.push([corner.position.x,corner.position.y,corner.position.z]);uv.push([corner.texture_coordinate.x,corner.texture_coordinate.y]);light.push(((corner.rgb_hemi>>24) as u8,corner.sun));
+                }}
+                if positions.iter().flatten().chain(uv.iter().flatten()).chain(normals.iter().flatten()).any(|x|!x.is_finite()||x.abs()>1.0e6)||normals.iter().any(|n|n.iter().map(|x|x*x).sum::<f32>()<0.5){continue;}
+                let mut lo=[f32::INFINITY;3];let mut hi=[f32::NEG_INFINITY;3];
+                for p in positions.iter().chain(children.iter().flat_map(|id|loaded[id].mesh.positions.iter())){for k in 0..3{lo[k]=lo[k].min(p[k]);hi[k]=hi[k].max(p[k]);}}
+                let center=std::array::from_fn(|k|(lo[k]+hi[k])*0.5);
+                let radius=(0..3).map(|k|(hi[k]-lo[k]).powi(2)).sum::<f32>().sqrt()*0.5;
+                if !radius.is_finite()||radius<=0.||radius>100.{continue;}
+                claimed.extend(children.iter().copied());
+                impostors.push(WorldImpostor{id:id as u32,children,positions,uv,light,normals,texture,center,radius});
+            }
+        }
+        println!("XRAY_MT_LOD_IMPORT: accepted={}",impostors.len());
+        Ok(World{impostors,hom,sector_count,portals:portal_records,meshes,surfaces,stats,lights})
     }
 }
 /// Audit original sector roots and reciprocal portal references without hiding geometry.

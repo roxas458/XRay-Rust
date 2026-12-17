@@ -44,7 +44,7 @@ impl GrassStream{
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
             triangles+=index_data.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
-            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:false,shadowless:false,center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None});
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:false,shadowless:false,center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None});
         }
         meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
         self.textures.retain(|_,texture|Arc::strong_count(texture)>1);

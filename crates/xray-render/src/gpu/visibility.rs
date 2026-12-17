@@ -44,19 +44,20 @@ impl Frustum {
 pub(super) struct Chunk { range: Range<u32>, bounds: Bounds }
 
 /// Camera-only authored LOD ranges; full-detail gaps stay intact.
-pub(super) struct LodDraw{near:Range<u32>,far:Option<Range<u32>>,bounds:Bounds,coarse:std::cell::Cell<bool>}
-pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate::LodSpan>,bounds:Bounds)->Vec<LodDraw>{
+pub(super) struct LodDraw{near:Range<u32>,far:Option<Range<u32>>,bounds:Bounds,coarse:std::cell::Cell<bool>,impostor:Option<crate::impostor::Group>}
+pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate::LodSpan>,bounds:Bounds,groups:&BTreeMap<u32,crate::impostor::Group>)->Vec<LodDraw>{
     let full_count=indices.len() as u32;let mut cursor=0;let mut out=Vec::new();
     for span in spans{
-        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds,coarse:std::cell::Cell::new(false)});}
+        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds,coarse:std::cell::Cell::new(false),impostor:None});}
         let mut min=Vec3::splat(f32::INFINITY);let mut max=Vec3::splat(f32::NEG_INFINITY);
         for &i in indices[span.near.start as usize..span.near.end as usize].iter().chain(span.far.iter()){
             let p=Vec3::from_array(vertices[i as usize].position);min=min.min(p);max=max.max(p);
         }
         let start=indices.len() as u32;indices.extend(span.far);
-        cursor=span.near.end;out.push(LodDraw{near:span.near,far:Some(start..indices.len() as u32),bounds:Bounds::extents(min,max),coarse:std::cell::Cell::new(false)});
+        let far=(start<indices.len() as u32).then_some(start..indices.len() as u32);
+        cursor=span.near.end;out.push(LodDraw{near:span.near,far,bounds:Bounds::extents(min,max),coarse:std::cell::Cell::new(false),impostor:span.impostor.and_then(|id|groups.get(&id).copied())});
     }
-    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds,coarse:std::cell::Cell::new(false)});}
+    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds,coarse:std::cell::Cell::new(false),impostor:None});}
     out
 }
 fn use_far(bounds:Bounds,eye:Vec3,previous:bool)->bool{
@@ -64,7 +65,7 @@ fn use_far(bounds:Bounds,eye:Vec3,previous:bool)->bool{
     bounds.valid()&&eye.is_finite()&&bounds.center.distance_squared(eye)>threshold.powi(2)
 }
 pub(super) fn lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Option<Vec3>)->impl Iterator<Item=Range<u32>>+'a{
-    let mut it=draws.iter().filter(move |d|frustum.visible(d.bounds)).map(move |d|{
+    let mut it=draws.iter().filter(move |d|frustum.visible(d.bounds)&&!eye.zip(d.impostor).is_some_and(|(eye,g)|g.far(eye.to_array()))).map(move |d|{
         if let (Some(eye),Some(far))=(eye,&d.far){
             let coarse=use_far(d.bounds,eye,d.coarse.get());d.coarse.set(coarse);
             if coarse{return far.clone();}
@@ -152,8 +153,8 @@ mod tests {
         let vertices=vec![vertex(0.,0.,0.5),vertex(0.1,0.,0.5),vertex(0.,0.1,0.5)];
         let mut indices=vec![0,1,2,0,2,1,0,1,2];
         let bounds=Bounds::from_vertices(&vertices);
-        let spans=vec![crate::LodSpan{near:0..6,far:vec![0,1,2]}];
-        let draws=build_lod(&vertices,&mut indices,spans,bounds);let f=Frustum::new(Mat4::IDENTITY);
+        let spans=vec![crate::LodSpan{near:0..6,far:vec![0,1,2],impostor:None}];
+        let draws=build_lod(&vertices,&mut indices,spans,bounds,&BTreeMap::new());let f=Frustum::new(Mat4::IDENTITY);
         assert_eq!(&indices[..9],&[0,1,2,0,2,1,0,1,2]);
         assert_eq!(lod_ranges(&draws,&f,Some(Vec3::ZERO)).collect::<Vec<_>>(),vec![0..9]);
         assert_eq!(lod_ranges(&draws,&f,Some(Vec3::new(0.,0.,200.))).collect::<Vec<_>>(),vec![9..12,6..9]);

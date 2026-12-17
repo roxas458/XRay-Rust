@@ -26,14 +26,15 @@ mod reflection;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,impostor:Option<crate::impostor::Group>,
 }
 impl GpuMesh {
     fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum,eye:Option<Vec3>)->impl Iterator<Item=std::ops::Range<u32>>+'a {
         let authored=!self.lod.is_empty()&&!self.dynamic;
-        let normal=visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count).take(if authored{0}else{usize::MAX});
+        let facet=self.impostor.zip(eye).filter(|(g,e)|g.far(e.to_array())).map(|(g,e)|{let i=g.facet(e.to_array())*6;i..i+6});
+        let normal=visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count).take(if authored||self.impostor.is_some(){0}else{usize::MAX});
         let draws=if authored{self.lod.as_slice()}else{&[]};
-        normal.chain(visibility::lod_ranges(draws,frustum,eye))
+        normal.chain(visibility::lod_ranges(draws,frustum,eye)).chain(facet)
     }
 }
 struct State {
@@ -190,15 +191,16 @@ impl State {
             let mut index_data=m.indices;
             let count=index_data.len() as u32;
             let bounds=visibility::Bounds::from_vertices(&m.vertices);
-            let lod=if lod_enabled&&!dynamic&&!transparent{scene.lod.remove(&meshes.len()).map_or_else(Vec::new,|spans|visibility::build_lod(&m.vertices,&mut index_data,spans,bounds))}else{Vec::new()};
+            let impostor=scene.impostor_meshes.get(&meshes.len()).and_then(|id|scene.impostors.get(id)).copied();
+            let lod=if !dynamic&&!transparent&&(lod_enabled||!scene.impostors.is_empty()){scene.lod.remove(&meshes.len()).map_or_else(Vec::new,|mut spans|{if !lod_enabled{for span in &mut spans{span.far.clear();}}visibility::build_lod(&m.vertices,&mut index_data,spans,bounds,&scene.impostors)})}else{Vec::new()};
             payload.indices+=(index_data.len()-count as usize) as u64*4;
-            let spatial=if spatial_enabled&&!dynamic&&!transparent&&lod.is_empty(){visibility::partition(&m.vertices,&mut index_data)}else{Vec::new()};
+            let spatial=if spatial_enabled&&!dynamic&&!transparent&&lod.is_empty()&&impostor.is_none(){visibility::partition(&m.vertices,&mut index_data)}else{Vec::new()};
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
             let sectors=scene.mesh_sectors.remove(&meshes.len()).unwrap_or_default();
             let archive_path=scene.archive.as_ref().and_then(|a|a.path(&m.material.name)).map(str::to_owned);
             let stream=source.map(|source|streaming::Entry::new(source,archive_path,texture.clone(),properties.clamped));
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream});
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor});
         }
         println!("XRAY_SPATIAL: enabled={spatial_enabled}; partitioned_meshes={}; chunks={}",meshes.iter().filter(|m|!m.spatial.is_empty()).count(),meshes.iter().map(|m|m.spatial.len()).sum::<usize>());
         println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());
@@ -492,7 +494,7 @@ pub struct DeferredLoader{
 enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
-    run_mode_inner(Scene{archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+    run_mode_inner(Scene{impostors:Default::default(),impostor_meshes:Default::default(),archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)

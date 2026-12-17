@@ -52,8 +52,8 @@ impl SurfaceProperties{
 }
 pub struct DetailTexture{pub texture:std::sync::Arc<Texture>,pub scale:f32}
 /// A full-detail index span and an authored alternative using the same vertices.
-pub struct LodSpan{pub near:std::ops::Range<u32>,pub far:Vec<u32>}
-pub struct Scene { pub archive:Option<archive::Client>,pub hom:Vec<[[f32;3];3]>,pub topology:Option<portal::Topology>,pub mesh_sectors:std::collections::BTreeMap<usize,Vec<u16>>,pub lod:std::collections::BTreeMap<usize,Vec<LodSpan>>,pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties>,pub lights:Vec<lighting::LocalLight>,pub detail_maps:std::collections::BTreeMap<String,DetailTexture>,pub height_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>> }
+pub struct LodSpan{pub near:std::ops::Range<u32>,pub far:Vec<u32>,pub impostor:Option<u32>}
+pub struct Scene { pub impostors:std::collections::BTreeMap<u32,impostor::Group>,pub impostor_meshes:std::collections::BTreeMap<usize,u32>,pub archive:Option<archive::Client>,pub hom:Vec<[[f32;3];3]>,pub topology:Option<portal::Topology>,pub mesh_sectors:std::collections::BTreeMap<usize,Vec<u16>>,pub lod:std::collections::BTreeMap<usize,Vec<LodSpan>>,pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties>,pub lights:Vec<lighting::LocalLight>,pub detail_maps:std::collections::BTreeMap<String,DetailTexture>,pub height_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>> }
 impl Scene {
     pub fn estimated_bytes(&self)->usize{
         self.meshes.iter().fold(self.hom.len().saturating_mul(36).saturating_add(self.lod_bytes()).saturating_add(self.normal_bytes()).saturating_add(self.detail_bytes()).saturating_add(self.height_bytes()).saturating_add(self.lights.len()*std::mem::size_of::<lighting::LocalLight>()),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
@@ -83,7 +83,7 @@ impl Scene {
         for (&id,spans) in &self.lod{
             let m=self.meshes.get(id).ok_or("invalid LOD mesh")?;let mut end=0;
             for span in spans{
-                if span.near.start<end||span.near.end<=span.near.start||span.near.end as usize>m.indices.len()||span.near.start%3!=0||span.near.end%3!=0||span.far.is_empty()||span.far.len()%3!=0||span.far.len()>=(span.near.end-span.near.start) as usize||span.far.iter().any(|&i|i as usize>=m.vertices.len())||m.material.mode.transparent(){return Err("invalid LOD span".into());}
+                if span.near.start<end||span.near.end<=span.near.start||span.near.end as usize>m.indices.len()||span.near.start%3!=0||span.near.end%3!=0||(span.far.is_empty()&&span.impostor.is_none())||span.far.len()%3!=0||span.far.len()>=(span.near.end-span.near.start) as usize||span.far.iter().any(|&i|i as usize>=m.vertices.len())||m.material.mode.transparent(){return Err("invalid LOD span".into());}
                 end=span.near.end;
             }
         }
@@ -100,7 +100,7 @@ impl Scene {
         Ok((center,radius.max(0.01)))
     }
     pub fn demo() -> Self {
-        Self { archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default(),meshes:vec![Mesh { vertices:vec![
+        Self { impostors:Default::default(),impostor_meshes:Default::default(),archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default(),meshes:vec![Mesh { vertices:vec![
             Vertex{position:[-1.,-1.,0.],uv:[0.,1.],light:1.},Vertex{position:[1.,-1.,0.],uv:[1.,1.],light:1.},
             Vertex{position:[0.,1.,0.],uv:[0.5,0.],light:1.},Vertex{position:[0.,0.,1.],uv:[0.5,0.5],light:1.}],
             indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
@@ -114,13 +114,14 @@ mod tests {
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
     #[test] fn bad_texture(){assert!(Texture{width:u32::MAX,height:u32::MAX,rgba:vec![]}.validate().is_err());}
-    #[test] fn empty_scene(){assert!(Scene{archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()}.bounds().is_err());}
+    #[test] fn empty_scene(){assert!(Scene{impostors:Default::default(),impostor_meshes:Default::default(),archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()}.bounds().is_err());}
     #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
 }
 
 pub mod world;
 pub mod portal;
 pub mod archive;
+pub mod impostor;
 pub mod normal;
 pub mod pbr;
 #[cfg(feature="gpu")]
@@ -135,7 +136,7 @@ mod budget_tests{
     #[test]fn height_budget_counts_shared_texture_once(){let mut s=Scene::demo();let t=std::sync::Arc::new(Texture::white());let before=s.estimated_bytes();s.height_maps.insert("a".into(),t.clone());s.height_maps.insert("b".into(),t);assert_eq!(s.estimated_bytes(),before+4);}
     #[test]fn detail_budget_counts_shared_texture_once(){let mut s=Scene::demo();let t=std::sync::Arc::new(Texture::white());let before=s.estimated_bytes();for name in ["a","b"]{s.detail_maps.insert(name.into(),DetailTexture{texture:t.clone(),scale:4.});}assert_eq!(s.estimated_bytes(),before+4);s.detail_maps.get_mut("a").unwrap().scale=f32::NAN;assert!(s.bounds().is_err());}
     #[test]fn shared_normals_count_once(){let mut s=Scene::demo();let n=std::sync::Arc::new(crate::normal::flat());let b=s.estimated_bytes();s.normal_maps.insert("a".into(),n.clone());s.normal_maps.insert("b".into(),n);assert_eq!(s.estimated_bytes(),b+4);}
-    #[test]fn lod_budget_and_validation(){let mut s=Scene::demo();let before=s.estimated_bytes();s.lod.insert(0,vec![LodSpan{near:0..6,far:vec![0,1,2]}]);assert_eq!(s.estimated_bytes(),before+12);assert!(s.bounds().is_ok());s.lod.get_mut(&0).unwrap()[0].far[0]=99;assert!(s.bounds().is_err());}
+    #[test]fn lod_budget_and_validation(){let mut s=Scene::demo();let before=s.estimated_bytes();s.lod.insert(0,vec![LodSpan{near:0..6,far:vec![0,1,2],impostor:None}]);assert_eq!(s.estimated_bytes(),before+12);assert!(s.bounds().is_ok());s.lod.get_mut(&0).unwrap()[0].far[0]=99;assert!(s.bounds().is_err());}
     #[test]fn remaining_scene_budget(){let s=Scene::demo();assert_eq!(s.estimated_bytes()+s.remaining_bytes(),SCENE_BUDGET);}
 }
 
