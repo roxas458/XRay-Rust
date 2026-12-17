@@ -515,7 +515,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                 report(0.96,"GPU resources");
                                 let settings=state.ui.as_ref().map(|u|u.panels.settings.clone()).unwrap_or_default();
                                 let graphics=state.ui.as_ref().map(|u|u.panels.graphics.clone()).unwrap_or_else(xray_ui::preferences::Graphics::from_environment);
-                                apply_graphics(&graphics);
+                                if state.ui.as_ref().is_some_and(|u|u.has_preferences()){apply_graphics(&graphics);}
                                 // Release the menu device, media workers and surface before creating the world renderer.
                                 drop(state_slot.take());
                                 let PreparedSession{scene,session,doors,live,inventory,environment,config}=prepared;

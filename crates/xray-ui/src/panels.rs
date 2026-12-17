@@ -169,7 +169,8 @@ impl Panels{
                     ui.heading(if load{tr("Load game","Загрузка игры")}else{tr("Save game","Сохранение игры")});
                     for (slot,label) in m.save_labels.iter().enumerate(){ui.selectable_value(&mut self.slot,slot,format!("{} · {}",slot+1,label.as_deref().unwrap_or(tr("Empty slot","Пустой слот"))));}
                     let occupied=m.save_labels.get(self.slot).is_some_and(Option::is_some);
-                    if !load{ui.text_edit_singleline(&mut self.save_name);}
+                    if load{if let Some(t)=self.thumbnails.get(&self.slot){ui.image((t.id(),egui::vec2(128.,128.)));}}
+                    if !load{ui.add(egui::TextEdit::singleline(&mut self.save_name).char_limit(64));}
                     if ui.add_enabled(!load||occupied,egui::Button::new(if load{tr("Load","Загрузить")}else if self.overwrite==Some(self.slot){tr("Confirm overwrite","Подтвердить перезапись")}else{tr("Save","Сохранить")})).clicked(){if load{a.push(Action::Load(self.slot));}else if let Some(action)=self.request_save(occupied){a.push(action);}}
                     if ui.button(tr("Cancel","Отмена")).clicked(){self.screen=self.back;}
                 },Screen::Difficulty=>{

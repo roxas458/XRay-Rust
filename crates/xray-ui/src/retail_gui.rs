@@ -131,6 +131,70 @@ impl Skin{
             }
         }
     }
+    fn dialog_button(&self,ui:&mut egui::Ui,l:&Layout,name:&str,rect:egui::Rect,caption:&str,enabled:bool,selected:bool)->bool{
+        let response=ui.interact(rect,ui.id().with(("retail_dialog",name)),Sense::click());
+        let hot=enabled&&(response.hovered()||selected||response.has_focus());
+        let tint=if !enabled{Color32::from_gray(100)}else if response.is_pointer_button_down_on(){Color32::from_gray(170)}else if hot{Color32::WHITE}else{Color32::from_gray(210)};
+        if let Some((tex,uv))=l.pictures.iter().find(|p|p.name==name).and_then(|p|self.picture(p)){ui.painter().image(tex.id(),rect,uv,tint);}
+        else{ui.painter().rect_filled(rect,1.,if hot{Color32::from_rgb(63,66,50)}else{Color32::from_rgb(36,39,33)});ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(90)));}
+        let color=if enabled{Color32::LIGHT_GRAY}else{Color32::GRAY};
+        let size=(rect.height()*0.72).clamp(10.,28.);
+        if !self.bitmap_caption_for(ui.painter(),rect.center(),caption,size,color,Some("letterica18")){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,FontId::proportional(size),color);}
+        enabled&&response.clicked()
+    }
+    pub fn dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
+        let screen=p.screen;
+        let name=match screen{Screen::Settings=>"ui_mm_opt",Screen::Save=>"ui_mm_save_dlg",Screen::Load=>"ui_mm_load_dlg",_=>return None};
+        let canvas=ctx.screen_rect();let l=self.layout(name,canvas)?;
+        let is_settings=screen==Screen::Settings;
+        let is_load=screen==Screen::Load;
+        if !l.pictures.iter().any(|pic|l.within(pic,"background")&&self.picture(pic).is_some()){return None;}
+        if is_settings{l.anchor("dialog")?;l.dialog_anchor("btn_accept")?;l.dialog_anchor("btn_cancel")?;l.dialog_anchor("tab_size")?;}else{l.anchor("form")?;l.anchor("list")?;l.anchor("btn_cancel")?;l.anchor(if is_load{"btn_load"}else{"btn_save"})?;}
+        let wide=l.source.contains("_16.xml");
+        let canvas=if !wide&&canvas.width()/canvas.height().max(1.)>1.45{egui::Rect::from_center_size(canvas.center(),Vec2::new((canvas.height()*4./3.).min(canvas.width()),canvas.height()))}else{canvas};
+        let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
+        let mut actions=Vec::new();
+        let loc=|id:&str,default:&str|strings.get(id).cloned().unwrap_or_else(||default.to_owned());
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
+            for pic in l.pictures.iter().filter(|pic|l.within(pic,"background")||if is_settings{l.within(pic,"dialog")}else{l.within(pic,"form")&&!pic.name.starts_with("btn_")}){
+                if let Some((tex,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(tex.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+            }
+            if is_settings{
+                for (id,key,en,ru,translation) in [(0,"video","Video","Видео","ui_mm_video"),(1,"sound","Sound","Звук","ui_mm_sound"),(2,"gameplay","Game","Игра","ui_mm_gameplay"),(3,"controls","Controls","Управление","ui_mm_controls")]{
+                    if let Some(r)=l.dialog_anchor(key){if self.dialog_button(ui,l,key,place(canvas,r),&loc(translation,tr(en,ru)),true,p.options_tab==id){p.options_tab=id;}}
+                }
+                let area=place(canvas,l.dialog_anchor("tab_size").unwrap());
+                ui.allocate_ui_at_rect(area,|ui|{
+                    ui.set_clip_rect(area);
+                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width(area.width()-16.);p.settings_tab(ui);});
+                });
+                if self.dialog_button(ui,l,"btn_accept",place(canvas,l.dialog_anchor("btn_accept").unwrap()),&loc("ui_mm_apply",tr("Apply","Применить")),true,false){p.accept_settings();actions.push(Action::ApplySettings);}
+                if self.dialog_button(ui,l,"btn_cancel",place(canvas,l.dialog_anchor("btn_cancel").unwrap()),&loc("ui_mm_cancel",tr("Cancel","Отмена")),true,false){p.cancel_settings();}
+            }else{
+                if let Some(r)=l.anchor("caption"){let rect=place(canvas,r);let title=loc(if is_load{"ui_mm_load_game"}else{"ui_mm_save_game"},if is_load{tr("Load game","Загрузка игры")}else{tr("Save game","Сохранение игры")});if !self.bitmap_caption_for(ui.painter(),rect.center(),&title,rect.height()*0.85,Color32::LIGHT_GRAY,Some("graffiti32")){ui.painter().text(rect.center(),Align2::CENTER_CENTER,title,FontId::proportional(rect.height()*0.8),Color32::LIGHT_GRAY);}}
+                if !is_load{if let Some(r)=l.anchor("edit"){let area=place(canvas,r);ui.put(area,egui::TextEdit::singleline(&mut p.save_name).char_limit(64).hint_text(tr("Save name","Имя сохранения")));}}
+                if is_load{
+                    if let Some(r)=l.anchor("picture"){let rect=place(canvas,r);if let Some(t)=p.thumbnails.get(&p.slot){ui.painter().image(t.id(),rect,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);}}
+                    if let Some(r)=l.anchor("file_caption"){let rect=place(canvas,r);ui.painter().text(rect.left_center(),Align2::LEFT_CENTER,m.save_labels.get(p.slot).and_then(|s|s.as_deref()).unwrap_or(tr("Empty slot","Пустой слот")),FontId::proportional((rect.height()*0.8).clamp(10.,24.)),Color32::LIGHT_GRAY);}
+                }
+                let area=place(canvas,l.anchor("list").unwrap());let h=(area.height()/m.save_labels.len().max(1) as f32).min(24.);
+                for (slot,label) in m.save_labels.iter().enumerate(){let rect=egui::Rect::from_min_size(area.min+Vec2::new(0.,slot as f32*h),Vec2::new(area.width(),h));
+                    let response=ui.interact(rect,ui.id().with(("save_slot",slot)),Sense::click());
+                    if p.slot==slot||response.hovered(){ui.painter().rect_filled(rect,0.,Color32::from_rgba_unmultiplied(110,115,78,100));}
+                    ui.painter().text(rect.left_center()+Vec2::new(5.,0.),Align2::LEFT_CENTER,format!("{} · {}",slot+1,label.as_deref().unwrap_or(tr("Empty slot","Пустой слот"))),FontId::proportional((h*0.72).clamp(10.,22.)),Color32::LIGHT_GRAY);
+                    if response.clicked(){p.slot=slot;p.overwrite=None;}
+                }
+                let occupied=m.save_labels.get(p.slot).is_some_and(Option::is_some);
+                let key=if is_load{"btn_load"}else{"btn_save"};
+                let caption=if is_load{loc("ui_mm_load",tr("Load","Загрузить"))}else if p.overwrite==Some(p.slot){tr("Confirm overwrite","Подтвердить").to_owned()}else{loc("ui_mm_save",tr("Save","Сохранить"))};
+                if self.dialog_button(ui,l,key,place(canvas,l.anchor(key).unwrap()),&caption,!is_load||occupied,false){if is_load{actions.push(Action::Load(p.slot));}else if let Some(a)=p.request_save(occupied){actions.push(a);}}
+                if let Some(r)=l.anchor("btn_delete"){self.dialog_button(ui,l,"btn_delete",place(canvas,r),&loc("ui_mm_delete",tr("Delete","Удалить")),false,false);}
+                if self.dialog_button(ui,l,"btn_cancel",place(canvas,l.anchor("btn_cancel").unwrap()),&loc("ui_mm_cancel",tr("Cancel","Отмена")),true,false){p.close_dialog();}
+            }
+            if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
+        });
+        Some(actions)
+    }
     pub fn menu(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let canvas=ctx.screen_rect();
         let layout=self.layout("ui_mm_main",canvas)?;

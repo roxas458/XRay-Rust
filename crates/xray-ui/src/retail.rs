@@ -135,14 +135,14 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
         let alpha=attr(n,"a").or_else(||attr(n,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8;
         let opacity=(u16::from(opacity)*u16::from(alpha)/255) as u8;
         let origin=[px+x,py+y];
-        let name=n.attribute("name").unwrap_or(tag).to_owned();
+        let name=n.attribute("name").or_else(||n.attribute("id")).unwrap_or(tag).to_owned();
         l.nodes.push(Widget{name,parent,origin,rect:local,visible,opacity});
         ids.insert(n.id().get(),index);
         if let Some(rect)=rectangle(n){
             // Authored child geometry is relative to its layout parents.
             let r=Rect{x:origin[0],y:origin[1],..rect};
             if !r.valid(){continue;}
-            let name=n.attribute("name").unwrap_or(tag).to_owned();
+            let name=n.attribute("name").or_else(||n.attribute("id")).unwrap_or(tag).to_owned();
             l.anchors.entry(name.clone()).or_insert(r);
             if let Some(slot)=n.attribute("slot_id").or_else(||n.attribute("slot")).and_then(|v|v.parse::<u16>().ok()){
                 l.equipment.entry(slot).or_insert(r);
@@ -460,5 +460,32 @@ mod menu_layout_regression{
     #[test]fn texture_opacity_is_applied(){
         let l=parse_layout("test","<background width='1024' height='768' a='128'><static width='20' height='20'><texture a='128'>ui/test</texture></static></background>").unwrap();
         assert_eq!(l.pictures[0].opacity,64);
+    }
+}
+
+impl Layout{
+    pub fn within(&self,p:&Picture,name:&str)->bool{
+        let mut node=Some(p.node);
+        while let Some(i)=node{let Some(n)=self.nodes.get(i)else{break;};if n.name==name{return true;}node=n.parent;}false
+    }
+    pub fn anchor(&self,name:&str)->Option<Rect>{self.anchors.get(name).copied()}
+    // Main-dialog controls are attached to the dialog by retail scripts, not
+    // necessarily nested in its XML node.
+    pub fn dialog_anchor(&self,name:&str)->Option<Rect>{
+        let r=self.anchor(name)?;
+        let d=self.anchor("dialog")?;
+        let node=self.nodes.iter().find(|n|n.name==name)?;
+        let mut parent=node.parent;
+        while let Some(i)=parent{let n=self.nodes.get(i)?;if n.name=="dialog"{return Some(r);}parent=n.parent;}
+        Some(Rect{x:r.x+d.x,y:r.y+d.y,..r})
+    }
+}
+#[cfg(test)]
+mod dialog_tests{
+    use super::*;
+    #[test]fn dialog_relative_coordinates(){
+        let l=parse_layout("opt","<main_dialog><dialog x='478' y='274' width='487' height='462'/><tab x='14' y='27' width='461' height='38'><button id='video' x='2' y='2' width='131' height='25'/></tab><btn_accept x='105' y='431' width='135' height='26'/></main_dialog>").unwrap();
+        assert_eq!(l.dialog_anchor("video").unwrap().x,494.);
+        assert_eq!(l.dialog_anchor("btn_accept").unwrap().y,705.);
     }
 }
