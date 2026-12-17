@@ -136,7 +136,8 @@ impl State {
             let detail=if let Some(d)=d{let key=Arc::as_ptr(&d.texture);detail_cache.entry(key).or_insert_with(||{payload.textures+=d.texture.rgba.len() as u64;Arc::new(upload_aux(&device,&queue,&d.texture,wgpu::TextureFormat::Rgba8UnormSrgb))}).clone()}else{neutral_detail.clone()};
             let h=scene.height_maps.get(&m.material.name);
             let height=if let Some(h)=h{height_cache.entry(Arc::as_ptr(h)).or_insert_with(||{payload.textures+=h.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,h))}).clone()}else{flat.clone()};
-            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(&m.material.name,m.material.mode)];
+            let terrain=m.material.name.starts_with("terrain:")&&d.is_some()&&h.is_some();
+            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if terrain{-1.}else if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(&m.material.name,m.material.mode)];
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&params_data),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;

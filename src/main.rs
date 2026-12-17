@@ -450,7 +450,7 @@ fn main() -> ExitCode {
 
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,quality:xray_rust::render::world::Quality,physics:bool,authored:bool,report:&mut dyn FnMut(f32,&str))->Result<(xray_rust::render::Scene,Option<xray_rust::physics::Session>),String>{
-    use xray_rust::{render::{world::{Part,batch_quality,hemi,terrain,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
+    use xray_rust::{render::{world::{Part,batch_quality,light_channel,pack_baked_light,terrain,terrain_atlas,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
     use std::collections::BTreeMap;
             report(0.08,"collision");
     let session=if physics{
@@ -496,8 +496,12 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 let m=entry.mesh;
                 let min_y=m.positions.iter().map(|p|p[1]).fold(f32::INFINITY,f32::min);
                 let max_y=m.positions.iter().map(|p|p[1]).fold(f32::NEG_INFINITY,f32::max);
-                let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).map(|((position,uv),lm)|Vertex{
-                    position,uv,light:{let ao=match (light,lm){(Some(t),Some(uv))=>hemi(t,uv),_=>1.};if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{ao}}
+                let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).zip(entry.vertex_light).map(|(((position,uv),lm),(vertex_hemi,vertex_sun))|{
+                    let mut hemi=f32::from(vertex_hemi)/255.;let mut sun=vertex_sun.map(|v|f32::from(v)/255.).unwrap_or(1.);
+                    if let Some(t)=light{if s.terrain{sun=light_channel(t,uv,3);}else if let Some(lm)=lm{hemi=light_channel(t,lm,3);sun=light_channel(t,lm,1);}}
+                    let ao=0.15+0.85*hemi;
+                    let light=if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{pack_baked_light(ao,sun)};
+                    Vertex{position,uv,light}
                 }).collect();
                 let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
                 parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
@@ -507,6 +511,8 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             report(0.40,"materials and lightmaps");
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
+            let mut terrain_gpu=BTreeMap::<String,(Texture,Texture,f32)>::new();let mut terrain_bytes=0usize;
+            let terrain_budget=match quality{xray_rust::render::world::Quality::Low=>6,xray_rust::render::world::Quality::Medium=>12,xray_rust::render::world::Quality::High=>24}*1024*1024;
             let (mut scene,missing)=batch_quality(parts,quality,|key|{
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
@@ -514,7 +520,19 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.terrain{
                     let mask=s.mask.as_deref().and_then(|p|read(p).ok());
                     let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.terrain_side())).ok()));
+                    println!("XRAY_TERRAIN_INPUT: {key}; name={}; base={}; mask={}; layers={}/4; scale={}",s.name,base.is_some(),mask.is_some(),layers.iter().flatten().count(),s.terrain_scale);
                     if let Some(mask)=mask.as_ref(){
+                        if base.is_some()&&std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){
+                            let tile=quality.normal_side().max(128);
+                            if let Ok(atlas)=terrain_atlas(std::array::from_fn(|i|layers[i].as_ref()),tile){
+                                if let Ok(mask)=shrink(Texture{width:mask.width,height:mask.height,rgba:mask.rgba.clone()},quality.terrain_side()){
+                                    let cost=atlas.rgba.len()+mask.rgba.len();
+                                    if terrain_bytes+cost<=terrain_budget{
+                                        terrain_bytes+=cost;terrain_gpu.insert(key.to_owned(),(mask,atlas,s.terrain_scale));return Ok(base.unwrap());
+                                    }
+                                }
+                            }
+                        }
                         if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.terrain_side()){terrain_baked+=1;return Ok(t);}
                     }
                     if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
@@ -522,6 +540,9 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            let mut terrain_gpu_count=0;let mut terrain_gpu_bytes=0;
+            for (key,(mask,atlas,scale)) in terrain_gpu{let cost=mask.rgba.len()+atlas.rgba.len();if cost<=scene.remaining_bytes(){terrain_gpu_bytes+=cost;terrain_gpu_count+=1;scene.height_maps.insert(key.clone(),std::sync::Arc::new(mask));scene.detail_maps.insert(key,xray_rust::render::DetailTexture{texture:std::sync::Arc::new(atlas),scale});}else{eprintln!("XRAY_TERRAIN_BUDGET_SKIP: {key}");}}
+            println!("XRAY_TERRAIN_GPU: surfaces={terrain_gpu_count}; bytes={terrain_gpu_bytes}; budget={terrain_budget}");
             if std::env::var("XRAY_DISABLE_LOCAL_LIGHTS").as_deref()!=Ok("1"){
                 scene.lights=world.lights.iter().filter_map(|l|xray_rust::render::lighting::LocalLight{position:l.position,color:l.color,range:l.range,direction:l.direction,cone:l.cone,attenuation:l.attenuation}.validated()).collect();
             }

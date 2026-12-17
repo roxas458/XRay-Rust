@@ -166,3 +166,40 @@ mod budget_compat_tests{
 
 #[cfg(test)]
 mod terrain_budget_tests{use super::*;#[test]fn low_terrain_priority(){assert_eq!(Quality::Low.terrain_side(),512);assert_eq!(Quality::Low.side(),256);}}
+
+/// Store four independent diffuse tiles with a one-texel periodic border.
+/// The atlas is sampled explicitly at level zero to avoid cross-tile mip bleed.
+/// Missing channels use the legacy neutral detail value rather than another
+/// layer's invented color.
+pub fn terrain_atlas(layers:[Option<&Texture>;4],side:u32)->Result<Texture,String>{
+    if !(16..=512).contains(&side)||layers.iter().all(Option::is_none){return Err("invalid terrain atlas inputs".into());}
+    for t in layers.iter().flatten(){t.validate()?;}
+    let stride=side+2;let width=stride*2;let mut rgba=vec![0u8;(width*width*4) as usize];
+    for (i,t) in layers.into_iter().enumerate(){for y in 0..stride{for x in 0..stride{
+        let px=(x as i32-1).rem_euclid(side as i32) as f32;
+        let py=(y as i32-1).rem_euclid(side as i32) as f32;
+        let p=t.map(|t|pixel(t,[(px+0.5)/side as f32,(py+0.5)/side as f32],true)).unwrap_or([128,128,128,255]);
+        let dx=(i as u32%2)*stride+x;let dy=(i as u32/2)*stride+y;let at=((dy*width+dx)*4) as usize;rgba[at..at+4].copy_from_slice(&p);
+    }}}
+    Ok(Texture{width,height:width,rgba})
+}
+/// Sample a linear lightmap channel, with clamped bilinear texel centers.
+pub fn light_channel(t:&Texture,uv:[f32;2],channel:usize)->f32{
+    let x=uv[0].clamp(0.,1.)*t.width as f32-0.5;let y=uv[1].clamp(0.,1.)*t.height as f32-0.5;
+    let i=x.floor() as i32;let j=y.floor() as i32;let a=x-x.floor();let b=y-y.floor();
+    let at=|xx:i32,yy:i32|f32::from(t.rgba[((yy.clamp(0,t.height as i32-1) as u32*t.width+xx.clamp(0,t.width as i32-1) as u32)*4+channel.min(3) as u32) as usize])/255.;
+    (at(i,j)*(1.-a)+at(i+1,j)*a)*(1.-b)+(at(i,j+1)*(1.-a)+at(i+1,j+1)*a)*b
+}
+/// Vertex-only packing. Decode before interpolation in the vertex shader.
+/// Values in [0,1] remain the existing dynamic-mesh light convention.
+pub fn pack_baked_light(hemi:f32,sun:f32)->f32{
+    let quant=|v:f32|(v.clamp(0.,1.)*255.).round() as u32;
+    (2+quant(hemi)*256+quant(sun)) as f32
+}
+#[cfg(test)]
+mod terrain_0553_tests{
+    use super::*;
+    #[test]fn atlas_has_periodic_gutters(){let t=Texture{width:2,height:1,rgba:vec![255,0,0,255,0,255,0,255]};let a=terrain_atlas([Some(&t),None,None,None],16).unwrap();assert_eq!((a.width,a.height),(36,36));let at=|x:usize,y:usize|&a.rgba[(y*36+x)*4..(y*36+x)*4+4];assert_eq!(at(0,1),at(16,1));assert_eq!(at(17,1),at(1,1));assert_eq!(at(19,1),[128,128,128,255]);}
+    #[test]fn linear_light_channels_independent(){let t=Texture{width:2,height:1,rgba:vec![0,255,0,0,0,0,0,255]};assert_eq!(light_channel(&t,[0.25,0.5],1),1.);assert_eq!(light_channel(&t,[0.25,0.5],3),0.);assert!((light_channel(&t,[0.5,0.5],3)-0.5).abs()<0.0001);}
+    #[test]fn vertex_packing_exact(){assert_eq!(pack_baked_light(0.,0.),2.);assert_eq!(pack_baked_light(1.,1.),65537.);assert_eq!(pack_baked_light(1.,0.),65282.);}
+}

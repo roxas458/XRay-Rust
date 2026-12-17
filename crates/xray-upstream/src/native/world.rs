@@ -18,9 +18,9 @@ pub struct WorldStats {
 #[derive(Clone,Debug)]
 pub struct Surface {
     pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
-    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
+    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub terrain_scale:f32, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
-pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>> }
+pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
 pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
 pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
 
@@ -72,21 +72,21 @@ impl Installation {
         let mut meshes=Vec::new();let mut used=0usize;
         for (id,v) in visuals.visuals.iter().enumerate(){
             let Some(g)=v.geometry.as_ref() else {continue;};
-            let (shader,textures)=if let Some(t)=v.texture.as_ref().filter(|t|!t.texture_name.trim().is_empty()&&!t.shader_name.trim().is_empty()) {
-                (t.shader_name.clone(),vec![t.texture_name.clone()])
-            }else{
-                match shaders.entries.get(usize::from(v.header.shader_id)){
-                    Some(LevelShaderEntry::Reference(r))=>(r.shader.clone(),r.textures.clone()),
-                    _=>(String::new(),Vec::new())
-                }
-            };
+            let table=match shaders.entries.get(usize::from(v.header.shader_id)){Some(LevelShaderEntry::Reference(r))=>Some((r.shader.clone(),r.textures.clone())),_=>None};
+            let (shader,textures)=if let Some(t)=v.texture.as_ref().filter(|t|!t.texture_name.trim().is_empty()&&!t.shader_name.trim().is_empty()){
+                let textures=table.as_ref().filter(|(shader,refs)|shader.eq_ignore_ascii_case(&t.shader_name)&&refs.first().is_some_and(|r|r.eq_ignore_ascii_case(&t.texture_name))).map(|(_,refs)|refs.clone()).unwrap_or_else(||vec![t.texture_name.clone()]);
+                (t.shader_name.clone(),textures)
+            }else{table.unwrap_or_default()};
             let key=(shader,textures);
             let surface=if let Some(&id)=cache.get(&key){id}else{
                 let desc=resolver.describe(&key.0,&key.1);
                 let locate=|s:&str|scope.locate_texture(&self.search,s);
                 let base=desc.find_sampler("normal","s_base").filter(|s|!s.starts_with('$')).and_then(locate)
                     .or_else(||key.1.first().and_then(|s|locate(s)));
-                let lightmap=key.1.iter().find(|s|s.to_ascii_lowercase().starts_with("lmap")).and_then(|s|locate(s));
+                // Ordinary CoP deferred materials bind s_hemi from slot 2.
+                // Terrain binds s_lmap from slot 1, with different channel semantics.
+                let is_lmap=|s:&str|s.replace('\\',"/").rsplit('/').next().is_some_and(|v|v.to_ascii_lowercase().starts_with("lmap"));
+                let hemi_map=desc.find_sampler("normal","s_hemi").and_then(locate).or_else(||key.1.get(2).filter(|s|is_lmap(s)).and_then(|s|locate(s))).or_else(||key.1.iter().find(|s|is_lmap(s)&&s.to_ascii_lowercase().trim_end_matches(".dds").ends_with("_2")).and_then(|s|locate(s)));
                 let (mut mode,mut cutoff)=match desc.draw{
                     XraySurfaceDraw::Opaque=>(0,0),
                     XraySurfaceDraw::AlphaTested{reference}=>(1,reference),
@@ -97,16 +97,18 @@ impl Installation {
                 };
                 if mode==0&&foliage_shader(&key.0){mode=1;cutoff=96;}
                 let terrain=desc.terrain.is_some() || key.1.first().is_some_and(|s|s.replace('\\',"/").to_ascii_lowercase().starts_with("terrain/"));
-                let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask));
-                let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)));
+                let lightmap=if terrain{desc.find_sampler("normal","s_lmap").and_then(locate).or_else(||key.1.get(1).filter(|s|is_lmap(s)).and_then(|s|locate(s)))}else{hemi_map};
+                let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask)).or_else(||if terrain{desc.find_sampler("normal","s_mask").and_then(locate).or_else(||key.1.first().and_then(|name|locate(&format!("{}_mask",name.trim_end_matches(".dds")))))}else{None});
+                let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)).or_else(||if terrain{desc.find_sampler("normal",["s_dt_r","s_dt_g","s_dt_b","s_dt_a"][i]).and_then(locate)}else{None}));
                 let parallax=desc.bump.as_ref().is_some_and(|b|matches!(b.mode,xrf_material::XrayBumpMode::Parallax));
                 let bump=desc.bump.as_ref().and_then(|b|Some((locate(&b.bump.reference)?,locate(&b.companion.reference)?)));
                 let detail=desc.detail.as_ref().and_then(|d|{if !d.scale.is_finite()||!(0.1..=128.).contains(&d.scale){return None;}Some((locate(&d.reference)?,d.scale))});
+                let terrain_scale=detail.as_ref().map(|(_,scale)|*scale).unwrap_or(16.);
                 let name=key.1.first().cloned().unwrap_or_default();
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;
                 let emission=desc.emission.map_or(0,|e|if e.get_light()>1.{2}else{1});
-                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,parallax,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
+                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,terrain_scale,bump,parallax,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
                 cache.insert(key,id);id
             };
             if surfaces[surface].mode==3{stats.invisible+=1;continue;}
@@ -121,20 +123,20 @@ impl Installation {
                 }
                 let mut positions=Vec::with_capacity(vertices.len());
                 let mut uv=Vec::with_capacity(vertices.len());
-                let mut light_uv=Vec::with_capacity(vertices.len());
+                let mut light_uv=Vec::with_capacity(vertices.len());let mut vertex_light=Vec::with_capacity(vertices.len());
                 for vertex in vertices {
                     let p=[vertex.position.x,vertex.position.y,vertex.position.z];
                     let p=match v.get_placement(){Some(m)=>transform(p,&m.values),None=>p};
                     let t=[vertex.texture_coordinate.x,vertex.texture_coordinate.y];
                     if p.iter().chain(t.iter()).any(|x|!x.is_finite()||x.abs()>1.0e12){return Err("invalid coordinates".into());}
-                    positions.push(p);uv.push(t);
+                    positions.push(p);uv.push(t);vertex_light.push((vertex.hemi,vertex.color.map(|c|c.sun)));
                     light_uv.push(vertex.lightmap_coordinate.map(|t|[t.x,t.y]).filter(|t|t.iter().all(|x|x.is_finite())));
                 }
-                Ok(WorldMesh{mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv})
+                Ok(WorldMesh{mesh:PreviewMesh{positions,uv,indices:indices.into_iter().map(u32::from).collect(),texture:surfaces[surface].base.clone()},surface,light_uv,vertex_light})
             })();
             match result{
                 Ok(mesh)=>{
-                    let cost=mesh.mesh.positions.len()*32+mesh.mesh.indices.len()*4;
+                    let cost=mesh.mesh.positions.len()*36+mesh.mesh.indices.len()*4;
                     used=used.checked_add(cost).ok_or("geometry budget overflow")?;
                     if used>GEOMETRY_BUDGET*2{return Err("world geometry exceeds 384 MiB budget".into());}
                     stats.triangles+=mesh.mesh.indices.len()/3;stats.loaded+=1;meshes.push(mesh);
