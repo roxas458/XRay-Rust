@@ -98,10 +98,12 @@ impl InventoryView{
         for e in self.story.drain(){println!("XRAY_STORY: {e:?}");}
     }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|v|v.meshes.contains(&index))}
-    pub(super) fn pick(&mut self,feet:[f32;3])->Result<(),String>{
-        let id=self.visuals.iter().filter_map(|v|self.inventory.item(v.id)).filter(|i|i.owner==Owner::Ground&&nearby(i.position,feet))
+    pub(super) fn pick_candidate(&self,feet:[f32;3])->Option<&xray_game::inventory::Item>{
+        self.visuals.iter().filter_map(|v|self.inventory.item(v.id)).filter(|i|i.owner==Owner::Ground&&nearby(i.position,feet))
             .min_by(|a,b|Vec3::from_array(a.position).distance_squared(Vec3::from_array(feet)).total_cmp(&Vec3::from_array(b.position).distance_squared(Vec3::from_array(feet))))
-            .map(|i|i.id).ok_or("no rendered item within reach")?;
+    }
+    pub(super) fn pick(&mut self,feet:[f32;3])->Result<(),String>{
+        let id=self.pick_candidate(feet).map(|i|i.id).ok_or("no rendered item within reach")?;
         self.inventory.pickup(id,feet)?;self.last=Some(id);self.events()
     }
     pub(super) fn drop_last(&mut self,feet:[f32;3])->Result<(),String>{

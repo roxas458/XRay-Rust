@@ -5,10 +5,11 @@ pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Diffic
 #[derive(Clone,Debug)]
 pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
 pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>}
-pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pda_tab:u8,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,loading:(0.,String::new())}}}
+pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>}
+pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pda_tab:u8,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,loading:(0.,String::new())}}}
 impl Panels{
+    pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
     pub fn escape(&mut self){if self.screen==Screen::Settings{self.cancel_settings();return;}self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
     pub fn open_save(&mut self,load:bool){self.save_name.clear();self.overwrite=None;self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
@@ -38,16 +39,18 @@ impl Panels{
             return a;
         }
         if self.screen==Screen::Game{
-            if !retail.is_some_and(|r|r.hud(ctx,m)) {egui::Area::new(egui::Id::new("hud")).anchor(egui::Align2::LEFT_BOTTOM,[18.,-18.]).interactable(false).show(ctx,|ui|{
+            let retail_hud=retail.is_some_and(|r|r.hud(ctx,m,&self.quick,lang));
+            if !retail_hud {egui::Area::new(egui::Id::new("hud")).anchor(egui::Align2::LEFT_BOTTOM,[18.,-18.]).interactable(false).show(ctx,|ui|{
                 egui::Frame::none().fill(Color32::from_rgba_unmultiplied(20,24,21,220)).inner_margin(12.).show(ui,|ui|{
                     ui.set_width(220.);ui.label(tr("HEALTH","ЗДОРОВЬЕ"));ui.add(egui::ProgressBar::new(m.health).fill(Color32::from_rgb(146,76,58)).show_percentage());
                     ui.label(tr("STAMINA","ВЫНОСЛИВОСТЬ"));ui.add(egui::ProgressBar::new(m.stamina).fill(Color32::from_rgb(125,145,86)).show_percentage());
                     ui.label(format!("{:.1}/{:.1} kg · {} RU",m.weight,m.capacity,m.money));
                 });
             });}
-            if let Some(skin)=retail{egui::Area::new(egui::Id::new("map_preview")).anchor(egui::Align2::LEFT_TOP,[14.,14.]).interactable(false).show(ctx,|ui|{skin.radar(ui,m,150.);});}
+            if !retail_hud{if let Some(skin)=retail{egui::Area::new(egui::Id::new("map_preview")).anchor(egui::Align2::LEFT_TOP,[14.,14.]).interactable(false).show(ctx,|ui|{skin.radar(ui,m,150.);});}}
             let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("crosshair")));
             let p=ctx.screen_rect().center();
+            if !retail_hud{if !m.hint.is_empty(){painter.text(p+egui::vec2(0.,36.),egui::Align2::CENTER_CENTER,&m.hint,egui::FontId::proportional(16.),Color32::LIGHT_GRAY);}for (i,n) in m.notices.iter().enumerate(){painter.text(ctx.screen_rect().left_top()+egui::vec2(18.,180.+20.*i as f32),egui::Align2::LEFT_TOP,n,egui::FontId::proportional(14.),Color32::LIGHT_GRAY);}}
             for (x,y) in [(egui::vec2(-7.,0.),egui::vec2(-2.,0.)),(egui::vec2(2.,0.),egui::vec2(7.,0.)),(egui::vec2(0.,-7.),egui::vec2(0.,-2.)),(egui::vec2(0.,2.),egui::vec2(0.,7.))]{painter.line_segment([p+x,p+y],egui::Stroke::new(1.5,Color32::LIGHT_GRAY));}
             return a;
         }
@@ -121,6 +124,7 @@ impl Panels{
                                 ui.heading(&row.name);ui.label(format!("{:.2} kg",row.grams as f32/1000.));
                                 if let Some(skin)=retail{skin.item_icon(ui,&row.section);}
                                 if ui.button(tr("Drop","Выбросить")).clicked(){a.push(Action::Drop(row.id));self.selected=None;}
+                                ui.horizontal_wrapped(|ui|{ui.label(tr("Quick selection","Быстрый выбор"));for slot in 0..crate::hud::QUICK_SLOTS{let active=self.quick.0[slot].as_deref()==Some(row.section.as_str());if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{self.quick.clear(slot);}else{self.quick.assign(slot,&row.section);}}}});
                                 for &slot in &row.slots{if ui.button(format!("{} {slot}",tr("Equip slot","Экипировать в слот"))).clicked(){a.push(Action::Equip(row.id,slot));}}
                             }
                             ui.separator();ui.label(tr("Equipment","Экипировка"));

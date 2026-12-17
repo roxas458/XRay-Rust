@@ -286,6 +286,7 @@ impl State {
             KeyCode::KeyI=>{view.print();return;},
             _=>return,
         };
+        if let Some(u)=self.ui.as_mut(){let lang=u.panels.settings.language;let message=match &result{Ok(())=>if key==KeyCode::KeyF{lang.text("Item picked up","Предмет подобран")}else{lang.text("Item dropped","Предмет выброшен")},Err(_)=>lang.text("No available item","Нет доступного предмета")};u.notice(message.to_owned());}
         if let Err(e)=result{eprintln!("XRAY_INVENTORY: {e}");}
         view.refresh(&mut self.meshes,&self.queue);
     }
@@ -576,6 +577,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                             }else if state.ui.as_ref().is_some_and(|u|u.panels.paused()){} 
                             else if state.free{
                                 if matches!(k,KeyCode::KeyI|KeyCode::KeyP)&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=if k==KeyCode::KeyP{xray_ui::panels::Screen::Pda}else{xray_ui::panels::Screen::Inventory};state.held.clear();state.looking=false;return;}}
+                                if !event.repeat{if let Some(slot)=match k{KeyCode::F1=>Some(0),KeyCode::F2=>Some(1),KeyCode::F3=>Some(2),KeyCode::F4=>Some(3),_=>None}{if let (Some(u),Some(i))=(state.ui.as_mut(),state.inventory.as_ref()){u.panels.select_quick(slot,i.inventory.items().filter(|v|v.owner==xray_game::inventory::Owner::Player).map(|v|(v.id,v.section.clone())));state.held.clear();state.looking=false;return;}}}
                                 let fresh=state.held.insert(k);
                                 if fresh && state.player.is_some(){
                                     if k==KeyCode::Space{state.jump=true;}
