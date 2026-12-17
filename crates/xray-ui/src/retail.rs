@@ -149,7 +149,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             }
             if tag=="shniaga_wnd"{l.menu=r;}
             if tag=="buttons_region"{l.menu=r;l.row_gap=attr(n,"vert_interval").unwrap_or(0.).clamp(0.,40.);}
-            if let Some(t)=n.children().find(|c|c.has_tag_name("texture")){
+            if let Some(t)=n.children().find(|c|c.has_tag_name("texture")).or_else(||if tag.starts_with("progress_bar"){n.children().find(|c|c.has_tag_name("progress")).and_then(|p|p.children().find(|c|c.has_tag_name("texture")))}else{None}){
                 if let Some(reference)=t.text().filter(|s|!s.trim().is_empty()).or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
                     if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity:(u16::from(opacity)*u16::from(attr(t,"a").or_else(||attr(t,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8)/255) as u8});}
                 }
@@ -487,5 +487,37 @@ mod dialog_tests{
         let l=parse_layout("opt","<main_dialog><dialog x='478' y='274' width='487' height='462'/><tab x='14' y='27' width='461' height='38'><button id='video' x='2' y='2' width='131' height='25'/></tab><btn_accept x='105' y='431' width='135' height='26'/></main_dialog>").unwrap();
         assert_eq!(l.dialog_anchor("video").unwrap().x,494.);
         assert_eq!(l.dialog_anchor("btn_accept").unwrap().y,705.);
+    }
+}
+
+impl Layout{
+    /// Prefer the live HUD state group over obsolete top-level prototypes.
+    pub fn hud_anchor(&self,names:&[&str])->Option<Rect>{
+        for name in names{
+            for (i,n) in self.nodes.iter().enumerate(){
+                if n.name!=*name||!n.visible||!self.node_within(i,"hud_states"){continue;}
+                if let Some(r)=n.rect{return Some(Rect{x:n.origin[0],y:n.origin[1],..r});}
+            }
+        }
+        names.iter().find_map(|name|self.anchor(name))
+    }
+    pub fn node_within(&self,index:usize,name:&str)->bool{
+        let mut next=Some(index);
+        while let Some(i)=next{let Some(n)=self.nodes.get(i)else{return false;};if n.name==name{return true;}next=n.parent;}false
+    }
+    pub fn hud_picture(&self,names:&[&str])->Option<&Picture>{
+        for name in names{
+            if let Some(p)=self.pictures.iter().find(|p|p.name==*name&&self.node_within(p.node,"hud_states")){return Some(p);}
+        }
+        names.iter().find_map(|name|self.pictures.iter().find(|p|p.name==*name))
+    }
+}
+#[cfg(test)]
+mod hud_052_tests{
+    use super::*;
+    #[test]fn nested_bar_uses_real_coordinates_and_texture(){
+        let l=parse_layout("maingame","<progress_bar_health x='1' y='2' width='3' height='4'/><hud_states x='758' y='647' width='266' height='121'><progress_bar_health x='35' y='56' width='114' height='9'><progress><texture>ui_hud_shk_health</texture></progress></progress_bar_health></hud_states>").unwrap();
+        assert_eq!(l.hud_anchor(&["progress_bar_health"]),Some(Rect{x:793.,y:703.,w:114.,h:9.}));
+        assert_eq!(l.hud_picture(&["progress_bar_health"]).unwrap().reference,"ui_hud_shk_health");
     }
 }
