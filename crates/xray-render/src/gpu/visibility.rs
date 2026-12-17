@@ -91,7 +91,8 @@ pub(super) fn ranges<'a>(frustum: &'a Frustum, bounds: Bounds, dynamic: bool,
     let whole = visible && (dynamic || chunks.is_empty() || frustum.contains(bounds));
     let partial = visible && !whole;
     let mut pending = whole.then_some(0..count);
-    let mut next = chunks.iter().filter(move |c| partial && frustum.visible(c.bounds)).map(|c| c.range.clone());
+    let candidates = if partial { chunks } else { &[] };
+    let mut next = candidates.iter().filter(move |c| frustum.visible(c.bounds)).map(|c| c.range.clone());
     std::iter::from_fn(move || {
         let mut range = pending.take().or_else(|| next.next())?;
         for other in next.by_ref() {
