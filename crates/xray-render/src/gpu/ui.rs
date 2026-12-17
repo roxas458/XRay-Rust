@@ -152,7 +152,7 @@ impl GameUi{
             let target=meta.and_then(|t|i.campaign.task_zone_target(&t.target));
             xray_ui::pda::Task{id:key.to_owned(),title:text(meta.map(|t|t.title.as_str()).unwrap_or(key)),description:meta.filter(|t|!t.description.is_empty()).map(|t|text(&t.description)).unwrap_or_default(),state:match state{xray_script::TaskState::Active=>xray_ui::pda::TaskState::Active,xray_script::TaskState::Completed=>xray_ui::pda::TaskState::Completed,xray_script::TaskState::Failed=>xray_ui::pda::TaskState::Failed},target}
         }).collect();
-        let speaker=self.speaker.map(|id|i.campaign.story_objects.get(&id).map(|o|text(&o.name)).filter(|n|!n.is_empty()).unwrap_or_else(||format!("NPC {id}"))).unwrap_or_default();
+        let speaker=self.speaker.map(|id|s.live.as_ref().and_then(|l|l.sim.characters.get(&id)).map(|c|c.display_name(table).to_owned()).filter(|n|!n.is_empty()).or_else(||s.live.as_ref().and_then(|l|l.sim.agents.iter().find(|a|a.seed.id==id)).map(|a|text(&a.seed.section))).unwrap_or_else(||format!("NPC {id}"))).unwrap_or_default();
         let dialogue_history=self.dialogue_history.iter().map(|key|text(key)).collect();
         let lang=self.panels.settings.language;
         let hint=if let Some(item)=i.pick_candidate(p.player.feet){let name=i.inventory.definition(&item.section).map(|d|text(&d.name)).unwrap_or_else(||item.section.clone());format!("[F] {} {name}",lang.text("Pick up","Подобрать"))}else if s.doors.iter().any(|d|super::Vec3::from_array(p.player.feet).distance_squared(super::Vec3::from_array(d.center()))<=6.25){format!("[E] {}",lang.text("Door","Дверь"))}else{String::new()};

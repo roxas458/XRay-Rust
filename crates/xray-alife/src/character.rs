@@ -41,3 +41,58 @@ mod tests {
         assert_eq!(c.display_name(&text), "Example");
     }
 }
+
+/// Profile constraints from the original character XML. Missing values are
+/// unconstrained; missing candidate attributes cannot satisfy a constraint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Requirements {
+    pub rank: Option<i32>,
+    pub reputation: Option<i32>,
+}
+impl Requirements {
+    pub fn matches(self, candidate: &Identity) -> bool {
+        fn within(wanted: Option<i32>, actual: Option<i32>) -> bool {
+            wanted.is_none_or(|w| actual.is_some_and(|a| a.abs_diff(w) < 10))
+        }
+        within(self.rank, candidate.rank) && within(self.reputation, candidate.reputation)
+    }
+}
+/// Prefer matching unused candidates, then authored community defaults.
+/// The hash is a reproducible preview choice, not the retail RNG.
+pub fn pick<'a>(candidates: impl IntoIterator<Item=&'a Identity>, req: Requirements,
+    used: &std::collections::BTreeSet<String>, seed: u32) -> Option<&'a Identity> {
+    let mut matching = Vec::new();
+    let mut defaults = Vec::new();
+    for c in candidates {
+        if !c.eligible_for_class() { continue; }
+        if c.team_default { defaults.push(c); }
+        if req.matches(c) && !used.contains(&c.specific_id) { matching.push(c); }
+    }
+    let mut pool = if matching.is_empty() { defaults } else { matching };
+    pool.sort_by(|a,b| a.specific_id.cmp(&b.specific_id));
+    pool.dedup_by(|a,b| a.specific_id == b.specific_id);
+    if pool.is_empty() { return None; }
+    let mixed = seed.wrapping_mul(0x9e3779b9);
+    pool.get(((mixed ^ (mixed >> 16)) as usize) % pool.len()).copied()
+}
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    fn c(id:&str, rank:i32, default:bool)->Identity {
+        Identity{specific_id:id.into(),visual:Some("model".into()),rank:Some(rank),reputation:Some(0),team_default:default,..Default::default()}
+    }
+    #[test]fn bounds_and_missing_values(){
+        let req=Requirements{rank:Some(100),reputation:Some(0)};
+        assert!(req.matches(&c("a",109,false)));assert!(!req.matches(&c("a",110,false)));
+        assert!(!req.matches(&Identity::default()));
+    }
+    #[test]fn unused_then_default(){
+        let a=c("a",100,false);let b=c("b",200,true);let req=Requirements{rank:Some(100),reputation:None};
+        assert_eq!(pick([&a,&b],req,&Default::default(),0),Some(&a));
+        assert_eq!(pick([&a,&b],req,&std::collections::BTreeSet::from(["a".into()]),0),Some(&b));
+    }
+    #[test]fn no_random_not_even_default(){
+        let mut a=c("a",100,true);a.no_random=true;
+        assert!(pick([&a],Default::default(),&Default::default(),0).is_none());
+    }
+}

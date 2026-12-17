@@ -61,8 +61,24 @@ impl Installation{
         let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
         let short=match level{"zaton"=>"zat","jupiter"=>"jup","pripyat"=>"pri",v=>v};
         let short_cfg=configs.config_path(&format!("misc\\squad_descr_{short}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
-        let (profiles,profile_pools,profile_aliases,character_records)=self.character_visuals();
-        let choose=|profile:&str,id:u32|super::retail_compat::select_character(&profiles,&profile_pools,&profile_aliases,profile,id);
+        let (profiles,profile_pools,profile_aliases,character_records,requirements)=self.character_visuals();
+        // Keep repeated model/identity queries for one candidate consistent.
+        let selected=std::cell::RefCell::new(std::collections::BTreeMap::<(u32,String),Option<(String,String)>>::new());
+        let used=std::cell::RefCell::new(placed.objects.iter().filter_map(|o|o.inherited.get_trader()).map(|t|t.specific_character.trim().trim_matches('"').to_owned()).filter(|s|!s.is_empty()).collect::<std::collections::BTreeSet<_>>());
+        let choose=|profile:&str,id:u32|{
+            let profile=profile.trim().trim_matches('"');
+            let key=(id,profile.to_owned());
+            if let Some(value)=selected.borrow().get(&key){return value.clone();}
+            let specific=profile_aliases.get(profile).map_or(profile,String::as_str);
+            let result=profiles.get(specific).map(|v|(specific.to_owned(),v.clone())).or_else(||{
+                let pool=profile_pools.get(profile)?;
+                let used=used.borrow();
+                let c=xray_alife::character::pick(pool.iter().filter_map(|(id,_)|character_records.get(id)),requirements.get(profile).copied().unwrap_or_default(),&used,id)?;
+                Some((c.specific_id.clone(),c.visual.clone()?))
+            });
+            if let Some((specific,_))=&result{used.borrow_mut().insert(specific.clone());}
+            selected.borrow_mut().insert(key,result.clone());result
+        };
         if let Err(e)=&system{eprintln!("system config unavailable: {e}");}
         let field=|section:&str,key:&str|->Option<String>{
             regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||short_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
@@ -73,6 +89,33 @@ impl Installation{
         let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
         let mut zones=std::collections::BTreeMap::new();let mut ambiguous=std::collections::BTreeSet::new();
         let mut npc_profiles=std::collections::BTreeMap::new();
+        let mut assignments=Vec::new();
+        // Member references are server object IDs, not synthetic preview IDs.
+        let mut packet_counts=std::collections::BTreeMap::<u16,usize>::new();
+        for o in &placed.objects{*packet_counts.entry(o.header.id).or_default()+=1;}
+        let mut group_counts=std::collections::BTreeMap::<u16,usize>::new();
+        for o in &placed.objects{if matches!(&o.inherited,AlifeObjectInherited::SimSquadScripted(_)){*group_counts.entry(o.header.spawn_id).or_default()+=1;}}
+        let mut member_groups=std::collections::BTreeMap::<u16,u16>::new();
+        let mut conflicting_members=std::collections::BTreeSet::new();
+        let mut terrain_packets=std::collections::BTreeMap::<u32,u32>::new();
+        let mut group_terrain=std::collections::BTreeMap::<u16,u32>::new();
+        for o in &placed.objects{
+            let h=&o.header;
+            if o.inherited.get_class()==AlifeClass::SeSmartTerrain&&h.id!=u16::MAX&&packet_counts.get(&h.id)==Some(&1){
+                let pos=[h.position.x,h.position.y,h.position.z];
+                if let Some(node)=o.inherited.get_abstract().and_then(|a|nav.anchor(a.level_vertex_id,pos)){terrain_packets.insert(u32::from(h.id),node);}
+            }
+            if let AlifeObjectInherited::SimSquadScripted(s)=&o.inherited{
+                if h.spawn_id==u16::MAX||group_counts.get(&h.spawn_id)!=Some(&1){continue;}
+                if let Some(terrain)=s.assigned_terrain_id{group_terrain.insert(h.spawn_id,terrain);}
+                for &member in &s.base.members{
+                    if member==u16::MAX||packet_counts.get(&member)!=Some(&1){continue;}
+                    if member_groups.insert(member,h.spawn_id).is_some_and(|old|old!=h.spawn_id){conflicting_members.insert(member);}
+                }
+            }
+        }
+        member_groups.retain(|id,_|!conflicting_members.contains(id));
+        let mut linked_members=std::collections::BTreeMap::<u16,u16>::new();
         let mut story_objects=std::collections::BTreeMap::new();let mut ambiguous_story=std::collections::BTreeSet::new();
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let pos=[h.position.x,h.position.y,h.position.z];
@@ -144,13 +187,15 @@ impl Installation{
                     spawn_adjusted+=usize::from(chosen!=anchor);
                     let m=xrf_visual::VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix();
                     if m[8].is_finite()&&m[10].is_finite()&&m[8].hypot(m[10])>0.001{spawn_yaws.insert(id,m[8].atan2(m[10]));}
-                    seeds.push(Seed{id,squad:None,section:h.section.clone(),visual,position:nav.position(chosen).unwrap_or(pos),node:chosen});
+                    let squad=member_groups.get(&h.id).copied();
+                    if let Some(group)=squad{linked_members.insert(h.id,group);}
+                    seeds.push(Seed{id,squad,section:h.section.clone(),visual,position:nav.position(chosen).unwrap_or(pos),node:chosen});
                 }
             }
             if let AlifeObjectInherited::SimSquadScripted(squad)=&o.inherited{
                 squads+=1;
                 // Existing member ids are not regenerated. Scripted population is intentionally not guessed.
-                if !squad.base.members.is_empty(){unresolved_squads+=1;continue;}
+                if !squad.base.members.is_empty(){continue;}
                 let members=field(&h.section,"npc").map(|s|list(&s)).unwrap_or_default();
                 let members=if members.is_empty(){
                     let choices=field(&h.section,"npc_random").map(|s|list(&s)).unwrap_or_default();
@@ -177,9 +222,13 @@ impl Installation{
                 if added==0{unresolved_squads+=1;}
             }
         }
+        // Count unresolved existing squads after all members have been visited.
+        for o in &placed.objects{if let AlifeObjectInherited::SimSquadScripted(s)=&o.inherited{
+            if !s.base.members.is_empty()&&s.base.members.iter().any(|id|linked_members.get(id)!=Some(&o.header.spawn_id)){unresolved_squads+=1;}
+        }}
         // CoP creates starting squads via simulation.ltx rather than storing
         // every NPC in all.spawn. Import explicit section -> smart assignments.
-        let mut startup=0usize;let mut startup_missing=0usize;let mut assignments=Vec::new();
+        let mut startup=0usize;let mut startup_missing=0usize;
         let initial=configs.config_path("misc\\simulation.ltx").and_then(|p|configs.read_resolution(&p)).ok();
         let start_section=format!("start_position_{level}");
         if let Some(initial)=initial.as_ref(){
@@ -222,12 +271,16 @@ impl Installation{
         for (name,cover) in &covers{
             let i=patrols.len();patrols.push(Patrol{name:format!("xrr.cover.{name}"),nodes:vec![cover.node],links:vec![]});cover_paths.insert(name.clone(),i);
         }
+        for seed in &seeds{
+            if let Some(node)=seed.squad.and_then(|id|group_terrain.get(&id)).and_then(|id|terrain_packets.get(id)){assignments.push((seed.id,*node));}
+        }
+        println!("XRAY_SQUAD_LINKS: linked={}; unique_references={}; conflicting={}; explicit_or_startup_assignments={}",linked_members.len(),member_groups.len(),conflicting_members.len(),assignments.len());
         let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers);
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;
         for a in &simulation.agents{spawn_yaws.entry(a.seed.id).or_insert_with(||xray_alife::animation::individual_phase(a.seed.id)*std::f32::consts::TAU);}
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
         println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
-        for a in &simulation.agents{if a.seed.id&0x8000_0000==0&&a.seed.squad.is_none(){if let Some(t)=simulation.terrains.iter().filter(|t|xray_alife::distance(t.position,a.position)<25.).min_by(|x,y|xray_alife::distance(x.position,a.position).total_cmp(&xray_alife::distance(y.position,a.position))){assignments.push((a.seed.id,t.node));}}}
+
         // Do not retain profile bindings for spawn candidates that could not be placed.
         let agent_ids=simulation.agents.iter().map(|a|a.seed.id).collect::<std::collections::BTreeSet<_>>();
         npc_profiles.retain(|id,_|agent_ids.contains(id));
@@ -241,6 +294,12 @@ impl Installation{
         let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,_))=npc_profiles.get(&id){names.push(specific.clone());}(id,names)}).collect::<Vec<_>>();
         for (id,names) in identity{simulation.set_job_names(id,names);}
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
+        let named_homes=simulation.assign_exclusive_homes(&jobs);
+        let nearby=simulation.agents.iter().filter(|a|a.seed.id&0x8000_0000==0&&a.seed.squad.is_none()&&simulation.assigned_terrain(a.seed.id).is_none()&&!simulation.characters.get(&a.seed.id).is_some_and(|c|c.no_random)).filter_map(|a|{
+            simulation.terrains.iter().filter(|t|xray_alife::distance(t.position,a.position)<25.).min_by(|x,y|xray_alife::distance(x.position,a.position).total_cmp(&xray_alife::distance(y.position,a.position))).map(|t|(a.seed.id,t.node))
+        }).collect::<Vec<_>>();
+        let nearby=nearby.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
+        println!("XRAY_SMART_HOME: exclusive={named_homes}; nearby_preview={nearby}");
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
         Ok(AlifeData{game,simulation,level_id,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})

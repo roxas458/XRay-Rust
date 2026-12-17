@@ -7,7 +7,7 @@
 Независимая реализация движка X-Ray.  
 Первая цель — **S.T.A.L.K.E.R.: Зов Припяти 1.6.02**.
 
-![Версия](https://img.shields.io/badge/version-0.57.0-8A9B68?style=flat-square)
+![Версия](https://img.shields.io/badge/version-0.58.0-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Статус](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)

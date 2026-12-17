@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.58.0 — Original NPC Spawn, Squad Lifecycle & Smart Terrain Architecture (initial milestone)
+
+- Rank/reputation profile constraints, unused/default candidates, authored member and terrain links, exclusive home resolution, dialogue names and bounded online catch-up. [Validation notes](alife-0580.md). Source only; tests not run.
+
 ## 0.57.0 — Original A-Life Architecture & Native NPC Reconstruction (initial milestone)
 
 - Authored NPC identity metadata, non-random exclusion, explicit identity preservation and named model priority. See [validation notes](alife-0570.md). Source only; compilation and retail verification pending.

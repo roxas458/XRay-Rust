@@ -40,8 +40,8 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 /// Profiles can refer to a specific-character ID instead of containing a
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
-    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>,BTreeMap<String,xray_alife::character::Identity>){
-        let mut records=BTreeMap::new();let mut conflicting=std::collections::BTreeSet::new();
+    pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>,BTreeMap<String,xray_alife::character::Identity>,BTreeMap<String,xray_alife::character::Requirements>){
+        let mut requirements=BTreeMap::new();let mut records=BTreeMap::new();let mut conflicting=std::collections::BTreeSet::new();
         let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::<String,Vec<String>>::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
@@ -75,7 +75,9 @@ impl Installation{
             for c in doc.elements_named("character"){
                 if let Some(id)=c.find_attribute("id"){
                     let mut names=c.children_named("class").flat_map(|c|class_names(c.get_text())).collect::<Vec<_>>();
-                    names.sort();names.dedup();if !names.is_empty(){profile_classes.insert(id.to_owned(),names);}
+                    names.sort();names.dedup();profile_classes.insert(id.to_owned(),names);
+                    let number=|tag|c.children_named(tag).next().and_then(|v|v.get_text().trim().parse::<i32>().ok());
+                    requirements.insert(id.to_owned(),xray_alife::character::Requirements{rank:number("rank"),reputation:number("reputation")});
                 }
                 if let Some(id)=c.find_attribute("id"){
                     let mut choices=c.children_named("specific_character");
@@ -88,11 +90,11 @@ impl Installation{
         for (profile,names) in profile_classes{
             // Preserve explicit identities; match each declared class token.
             if visuals.contains_key(&profile)||profiles.contains_key(&profile){continue;}
-            let mut pool=names.iter().filter_map(|class|classes.get(class)).flatten().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>();
+            let mut pool=if names.is_empty(){records.values().filter(|c|c.eligible_for_class()).filter_map(|c|c.visual.as_ref().map(|v|(c.specific_id.clone(),v.clone()))).collect::<Vec<_>>()}else{names.iter().filter_map(|class|classes.get(class)).flatten().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>()};
             pool.sort();pool.dedup();
             if !pool.is_empty(){pools.insert(profile,pool);}
         }
-        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles,records)
+        println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles,records,requirements)
     }
 }
 fn class_names(value:&str)->std::vec::IntoIter<String>{
