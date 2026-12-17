@@ -247,7 +247,8 @@ impl Installation{
         let motions=VisualMotions::of(&ogf).ok_or("model has no skeleton")?;
         let deps=VisualDependencies::resolve(&package.description,&self.search);
         let bones=&package.description.bones;
-        if bones.is_empty()||bones.len()>256||bones.len()!=motions.bones.len()||bones.iter().zip(&motions.bones).any(|(a,b)|!a.name.eq_ignore_ascii_case(&b.name)){return Err("bone order mismatch".into());}
+        let bone_order=bone_name_order(bones.iter().map(|b|b.name.as_str()),motions.bones.iter().map(|b|b.name.as_str())).ok_or("bone name mapping mismatch")?;
+        if bone_order.iter().enumerate().any(|(i,j)|i!=*j){println!("XRAY_NPC_BONE_REMAP: model={path}; bones={}",bone_order.len());}
         let parents=bones.iter().map(|b|b.parent_index.map(|i|i as usize)).collect();
         let binds=bones.iter().map(|b|b.bind_transform.as_ref().map(VisualTransform::to_matrix).ok_or("missing bind transform")).collect::<Result<Vec<_>,_>>()?;
         let mut skins=Vec::new();let mut skinned=false;
@@ -292,31 +293,43 @@ impl Installation{
         let available=banks.iter().flat_map(|bank|bank.list_motion_names()).filter(|n|names_seen.insert(n.to_string())).map(str::to_owned).collect::<Vec<_>>();
         println!("XRAY_OMF_BANKS: model={path}; referenced={}; unique_names={}",referenced.len(),available.len());
         let mut clips=std::collections::BTreeMap::new();let mut sources=std::collections::BTreeMap::<String,String>::new();
+        let mut attempted_work=0usize;
         for key in requested.iter().take(35){
             let mut timing=ClipTiming{model:path,key,started:std::time::Instant::now(),samples:0};
-            let name=match key.as_str(){
-                "auto-idle"|"auto-walk"|"auto-run"=>{
-                    let mode=match key.as_str(){"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
-                    let Some(n)=xray_game::select_clip(&available,mode)else{continue;};n
-                },n=>{if !available.iter().any(|a|a==n){continue;}n}
-            };
+            let automatic=match key.as_str(){"auto-idle"=>Some(xray_game::Motion::Idle),"auto-walk"=>Some(xray_game::Motion::Walk),"auto-run"=>Some(xray_game::Motion::Run),_=>None};
+            let candidates=if let Some(mode)=automatic{
+                let mut pool=available.clone();let mut out=Vec::new();
+                for _ in 0..4{
+                    let Some(name)=xray_game::select_clip(&pool,mode).map(str::to_owned)else{break;};
+                    pool.retain(|n|!n.eq_ignore_ascii_case(&name));out.push(name);
+                }out
+            }else{available.iter().find(|n|n.as_str()==key.as_str()).cloned().into_iter().collect()};
+            for candidate in &candidates{
+            let name=candidate.as_str();
             let Some((bank,motion))=banks.iter().find_map(|bank|bank.find_motion(name).map(|m|(*bank,m)))else{continue;};
+            if automatic.is_some()&&motion.definition.flags&1!=0{continue;}
             let Ok(desc)=xrf_visual::VisualMotionBaker::describe(&motions.bones,&motions.binds,&bank.parts,motion)else{continue;};
             let count=desc.frame_count as usize;let n=bones.len();
             if desc.bone_count as usize!=n||count==0||count>3600||count.saturating_mul(n)>500_000||!desc.duration.is_finite()||desc.duration<=0.{continue;}
-            let samples=count.min(90);let cost=samples*n*std::mem::size_of::<xray_game::skeleton::Joint>();
-            if bytes.saturating_add(cost)>budget{continue;}
+            let samples=skeletal_samples(count,n,budget.saturating_sub(bytes),automatic.is_some());
+            if samples==0{continue;}
+            let work=count.saturating_mul(n);
+            if attempted_work.saturating_add(work)>2_000_000{continue;}
+            attempted_work+=work;
             let Ok(baked)=xrf_visual::VisualMotionBaker::bake(&motions.bones,&motions.binds,&bank.parts,motion)else{continue;};
             let stride=n*VisualTransform::FLOATS;
             if baked.transforms.len()!=count*stride{continue;}
             let mut frames=Vec::with_capacity(samples);
             for i in 0..samples{
                 let frame=if samples==1{0}else{i*(count-1)/(samples-1)};
-                let world=baked.transforms[frame*stride..(frame+1)*stride].chunks_exact(12).map(|v|VisualTransform::from_floats(v.try_into().unwrap()).to_matrix()).collect::<Vec<_>>();
+                let raw=&baked.transforms[frame*stride..(frame+1)*stride];
+                let world=bone_order.iter().map(|&index|VisualTransform::from_floats(raw[index*12..(index+1)*12].try_into().unwrap()).to_matrix()).collect::<Vec<_>>();
                 let Some(local)=rig.local_pose(&world)else{break;};frames.push(local);
             }
             if frames.len()!=samples{continue;}
             timing.samples=frames.len();let clip=BoneClip{frames};bytes+=clip.bytes();clips.insert(key.clone(),(clip,desc.duration));sources.insert(key.clone(),name.to_owned());
+            break;
+            }
         }
         if clips.is_empty(){return Err("no supported skeletal clip".into());}
         // Match the source precedence of VisualMotions::bake_named:
@@ -365,7 +378,10 @@ impl Installation{
                 // Original FX targets a bone subtree; cycle targets a partition.
                 // NoMix and auto-selected base cycles keep their previous path.
                 if key.starts_with("auto-")||d.flags&0b100!=0{continue;}
-                let mask=if d.flags&1!=0{rig.fx_mask(d.bone_or_part)}else{
+                let mask=if d.flags&1!=0{
+                    let target=if d.bone_or_part==u16::MAX{Some(u16::MAX)}else{bone_order.iter().position(|&i|i==d.bone_or_part as usize).map(|i|i as u16)};
+                    target.and_then(|i|rig.fx_mask(i))
+                }else{
                     bank.parts.get(d.bone_or_part as usize).and_then(|part|rig.partition_mask(part.list_bone_names()))
                 };
                 if let Some(mask)=mask{
@@ -384,6 +400,22 @@ impl Installation{
     }
 }
 
+fn bone_name_order<'a>(packed:impl IntoIterator<Item=&'a str>,motion:impl IntoIterator<Item=&'a str>)->Option<Vec<usize>>{
+    let mut by_name=std::collections::BTreeMap::new();
+    for (i,name) in motion.into_iter().enumerate(){
+        if name.is_empty()||i>=256||by_name.insert(name.to_ascii_lowercase(),i).is_some(){return None;}
+    }
+    let mut order=Vec::new();
+    for name in packed{order.push(by_name.remove(&name.to_ascii_lowercase())?);}
+    (!order.is_empty()&&by_name.is_empty()).then_some(order)
+}
+fn skeletal_samples(frames:usize,bones:usize,remaining:usize,primary:bool)->usize{
+    let Some(stride)=bones.checked_mul(std::mem::size_of::<xray_game::skeleton::Joint>()).filter(|n|*n>0)else{return 0;};
+    let full=remaining/stride;
+    let share=if primary{(full/3).max(2).min(full)}else{full};
+    let n=frames.min(60).min(share);
+    if frames>1&&n<2{0}else{n}
+}
 struct ClipTiming<'a>{model:&'a str,key:&'a str,started:std::time::Instant,samples:usize}
 impl Drop for ClipTiming<'_>{fn drop(&mut self){
     println!("XRAY_NPC_CLIP_LOAD: model={}; key={}; path=skeletal; frames={}; ms={}; status={}",self.model,self.key,self.samples,self.started.elapsed().as_millis(),if self.samples>0{"ready"}else{"skipped"});
@@ -391,6 +423,19 @@ impl Drop for ClipTiming<'_>{fn drop(&mut self){
 #[cfg(test)]
 mod loading_budget_tests{
     use super::*;
+    #[test]fn names_allow_reordered_bones_but_reject_ambiguity(){
+        assert_eq!(bone_name_order(["root","Head"],["head","ROOT"]),Some(vec![1,0]));
+        assert!(bone_name_order(["root","root"],["root","head"]).is_none());
+        assert!(bone_name_order(["root","head"],["ROOT","root"]).is_none());
+        assert!(bone_name_order(["root"],["root","head"]).is_none());
+    }
+    #[test]fn skeletal_clip_reduces_samples_instead_of_discarding(){
+        let stride=40*std::mem::size_of::<xray_game::skeleton::Joint>();
+        assert_eq!(skeletal_samples(90,40,stride*18,true),6);
+        assert_eq!(skeletal_samples(90,40,stride*2,true),2);
+        assert_eq!(skeletal_samples(90,40,stride,true),0);
+        assert_eq!(skeletal_samples(1,40,stride,true),1);
+    }
     #[test]fn npc_fallback_samples_are_bounded_and_reserve_budget(){
         assert_eq!(npc_legacy_samples(90,1000,768*1024,300_000),12);
         assert_eq!(npc_legacy_samples(90,1000,36000,300_000),0);
