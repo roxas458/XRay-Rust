@@ -23,6 +23,7 @@ impl SessionVm{
             self.context.borrow_mut().binding_target=Some(key);
             let owner=self.lua.create_userdata(GameObject{key,context:self.context.clone()}).map_err(err)?;
             let returned=self.function(path)?.call::<_,Value>(owner).map_err(err)?;
+            let packet_id=self.context.borrow().packet_id(key);
             let attached=self.context.borrow_mut().pending_binder.take();
             self.context.borrow_mut().binding_target=None;
             let key=match (attached,returned){
@@ -38,7 +39,7 @@ impl SessionVm{
                 // Read-only by convention: detached metadata, not a CSE_Abstract.
                 let spawn=self.lua.create_table().map_err(err)?;
                 spawn.set("id",legacy_id).map_err(err)?;spawn.set("canonical_id",canonical.encoded()).map_err(err)?;
-                spawn.set("packet_id",self.context.borrow().packet_id(key)).map_err(err)?;
+                spawn.set("packet_id",packet_id).map_err(err)?;
                 spawn.set("section",section).map_err(err)?;
                 match f.call::<_,Value>((instance.clone(),spawn)).map_err(err)?{
                     Value::Boolean(true)=>{},Value::Boolean(false)=>return Ok(None),
