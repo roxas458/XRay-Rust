@@ -382,7 +382,7 @@ impl Skin{
         let language=p.settings.language;
         let tr=|en,ru|language.text(en,ru);
         let rows=layout.menu_rows(page,controls.len());
-        let font_name=layout.page_styles.get(page).and_then(|s|s.font.as_deref());
+        let font_name=layout.page_styles.get(page).and_then(|s|s.font.as_deref()).or(layout.font.as_deref());
         let mut actions=Vec::new();
         let mut activate=None;
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
@@ -418,11 +418,12 @@ impl Skin{
                 };
                 let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
                 let active=enabled(controls[index].1);
-                let fade=ctx.animate_bool(response.id,active&&p.menu_focus==Some(index));
-                let color=if !active{Color32::from_gray(110)}else if response.is_pointer_button_down_on(){Color32::from_rgb(240,213,147)}else{Color32::from_rgb((190.+32.*fade) as u8,(190.+8.*fade) as u8,(166.-22.*fade) as u8)};
-                let color=if active&&p.menu_focus!=Some(index){layout.page_styles.get(page).and_then(|s|s.color).map(|[r,g,b,a]|Color32::from_rgba_unmultiplied(r,g,b,a)).unwrap_or(color)}else{color};
+                // The selector art conveys focus; use authored text tint rather than an invented focus gradient.
+                let authored=layout.page_styles.get(page).and_then(|s|s.color).map(|[r,g,b,a]|Color32::from_rgba_unmultiplied(r,g,b,a)).unwrap_or(Color32::WHITE);
+                let color=if active{authored}else{Color32::from_gray(110)};
                 let style=crate::retail_draw::TextStyle{font:font_name.map(str::to_owned),color:None,align:crate::retail_draw::TextAlign::Center,caption:None};
-                self.text_box(ui.painter(),rect.shrink(2.),caption,Some(&style),color,crate::retail_draw::TextAlign::Center,(rect.height()*0.77).min(48.));
+                let size=layout.menu_caption_height(page,rows[index])*canvas.height()/768.;
+                self.text_box(ui.painter(),rect.shrink(2.),caption,Some(&style),color,crate::retail_draw::TextAlign::Center,size);
                 if !active&&response.hovered(){response.on_hover_text(tr("Unavailable in this engine build","Недоступно в этой версии движка"));}
             }
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
@@ -520,7 +521,7 @@ impl Skin{
                     let r=egui::Rect::from_center_size(radar_rect.center(),place(canvas,pic.rect).size());
                     painter.image(t.id(),r,uv,Color32::WHITE);
                 }}
-                if let Some(r)=z.anchor("clock_wnd"){let r=z.anchor("background").map_or(r,|b|Rect{x:r.x+b.x,y:r.y+b.y,..r});self.hud_text(&painter,place(canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
+                if let Some(r)=z.anchor("clock_wnd"){self.hud_text(&painter,place(canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
             }else if let Some((t,uv))=layout.hud_picture(&["map_frame","minimap_frame"]).and_then(|p|self.picture(p)){painter.image(t.id(),radar_rect,uv,Color32::WHITE);}
         }
         for (names,value) in [(&["clock","time","clock_value","static_clock"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60)),(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity))]{

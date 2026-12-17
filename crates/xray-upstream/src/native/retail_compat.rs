@@ -37,6 +37,19 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
         }
     }
 }
+impl Installation{
+    /// Apply the same bounded gameplay include resolution for character
+    /// definitions and dialogue binding. Do not silently drop malformed files.
+    pub(super) fn character_document(&self,path:&str,data:&[u8])->Result<XmlDocument,String>{
+        let source=XmlEngineSource::decode(data).map_err(err)?;
+        if !source.lines().any(|l|l.trim_start().starts_with("#include")){return parse_xml(&source).map(|(d,_)|d);}
+        let logical=path.replace('/',"\\").to_ascii_lowercase();
+        let expanded=super::story::expand_dialog(&logical,&mut |p|{
+            if p==logical{Ok(source.clone())}else{XmlEngineSource::decode(&self.read(p,8*1024*1024)?).map_err(err)}
+        },&mut Default::default(),&mut 0,0)?;
+        parse_xml(&expanded).map(|(d,_)|d)
+    }
+}
 /// Profiles can refer to a specific-character ID instead of containing a
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
@@ -54,8 +67,10 @@ impl Installation{
         for path in paths.into_iter().take(128){
             let Ok(bytes)=self.read(&path,8*1024*1024) else{continue;};
             used+=bytes.len();if used>32*1024*1024{break;}
-            let Ok(text)=XmlEngineSource::decode(&bytes) else{continue;};
-            let Ok((doc,_))=parse_xml(&text) else{continue;};
+            let doc=match self.character_document(&path,&bytes){
+                Ok(doc)=>doc,Err(e)=>{eprintln!("XRAY_CHARACTER_XML_SKIP: {path}: {e}");continue;}
+            };
+            println!("XRAY_CHARACTER_XML: {path}; specific={}; profiles={}",doc.elements_named("specific_character").count(),doc.elements_named("character").count());
             for c in doc.elements_named("specific_character"){
                 let Some(id)=c.find_attribute("id").filter(|s|!s.trim().is_empty())else{continue;};
                 if conflicting.contains(id){continue;}
@@ -106,7 +121,8 @@ impl Installation{
         for (profile,names) in profile_classes{
             // Preserve explicit identities; match each declared class token.
             if visuals.contains_key(&profile)||profiles.contains_key(&profile){continue;}
-            let mut pool=if names.is_empty(){records.values().filter(|c|c.eligible_for_class()).filter_map(|c|c.visual.as_ref().map(|v|(c.specific_id.clone(),v.clone()))).collect::<Vec<_>>()}else{names.iter().filter_map(|class|classes.get(class)).flatten().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>()};
+            if names.is_empty(){eprintln!("XRAY_CHARACTER_PROFILE_SKIP: {profile}: no explicit specific ID or class");continue;}
+            let mut pool=names.iter().filter_map(|class|classes.get(class)).flatten().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>();
             pool.sort();pool.dedup();
             if !pool.is_empty(){pools.insert(profile,pool);}
         }

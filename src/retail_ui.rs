@@ -73,12 +73,15 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             match xray_rust::ui::retail::bitmap_font(norm(&path),&source){
                 Ok(parsed)=>{
                     let score=parsed.glyphs.keys().filter(|c|c.is_ascii_alphabetic()||('А'..='я').contains(c)).count();
-                    if best.as_ref().is_none_or(|(old,_)|score>*old){best=Some((score,parsed));}
+                    let stem=norm(&ini);let native=!stem.ends_with("_cent.ini")&&!stem.ends_with("_west.ini");
+                    let rank=(native,score,stem.contains("_1024"));
+                    if best.as_ref().is_none_or(|(old,_)|rank>*old){best=Some((rank,parsed));}
                 }
                 Err(e)=>println!("XRAY_UI_FONT_SKIP: {ini}: {e}")
             }
         }
-        if let Some((score,parsed))=best{
+        if let Some(((native,score,_),parsed))=best{
+            println!("XRAY_UI_FONT_VARIANT: {font}; native_cyrillic_sheet={native}");
             println!("XRAY_UI_FONT_READY: {font}; texture={}; alphabet_glyphs={score}",parsed.texture);
             if catalog.menu_font.is_none()||catalog.layouts.get("ui_mm_main").and_then(|l|l.font.as_ref())==Some(font){catalog.menu_font=Some(parsed.clone());}
             catalog.fonts.insert(font.clone(),parsed);
@@ -86,7 +89,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     }
     println!("XRAY_UI_STAGE: cursor");
     let cursor="textures\\ui\\ui_ani_cursor.dds";
-    if index.ui_texture(cursor).is_some()||install.resolve_ui_texture(cursor).is_ok(){
+    let authored_cursor=catalog.layouts.iter().filter(|(k,_)|k.starts_with("ui_cursor")).flat_map(|(_,l)|l.pictures.iter()).find_map(|p|catalog.sprite(&p.reference,p.crop).filter(|s|index.exact(&s.texture).is_some()||index.ui_texture(&s.texture).is_some()));
+    if let Some(sprite)=authored_cursor{catalog.sprites.insert("retail_cursor".into(),sprite);}
+    else if index.ui_texture(cursor).is_some()||install.resolve_ui_texture(cursor).is_ok(){
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
     println!("XRAY_UI_STAGE: map");
@@ -166,7 +171,10 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         match install.read(&actual,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
             Ok(t)=>{
                 if t.width.max(t.height)>4096||bytes.saturating_add(t.pixels.len())>ui_budget{failed+=1;println!("XRAY_UI_TEXTURE_BUDGET_SKIP: {path}; {}x{}; bytes={}",t.width,t.height,t.pixels.len());continue;}
-                let image=Texture{width:t.width,height:t.height,rgba:t.pixels};
+                let mut rgba=t.pixels;
+                // The original font shader uses the alpha channel as the glyph mask.
+                if catalog.fonts.values().any(|f|f.texture==path){for p in rgba.chunks_exact_mut(4){p[0]=255;p[1]=255;p[2]=255;}}
+                let image=Texture{width:t.width,height:t.height,rgba};
                 if image.validate().is_ok(){bytes+=image.rgba.len();println!("XRAY_UI_TEXTURE: {path} -> {actual}; {}x{}",image.width,image.height);images.insert(path,image);}
             },
             Err(e)=>{failed+=1;if failed<=12{println!("XRAY_UI_TEXTURE_SKIP: {path}: {e}");}}

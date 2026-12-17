@@ -33,15 +33,22 @@ impl Installation{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let catalog=EnvironmentReader::read(&project,XrayEngine::Vanilla).map_err(err)?;
         println!("Environment configs: {}; findings: {}",catalog.configs.len(),catalog.findings.len());
-        Ok(catalog.cycles.into_iter().map(|c|c.name).collect())
+        Ok(catalog.cycles.into_iter().filter(|c|c.keyframes.iter().filter(|k|k.time.is_some()).count()>=2).map(|c|c.name).collect())
     }
     pub fn weather_cycle(&self,level:&str,name:&str)->Result<Cycle,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let engine=XrayEngine::Vanilla;
         let catalog=EnvironmentReader::read(&project,engine).map_err(err)?;
-        let cycle=catalog.find_cycle(name).ok_or("weather cycle not found; use list-weather")?;
+        let valid=|c:&&xrf_environment::WeatherCycle|c.keyframes.iter().filter(|k|k.time.is_some()).count()>=2;
+        let cycle=catalog.find_cycle(name).filter(valid).or_else(||{
+            // The GOG retail catalog reports a pseudo-cycle [default].
+            // An explicit default request can use the authored clear day;
+            // this is not the original weather probability scheduler.
+            matches!(name,"default"|"[default]").then(||catalog.find_cycle("default_clear").filter(valid)).flatten()
+        }).ok_or("weather cycle not found; use list-weather")?;
+        if cycle.name!=name{println!("XRAY_WEATHER_ALIAS: {name} -> {}",cycle.name);}
         let mut keys=Vec::new();
-        for k in &cycle.keyframes{
+        for k in cycle.keyframes.iter().filter(|k|k.time.is_some()){
             let d=WeatherDescriptor::new(k,engine);
             let mut sounds=Vec::new();
             if let Some(a)=d.ambient.as_deref().and_then(|n|catalog.find_level_ambient(level,n)){
@@ -57,7 +64,7 @@ impl Installation{
             keys.push(Keyframe{time:d.time as f32,sky_texture:d.sky_texture,clouds_texture:d.clouds_texture,clouds:d.clouds_color,sky:d.sky_color,fog:d.fog_color,fog_density:d.fog_density,fog_distance:d.fog_distance,
                 ambient:[d.ambient_color[0],d.ambient_color[1],d.ambient_color[2]],hemi:[d.hemi_color[0],d.hemi_color[1],d.hemi_color[2]],sun:d.sun_color,direction:d.sun_direction.unwrap_or([0.,-1.,0.]),rain:d.rain_density,sun_shafts:d.sun_shafts_intensity,sounds});
         }
-        Cycle::new(name.into(),keys)
+        Cycle::new(cycle.name.clone(),keys)
     }
 }
 
@@ -88,12 +95,12 @@ impl Installation{
 impl Installation{
     pub fn cache_menu_music(&self,bank:&mut Bank,name:&str)->Result<(),String>{
         if bank.get(name).is_some(){return Ok(());}
-        let direct_error=match self.cache_sound(bank,name){Ok(())=>return Ok(()),Err(e)=>e};
+        let direct_error=match self.sound_bytes(name).and_then(xray_audio::decode_menu).and_then(|clip|bank.insert(name.to_owned(),clip)){Ok(())=>return Ok(()),Err(e)=>e};
         let stem=name.trim().trim_matches('"').replace('/',"\\");
         let stem=stem.strip_suffix(".ogg").unwrap_or(&stem);
         let pair=(self.sound_bytes(&format!("{stem}_l")),self.sound_bytes(&format!("{stem}_r")));
         if let (Ok(l),Ok(r))=pair{
-            match decode(l).and_then(|l|decode(r).and_then(|r|xray_audio::stereo_pair(l,r))){
+            match xray_audio::decode_menu(l).and_then(|l|xray_audio::decode_menu(r).and_then(|r|xray_audio::stereo_pair(l,r))){
                 Ok(clip)=>return bank.insert(name.to_owned(),clip),
                 Err(e)=>println!("XRAY_MENU_MUSIC_PAIR_SKIP: {stem}: {e}"),
             }
@@ -105,7 +112,7 @@ impl Installation{
             let p=p.replace('/',"\\").to_ascii_lowercase();let p=p.trim_start_matches("sounds\\");
             p.starts_with(&prefix)&&p.ends_with(".ogg")&&!p.ends_with("_l.ogg")&&!p.ends_with("_r.ogg")
         }).take(8){
-            if let Ok(clip)=self.read(&path,MAX_OGG).and_then(decode){
+            if let Ok(clip)=self.read(&path,MAX_OGG).and_then(xray_audio::decode_menu){
                 println!("XRAY_MENU_MUSIC_RESOLVED: {name} -> {path}");return bank.insert(name.to_owned(),clip);
             }
         }
@@ -117,7 +124,7 @@ impl Installation{
         }).take(8){
             let Some(left)=path.strip_suffix("_l.ogg").or_else(||path.strip_suffix("_L.OGG"))else{continue;};
             if let (Ok(l),Ok(r))=(self.read(&path,MAX_OGG),self.sound_bytes(&format!("{left}_r"))){
-                if let Ok(clip)=decode(l).and_then(|l|decode(r).and_then(|r|xray_audio::stereo_pair(l,r))){
+                if let Ok(clip)=xray_audio::decode_menu(l).and_then(|l|xray_audio::decode_menu(r).and_then(|r|xray_audio::stereo_pair(l,r))){
                     println!("XRAY_MENU_MUSIC_RESOLVED: {name} -> {left}_l/r");return bank.insert(name.to_owned(),clip);
                 }
             }
@@ -128,10 +135,10 @@ impl Installation{
         let paths=self.sound_paths();
         let exact=|suffix:&str|paths.iter().find(|p|p.replace('/',"\\").to_ascii_lowercase().trim_start_matches("sounds\\")==format!("{logical}{suffix}"));
         if let Some(path)=exact(".ogg"){
-            if let Ok(clip)=self.read(path,MAX_OGG).and_then(decode){return bank.insert(name.to_owned(),clip);}
+            if let Ok(clip)=self.read(path,MAX_OGG).and_then(xray_audio::decode_menu){return bank.insert(name.to_owned(),clip);}
         }
         if let (Some(l),Some(r))=(exact("_l.ogg"),exact("_r.ogg")){
-            if let Ok(clip)=self.read(l,MAX_OGG).and_then(decode).and_then(|l|self.read(r,MAX_OGG).and_then(decode).and_then(|r|xray_audio::stereo_pair(l,r))){
+            if let Ok(clip)=self.read(l,MAX_OGG).and_then(xray_audio::decode_menu).and_then(|l|self.read(r,MAX_OGG).and_then(xray_audio::decode_menu).and_then(|r|xray_audio::stereo_pair(l,r))){
                 return bank.insert(name.to_owned(),clip);
             }
         }

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.62.2 — Original Main Menu & HUD Fidelity (initial correction)
+
+- Accept four-component authored font coordinates, select native font sheets, use glyph alpha masks and authored menu text metrics, correct nested HUD clock positioning and allow bounded longer menu music. Includes the pending 0.62.1 NPC/profile/weather draft. Source changes only; build and tests pending.
+
 ## 0.62.0 — Full Engine Audit, Runtime Stability & Compilation Readiness (stabilization)
 
 - Reconcile online/offline movement invariant, reject ambiguous character profiles and squad IDs, clean restored logic state, share immutable info catalog, and correct manual workflow artifact naming. [Validation checklist](audit-0620.md). Source inspection only; compiler and test results pending.

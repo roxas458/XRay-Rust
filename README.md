@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.62.0-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.62.2-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.62.0:** Stabilization and targeted source audit; no new gameplay features. Compilation, tests and retail validation are required before further feature development. [Validation checklist](docs/audit-0620.md).
+> **Development status — 0.62.2:** Retail menu font, audio, caption sizing and HUD alignment fixes, plus the pending 0.62.1 profile/weather changes. Compilation and retail validation pending. [Validation notes](docs/ui-0622.md).
 
 ## Features
 

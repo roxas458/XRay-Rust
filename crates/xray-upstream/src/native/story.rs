@@ -127,7 +127,7 @@ impl Installation{
 pub struct TaskConfig{pub id:String,pub title:Option<String>,pub description:Option<String>,pub target:Option<String>,pub status_functor:Option<String>}
 
 
-fn expand_dialog(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>,stack:&mut std::collections::BTreeSet<String>,budget:&mut usize,depth:usize)->Result<String,String>{
+pub(super) fn expand_dialog(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>,stack:&mut std::collections::BTreeSet<String>,budget:&mut usize,depth:usize)->Result<String,String>{
     if depth>16||!stack.insert(path.to_owned()){return Err("recursive dialogue include".into());}
     let source=read(path)?;*budget=budget.checked_add(source.len()).ok_or("dialogue include overflow")?;
     if *budget>8*1024*1024{return Err("dialogue include budget".into());}
@@ -171,8 +171,7 @@ impl Installation{
         for path in paths.into_iter().take(128){
             let Ok(data)=self.read(&path,8*1024*1024)else{continue;};
             bytes+=data.len();if bytes>32*1024*1024{break;}
-            let Ok(text)=XmlEngineSource::decode(&data)else{continue;};
-            let Ok((doc,_))=super::retail_compat::parse_xml(&text)else{continue;};
+            let doc=match self.character_document(&path,&data){Ok(v)=>v,Err(e)=>{eprintln!("XRAY_NPC_DIALOGUE_XML_SKIP: {path}: {e}");continue;}};
             for c in doc.elements_named("specific_character"){
                 let Some(id)=c.find_attribute("id")else{continue;};
                 let mut seen=BTreeSet::new();
@@ -209,7 +208,7 @@ impl Installation{
         for path in self.story_catalog().dialogues.into_iter().take(128){
             let Some(size)=self.search.read_size(&path)else{continue;};
             inspected=inspected.saturating_add(size as usize);if inspected>64*1024*1024{break;}
-            let Ok(file)=self.dialog_file(&path)else{continue;};
+            let file=match self.dialog_file(&path){Ok(v)=>v,Err(e)=>{eprintln!("XRAY_DIALOG_XML_SKIP: {path}: {e}");continue;}};
             for id in needed.iter().take(512){
                 if file.find_dialog(id).is_none()||ambiguous.contains(id){continue;}
                 if let Ok(dialog)=Self::dialog_from_file(&file,id){

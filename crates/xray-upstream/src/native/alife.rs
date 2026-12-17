@@ -83,7 +83,15 @@ impl Installation{
         let field=|section:&str,key:&str|->Option<String>{
             regional.as_ref().and_then(|c|c.ltx.get_from(section,key)).or_else(||short_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||squad_cfg.as_ref().and_then(|c|c.ltx.get_from(section,key))).or_else(||system.as_ref().ok().and_then(|c|c.ltx.get_from(section,key))).map(str::to_owned)
         };
-        let identity_for=|section:&str,id:u32|field(section,"character_profile").and_then(|p|choose(&p,id)).or_else(||choose(section,id));
+        let identity_for=|section:&str,id:u32|{
+            // An exact authored member ID/alias must not be overwritten by
+            // the member's inherited generic character_profile.
+            let profile=field(section,"character_profile");
+            if character_records.contains_key(section)||profile_aliases.contains_key(section){
+                return choose(section,id);
+            }
+            profile.as_deref().and_then(|p|choose(p,id)).or_else(||choose(section,id))
+        };
         let visual_for=|section:&str,id:u32|identity_for(section,id).map(|(_,visual)|visual)
             .or_else(||field(section,"visual").filter(|s|!s.trim().is_empty()));
         let skipped_objects=placed.skipped.len();let mut actor_custom_data=None;let mut changers=Vec::new();
@@ -257,12 +265,13 @@ impl Installation{
                         if seeds.len()>=128{break;}
                         if field(&member,"class").is_none(){startup_missing+=1;continue;}
                         let occupied=seeds.iter().filter_map(|s|nav.position(s.node)).collect::<Vec<_>>();
-                        let Some(n)=nav.spawn_node_spaced(terrain.node,terrain.position,&occupied,16.,1.8).or_else(||nav.spawn_node(terrain.node,terrain.position,&occupied,16.))else{startup_missing+=1;spawn_unplaced+=1;continue;};
+                        let Some(n)=nav.spawn_node_spaced(terrain.node,terrain.position,&occupied,24.,1.8).or_else(||nav.spawn_node_spaced(terrain.node,terrain.position,&occupied,16.,1.2))else{startup_missing+=1;spawn_unplaced+=1;continue;};
                         let Some(position)=nav.position(n) else{continue;};
                         seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member,0x8000_0000|(idx as u32*16+j as u32)),position,node:n});
                         let id=0x8000_0000|(idx as u32*16+j as u32);
                         let specific=identity_for(&member,id).map(|(name,_)|name).unwrap_or_default();
                         let profile=field(&member,"character_profile").unwrap_or_default();
+                        println!("XRAY_STARTUP_NPC: id={id}; member={member}; profile={profile}; specific={specific}; home={}",terrain.name);
                         if !specific.is_empty()||!profile.is_empty(){npc_profiles.insert(id,(specific,profile));}
                         assignments.push((id,terrain.node));
                         startup+=1;
@@ -306,7 +315,7 @@ impl Installation{
         for (id,c) in simulation.characters.iter().filter(|(_,c)|c.no_random){println!("XRAY_NPC_NAMED: id={id}; specific={}; profile={}; name_key={:?}; community={:?}; rank={:?}; reputation={:?}; visual={:?}",c.specific_id,c.profile_id,c.name_key,c.community,c.rank,c.reputation,c.visual);}
         let unique_identities=npc_profiles.values().filter(|(id,_)|!id.is_empty()).map(|(id,_)|id).collect::<std::collections::BTreeSet<_>>().len();
         println!("XRAY_NPC_IDENTITIES: profiles={}; specific={}; unique={}",npc_profiles.len(),npc_profiles.values().filter(|(id,_)|!id.is_empty()).count(),unique_identities);
-        let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,_))=npc_profiles.get(&id){names.push(specific.clone());}(id,names)}).collect::<Vec<_>>();
+        let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,profile))=npc_profiles.get(&id){names.push(specific.clone());names.push(profile.clone());}(id,names)}).collect::<Vec<_>>();
         for (id,names) in identity{simulation.set_job_names(id,names);}
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         let named_homes=simulation.assign_exclusive_homes(&jobs);

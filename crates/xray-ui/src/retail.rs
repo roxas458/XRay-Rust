@@ -14,7 +14,7 @@ pub struct Picture{pub name:String,pub rect:Rect,pub reference:String,pub crop:O
 #[derive(Clone,Debug)]
 pub struct MenuEntry{pub name:String,pub caption:String}
 #[derive(Clone,Debug,Default)]
-pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>,pub color:Option<[u8;4]>}
+pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>,pub color:Option<[u8;4]>,pub font_height:Option<f32>,pub spacing:Option<f32>}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
@@ -184,7 +184,7 @@ pub fn parse_layout_with_colors(source:&str,text:&str,colors:&BTreeMap<String,[u
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
                 Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
             }).take(40).collect::<Vec<_>>();
-            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned),color:color(n)});}
+            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned),color:color(n),font_height:attr(n,"font_size").or_else(||attr(n,"text_height")).filter(|v|(8.0..=64.).contains(v)),spacing:attr(n,"vert_interval").filter(|v|(0.0..=40.).contains(v))});}
         }
     }
     Ok(l)
@@ -259,8 +259,10 @@ pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
         if group=="mb_symbol_coords"{unicode=true;}
         if k.trim()=="height"{height=v.trim().parse::<f32>().unwrap_or(0.);continue;}
         let Ok(id)=k.trim().parse::<u32>()else{continue;};
-        let values=v.split(|c:char|c==','||c.is_ascii_whitespace()).filter(|s|!s.is_empty()).map(str::parse::<f32>).collect::<Result<Vec<_>,_>>().unwrap_or_default();
-        if values.len()==3&&rows.len()<65536{rows.insert(id,[values[0],values[1],values[2]]);}
+        let values=v.split(|c:char|c==','||c.is_ascii_whitespace()).map(|s|s.trim_matches('"')).filter(|s|!s.is_empty()).map(str::parse::<f32>).collect::<Result<Vec<_>,_>>().unwrap_or_default();
+        // Retail INI uses both three- and four-component coordinate rows.
+        // The original font reader uses x, y and right; height is section-wide.
+        if matches!(values.len(),3|4)&&values.iter().all(|v|v.is_finite())&&rows.len()<65536{rows.insert(id,[values[0],values[1],values[2]]);}
     }
     if rows.is_empty()&&!widths.is_empty(){
         for (id,w) in widths{let x=(id%16) as f32*height;let y=(id/16) as f32*height;rows.insert(id,[x,y,x+w]);}
@@ -287,6 +289,7 @@ pub fn menu_audio(text:&str)->Result<(Vec<String>,Option<String>),String>{
 #[cfg(test)]
 mod fidelity_tests{
     use super::*;
+    #[test]fn retail_four_value_coordinates(){let f=bitmap_font("f".into(),"[symbol_coords]\nheight=19\n065=12, 4, 22, 23\n193=24, 4, 35, 23").unwrap();assert_eq!(f.glyphs[&'A'].w,10.);assert_eq!(f.glyphs[&'Б'].w,11.);}
     #[test]fn font_coordinates_accept_legacy_spacing(){let f=bitmap_font("f".into(),"[ MB_SYMBOL_COORDS ]\nheight=16\n01041=\"2 4 9\"").unwrap();assert_eq!(f.glyphs[&'Б'].w,8.);}
     #[test]fn font_coordinates(){let f=bitmap_font("f".into(),"[mb_symbol_coords]\nheight=16\n01041=2,4,9").unwrap();assert_eq!(f.glyphs[&'Б'].w,8.);}
     #[test]fn map_axis(){let m=MapImage{texture:"map".into(),bounds:[0.,0.,100.,200.]};assert_eq!(m.position([25.,9.,150.]),Some([0.25,0.25]));assert!(m.position([-1.,0.,0.]).is_none());}
@@ -470,10 +473,16 @@ impl Layout{
     pub fn menu_rows(&self,page:&str,count:usize)->Vec<Rect>{
         if count==0{return vec![];}
         let h=self.page_styles.get(page).and_then(|s|s.height).unwrap_or(self.row_height).max(10.);
-        let gap=self.row_gap;
+        let gap=self.page_styles.get(page).and_then(|s|s.spacing).unwrap_or(self.row_gap);
         let need=h*count as f32+gap*count.saturating_sub(1) as f32;
         let scale=(self.menu.h/need).min(1.);
         (0..count).map(|i|Rect{x:self.menu.x,y:self.menu.y+i as f32*(h+gap)*scale,w:self.menu.w,h:h*scale}).collect()
+    }
+    pub fn menu_caption_height(&self,page:&str,row:Rect)->f32{
+        let style=self.page_styles.get(page);
+        let name=style.and_then(|s|s.font.as_deref()).or(self.font.as_deref());
+        let nominal=name.and_then(|n|{let digits=n.trim_end_matches(|c:char|c.is_ascii_digit());n[digits.len()..].parse::<f32>().ok()}).filter(|v|(8.0..=64.).contains(v));
+        style.and_then(|s|s.font_height).or(nominal).unwrap_or(19.).min(row.h*0.9)
     }
     pub fn moving_art(&self,p:&Picture)->bool{
         let mut node=Some(p.node);
@@ -493,6 +502,7 @@ mod menu_050_tests{
         let rows=l.menu_rows("menu_main",2);assert_eq!((rows[0].x,rows[0].y,rows[1].y,rows[1].h),(25.,105.,145.,30.));
         assert!(l.page(false,false,false,false).is_none());
     }
+    #[test]fn authored_caption_and_gap(){let l=parse_layout("menu","<menu_main font='graffiti19' btn_height='30' vert_interval='3'><btn name='a' caption='A'/><btn name='b' caption='B'/></menu_main>").unwrap();let r=l.menu_rows("menu_main",2);assert_eq!(r[1].y-r[0].y,33.);assert_eq!(l.menu_caption_height("menu_main",r[0]),19.);}
     #[test]fn moving_art_keeps_child_group(){
         let l=parse_layout("test","<shniaga_wnd width='300' height='300'><shniaga width='100' height='40'><texture>ui/a</texture><auto_static width='20' height='20'><texture>ui/b</texture></auto_static></shniaga></shniaga_wnd>").unwrap();
         assert_eq!(l.pictures.len(),2);assert!(l.pictures.iter().all(|p|l.moving_art(p)));
