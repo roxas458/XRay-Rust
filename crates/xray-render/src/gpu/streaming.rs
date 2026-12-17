@@ -21,7 +21,7 @@ impl Entry{
 }
 fn cost(t:&Texture)->usize{t.rgba.len().saturating_add(crate::mip::cost(t.width,t.height))}
 pub(super) fn stage(t:Texture,used:&mut usize)->(Texture,Option<Texture>){
-    if t.width.max(t.height)<=64||cost(&t)>PER_FRAME||t.rgba.len()>STAGING.saturating_sub(*used){return (t,None);}
+    if t.validate().is_err()||t.width.max(t.height)<=64||cost(&t)>PER_FRAME||t.rgba.len()>STAGING.saturating_sub(*used){return (t,None);}
     let Ok(low)=crate::world::shrink_ref(&t,64)else{return (t,None);};
     *used+=t.rgba.len();(low,Some(t))
 }

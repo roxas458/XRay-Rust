@@ -51,7 +51,13 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
     groups.sort_by_key(|((name,_),_)|!name.starts_with("terrain:"));
     let mut remaining=groups.len();
     for ((name,mode),parts) in groups {
-        let mut vertices=Vec::new();let mut indices=Vec::new();let mut spans=Vec::new();let mut sectors=std::collections::BTreeSet::new();let mut mapped=true;
+        let vertex_count=parts.iter().try_fold(0usize,|sum,p|sum.checked_add(p.vertices.len())).ok_or("batch vertex overflow")?;
+        let index_count=parts.iter().try_fold(0usize,|sum,p|sum.checked_add(p.indices.len())).ok_or("batch index overflow")?;
+        if vertex_count>2_000_000||index_count>6_000_000{return Err("invalid batch mesh counts".into());}
+        let mut vertices=Vec::new();let mut indices=Vec::new();
+        vertices.try_reserve_exact(vertex_count).map_err(|_|"batch vertex allocation failed")?;
+        indices.try_reserve_exact(index_count).map_err(|_|"batch index allocation failed")?;
+        let mut spans=Vec::new();let mut sectors=std::collections::BTreeSet::new();let mut mapped=true;
         for p in parts{
             if p.sectors.is_empty(){mapped=false;}else{sectors.extend(p.sectors.iter().copied());}
             let base=u32::try_from(vertices.len()).map_err(|_|"vertex count overflow")?;
