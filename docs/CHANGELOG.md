@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.74.0 — Native A-Life Simulator & Original Smart Terrain Architecture (switching and allocation)
+
+- Authored switch distance/factor from resolved LTX, deterministic switch transitions, separated online collision proxies and offline graph movement, conflict-aware startup terrain/home and job resolution. Six regression fixtures; compilation and retail validation pending. [Migration notes](alife-0740.md).
+
 ## 0.73.0 — Native Server Entities & Original Object Factory (foundation)
 
 - Common Rust factory for authored and generated metadata, common spawn class dispatch, transactional supply registration, retired generated NPC IDs and unregister integration, separate runtime inventory ownership in Lua. Four new tests; compilation and retail validation pending. [Migration notes](server-entities-0730.md).

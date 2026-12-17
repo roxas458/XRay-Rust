@@ -65,6 +65,12 @@ impl Installation{
         // Real section names and visual fields, read through the mounted config tree.
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let system=configs.system_ltx().map_err(err);
+        // CALifeSwitchManager loads these from the resolved simulator section.
+        let switch_profile=system.as_ref().ok().and_then(|c|{
+            let d=c.ltx.get_from("alife","switch_distance")?.trim().parse::<f32>().ok()?;
+            let k=c.ltx.get_from("alife","switch_factor")?.trim().parse::<f32>().ok()?;
+            xray_alife::switching::SwitchProfile::from_authored(d,k).ok()
+        });
         let squad_cfg=configs.config_path("misc\\squad_descr.ltx").and_then(|p|configs.read_resolution(&p)).ok();
         let regional=configs.config_path(&format!("misc\\squad_descr_{level}.ltx")).and_then(|p|configs.read_resolution(&p)).ok();
         let short=match level{"zaton"=>"zat","jupiter"=>"jup","pripyat"=>"pri",v=>v};
@@ -260,8 +266,7 @@ impl Installation{
                 for (idx,(section,target)) in rows.iter().take(1024).enumerate(){
                     if seeds.len()>=128{break;}
                     let target=target.trim().trim_matches('"');
-                    let Some((terrain,section))=terrains.iter().find(|t|t.name.eq_ignore_ascii_case(target)).map(|t|(t,section))
-                        .or_else(||terrains.iter().find(|t|t.name.eq_ignore_ascii_case(section)).map(|t|(t,target))) else{startup_missing+=1;continue;};
+                    let Some((terrain,section))=xray_alife::population::startup_target(&terrains,section,target) else{startup_missing+=1;continue;};
                     let mut members=field(section,"npc").map(|v|list(&v)).unwrap_or_default();
                     if members.is_empty(){
                         let choices=field(section,"npc_random").map(|v|list(&v)).unwrap_or_default();
@@ -308,6 +313,9 @@ impl Installation{
         }
         let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers,&stationary_paths);
         let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;simulation.world_graph=Some(world_graph);
+        if let Some(profile)=switch_profile{simulation.set_switch_profile(profile);}
+        let profile=simulation.switch_profile();
+        println!("XRAY_ALIFE_SWITCH: authored={}; enter={}; leave={}; admission_budget=4",switch_profile.is_some(),profile.enter(),profile.leave());
         for a in &simulation.agents{spawn_yaws.entry(a.seed.id).or_insert_with(||xray_alife::animation::individual_phase(a.seed.id)*std::f32::consts::TAU);}
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
         println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
@@ -335,13 +343,15 @@ impl Installation{
         println!("XRAY_NPC_IDENTITIES: profiles={}; specific={}; unique={}",npc_profiles.len(),npc_profiles.values().filter(|(id,_)|!id.is_empty()).count(),unique_identities);
         let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,profile))=npc_profiles.get(&id){names.push(specific.clone());names.push(profile.clone());}(id,names)}).collect::<Vec<_>>();
         for (id,names) in identity{simulation.set_job_names(id,names);}
-        let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
-        let named_homes=simulation.assign_exclusive_homes(&jobs);
-        let nearby=simulation.agents.iter().filter(|a|a.seed.id&0x8000_0000==0&&a.seed.squad.is_none()&&simulation.assigned_terrain(a.seed.id).is_none()&&!simulation.characters.get(&a.seed.id).is_some_and(|c|c.no_random)).filter_map(|a|{
+        let (homes,home_conflicts)=xray_alife::population::authored_homes(assignments);
+        let assigned=homes.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
+        // Keep ambiguous authored references out of heuristic home assignment.
+        let named_homes=simulation.assign_exclusive_homes_except(&jobs,&home_conflicts);
+        let nearby=simulation.agents.iter().filter(|a|a.seed.id&0x8000_0000==0&&a.seed.squad.is_none()&&!home_conflicts.contains(&a.seed.id)&&simulation.assigned_terrain(a.seed.id).is_none()&&!simulation.characters.get(&a.seed.id).is_some_and(|c|c.no_random)).filter_map(|a|{
             simulation.terrains.iter().filter(|t|xray_alife::distance(t.position,a.position)<25.).min_by(|x,y|xray_alife::distance(x.position,a.position).total_cmp(&xray_alife::distance(y.position,a.position))).map(|t|(a.seed.id,t.node))
         }).collect::<Vec<_>>();
         let nearby=nearby.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
-        println!("XRAY_SMART_HOME: exclusive={named_homes}; nearby_preview={nearby}");
+        println!("XRAY_SMART_HOME: exclusive={named_homes}; nearby_preview={nearby}; conflicting_authored={}",home_conflicts.len());
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         // The entire terrain roster is available now, independent of packet order.
         for origin in &mut squad_origins{

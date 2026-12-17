@@ -81,6 +81,29 @@ impl WorldGraph{
     pub fn route_from_node(&self,node:u32,goal:u16)->Option<Vec<u16>>{self.graph.route(self.vertex(node)?,goal)}
 }
 
+/// Accept a startup row only when exactly one named terrain matches and
+/// its orientation is unambiguous. Case-insensitive X-Ray name matching.
+pub fn startup_target<'a,'b>(terrains:&'a [super::Terrain],left:&'b str,right:&'b str)->Option<(&'a super::Terrain,&'b str)>{
+    fn matches<'a>(terrains:&'a [super::Terrain],name:&str)->Vec<&'a super::Terrain>{
+        terrains.iter().filter(|t|t.name.eq_ignore_ascii_case(name)).take(2).collect()
+    }
+    let a=matches(terrains,left);let b=matches(terrains,right);
+    match (a.as_slice(),b.as_slice()){
+        ([],[terrain]) if !left.is_empty()=>Some((*terrain,left)),
+        ([terrain],[]) if !right.is_empty()=>Some((*terrain,right)),
+        _=>None,
+    }
+}
+/// Reject conflicting authored home references rather than silently letting
+/// the last row win. Repeated identical rows are deduplicated.
+pub fn authored_homes(rows:impl IntoIterator<Item=(u32,u32)>)->(BTreeMap<u32,u32>,BTreeSet<u32>){
+    let mut homes=BTreeMap::new();let mut conflicts=BTreeSet::new();
+    for (id,node) in rows{
+        if conflicts.contains(&id){continue;}
+        if homes.insert(id,node).is_some_and(|old|old!=node){homes.remove(&id);conflicts.insert(id);}
+    }
+    (homes,conflicts)
+}
 /// Deterministic preview of npc_in_squad: accepts a count or inclusive
 /// min,max range. Original RNG is not emulated. Existing eight-member cap
 /// is preserved to keep IDs/save namespaces and simulation budgets stable.
@@ -126,6 +149,18 @@ pub(super) fn match_vacancies(candidates:&[(usize,Vec<usize>)])->Vec<(usize,usiz
 mod tests{
     use super::*;
     use crate::{GameVertex,Navigation,Node,NONE,Terrain,Seed};
+    #[test]fn startup_orientation_requires_unique_terrain(){
+        let t=|name:&str,node|Terrain{name:name.into(),position:[0.;3],node};
+        let terrains=[t("home",1),t("other",2)];
+        assert_eq!(startup_target(&terrains,"squad","HOME").map(|(t,s)|(t.node,s)),Some((1,"squad")));
+        assert_eq!(startup_target(&terrains,"home","squad").map(|(t,s)|(t.node,s)),Some((1,"squad")));
+        assert!(startup_target(&terrains,"home","other").is_none());
+        let ambiguous=[t("home",1),t("HOME",2)];assert!(startup_target(&ambiguous,"squad","home").is_none());
+    }
+    #[test]fn conflicting_authored_homes_are_quarantined(){
+        let (homes,bad)=authored_homes([(1,4),(1,4),(2,5),(2,6),(2,5),(3,7)]);
+        assert_eq!(homes,BTreeMap::from([(1,4),(3,7)]));assert_eq!(bad,BTreeSet::from([2]));
+    }
     #[test]fn ranges_are_bounded_and_deterministic(){
         assert_eq!(population_count("3",0),Some(3));assert_eq!(population_count("9, 12",0),Some(8));
         assert_eq!(population_count("2,1",0),None);assert_eq!(population_count("1,2,3",0),None);

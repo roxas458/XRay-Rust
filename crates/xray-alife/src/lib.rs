@@ -141,7 +141,7 @@ pub struct Agent{
     node:u32,route:Vec<u32>,cursor:usize,pause:f32,offline_time:f32,patrol:Option<(usize,usize)>,
 }
 /// Bounded initial locomotion job; not the original scripted scheme runtime.
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Job{pub name:String,pub terrain:u32,pub section:String,pub patrol:usize,pub priority:i32}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Group{pub key:u32,pub members:Vec<u32>,pub online:usize}
@@ -150,9 +150,10 @@ pub mod character;
 pub mod animation;
 pub mod population;
 mod crowd;
+pub mod switching;
 #[derive(Clone,Debug)]
 pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
-pub struct Simulation{pub population:population::Population,pub world_graph:Option<population::WorldGraph>,pub story_npcs:std::collections::BTreeMap<u32,u32>,pub trader_npcs:std::collections::BTreeMap<u32,u32>,last_game_time:Option<f32>,pub characters:std::collections::BTreeMap<u32,character::Identity>,pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
+pub struct Simulation{switch_profile:switching::SwitchProfile,pub population:population::Population,pub world_graph:Option<population::WorldGraph>,pub story_npcs:std::collections::BTreeMap<u32,u32>,pub trader_npcs:std::collections::BTreeMap<u32,u32>,last_game_time:Option<f32>,pub characters:std::collections::BTreeMap<u32,character::Identity>,pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
@@ -165,8 +166,10 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
-        Self{population:Default::default(),world_graph:None,story_npcs:Default::default(),trader_npcs:Default::default(),last_game_time:None,characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
+        Self{switch_profile:Default::default(),population:Default::default(),world_graph:None,story_npcs:Default::default(),trader_npcs:Default::default(),last_game_time:None,characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
     }
+    pub fn set_switch_profile(&mut self,profile:switching::SwitchProfile){self.switch_profile=profile;}
+    pub fn switch_profile(&self)->switching::SwitchProfile{self.switch_profile}
     pub fn set_spawn_yaw(&mut self,id:u32,yaw:f32)->bool{
         if !yaw.is_finite(){return false;}
         let Some(a)=self.agents.iter_mut().find(|a|a.seed.id==id)else{return false;};a.yaw=yaw.rem_euclid(std::f32::consts::TAU);true
@@ -184,7 +187,10 @@ impl Simulation{
     /// Infer a home only when all matching authored exclusive jobs agree.
     /// Existing explicit homes remain authoritative.
     pub fn assign_exclusive_homes(&mut self,jobs:&[Job])->usize{
-        let homes=self.agents.iter().filter(|a|!self.assigned.contains_key(&a.seed.id)).filter_map(|a|{
+        self.assign_exclusive_homes_except(jobs,&std::collections::BTreeSet::new())
+    }
+    pub fn assign_exclusive_homes_except(&mut self,jobs:&[Job],excluded:&std::collections::BTreeSet<u32>)->usize{
+        let homes=self.agents.iter().filter(|a|!self.assigned.contains_key(&a.seed.id)&&!excluded.contains(&a.seed.id)).filter_map(|a|{
             let names=self.job_names.get(&a.seed.id)?;
             let nodes=jobs.iter().filter(|j|names.contains(&j.section)).map(|j|j.terrain).collect::<std::collections::BTreeSet<_>>();
             if nodes.len()!=1{return None;}Some((a.seed.id,*nodes.iter().next()?))
@@ -208,8 +214,18 @@ impl Simulation{
         jobs.retain(|j|!j.name.is_empty()&&j.name.len()<=240&&!j.section.is_empty()&&
             self.terrains.iter().any(|t|t.node==j.terrain)&&self.patrols.get(j.patrol).is_some_and(|p|!p.nodes.is_empty()&&p.nodes.iter().all(|n|self.nav.position(*n).is_some())));
         jobs.sort_by(|a,b|b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)).then(a.terrain.cmp(&b.terrain)));
+        // Duplicate identical declarations are harmless; conflicting jobs
+        // with the same authored identity must not win by import order.
+        let mut unique=std::collections::BTreeMap::<(u32,String),Job>::new();let mut conflicts=std::collections::BTreeSet::new();
+        for j in jobs{
+            let key=(j.terrain,j.name.clone());if conflicts.contains(&key){continue;}
+            if let Some(old)=unique.get(&key){if old!=&j{unique.remove(&key);conflicts.insert(key);}}
+            else{unique.insert(key,j);}
+        }
+        let mut jobs=unique.into_values().collect::<Vec<_>>();
+        jobs.sort_by(|a,b|b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)).then(a.terrain.cmp(&b.terrain)));
         jobs.truncate(1024);
-        let mut keys=std::collections::BTreeSet::new();jobs.retain(|j|keys.insert((j.terrain,j.name.clone())));
+        if !conflicts.is_empty(){eprintln!("XRAY_SMART_JOB_CONFLICTS: {}",conflicts.len());}
         self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();self.pending_signals.clear();self.logic.clear();self.cover_owners.clear();self.exits.clear();self.exit_catalog.clear();
         self.refill_jobs();self.job_by_agent.len()
     }
@@ -369,19 +385,13 @@ impl Simulation{
         for _ in 0..count.min(4){let i=self.plan_cursor%count;self.plan_cursor=(self.plan_cursor+1)%count;self.plan(i);}
         // All visibility states are decided before the sequential movement
         // pass, so an entering NPC participates in the same tick.
-        let mut entering=self.agents.iter().enumerate().filter_map(|(i,a)|{
-            let d=distance(a.position,observer);(!a.online&&xray_game::lifecycle::wants_online(false,d,80.,100.)).then_some((i,d))
-        }).collect::<Vec<_>>();
-        entering.sort_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        // Avoid registering a whole smart-terrain population in a single
-        // expensive physics tick. Graph-only simulation retains old semantics.
-        if crowd_enabled{entering.truncate(4);}
-        for a in &mut self.agents{if a.online&&!xray_game::lifecycle::wants_online(true,distance(a.position,observer),80.,100.){a.online=false;}}
-        for (i,_) in entering{
-            // Do not replay offline movement debt in the online physics world.
+        let transitions=switching::plan(self.switch_profile,self.agents.iter().enumerate().map(|(index,a)|switching::Candidate{index,id:a.seed.id,online:a.online,distance:distance(a.position,observer)}),if crowd_enabled{4}else{usize::MAX});
+        for i in transitions.leaving{self.agents[i].online=false;}
+        for i in transitions.entering{
+            // Online physics must not replay accumulated offline movement.
             let a=&mut self.agents[i];a.online=true;a.offline_time=0.;a.blocked_time=0.;a.avoid=None;
         }
-        let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,true)).collect::<Vec<_>>();
+        let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,a.online)).collect::<Vec<_>>();
         let mut reroute_budget=2;
         for offset in 0..count{
             let i=(self.move_cursor+offset)%count;
@@ -428,7 +438,7 @@ impl Simulation{
                 let fraction=if a.online{
                     let f=limit(a.seed.id,a.position,next);let f=if f.is_finite(){f.clamp(0.,1.)}else{0.};
                     if crowd_enabled{f.min(crowd::fraction(a.seed.id,a.position,next,&bodies))}else{f}
-                }else if crowd_enabled{crowd::fraction(a.seed.id,a.position,next,&bodies)}else{1.};
+                }else{1.};
                 if fraction<0.95{obstructed=true;}
                 let moved=requested*fraction;
                 if moved<=0.0001{break;}
@@ -514,6 +524,13 @@ mod tests{
         let before=s.agents[0].position;
         s.advance_checked(0.1,[0.;3],|_,_|1.);
         assert!(distance(before,s.agents[0].position)<=0.151);
+    }
+    #[test]fn simulation_uses_authored_switch_profile(){
+        let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);s.set_switch_profile(switching::SwitchProfile::from_authored(20.,0.25).unwrap());
+        s.advance(0.1,[16.,0.,0.]);assert!(!s.agents[0].online);
+        s.advance(0.1,[0.;3]);assert!(s.agents[0].online);
+        s.advance(0.1,[23.,0.,0.]);assert!(s.agents[0].online);
+        s.advance(0.1,[40.,0.,0.]);assert!(!s.agents[0].online);
     }
     #[test]fn online_hysteresis(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);s.advance(0.1,[0.;3]);assert!(s.agents[0].online);s.advance(0.1,[90.,0.,0.]);assert!(s.agents[0].online);s.advance(0.1,[110.,0.,0.]);assert!(!s.agents[0].online);}
     #[test]fn offline_advances(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);for _ in 0..30{s.advance(0.1,[200.,0.,0.]);}assert!(s.agents[0].position[0]>0.);assert!(!s.agents[0].online);}
@@ -601,6 +618,11 @@ mod job_tests{
         for i in 0..2{assert!(s.assign_terrain(0x8000_0000+i,0));}s
     }
     #[test]fn exclusive_and_stable(){let mut s=sim();let job=Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:100};assert_eq!(s.install_jobs(vec![job.clone(),job]),1);assert!(s.job(0x8000_0000).is_some());assert!(s.job(0x8000_0001).is_none());for _ in 0..100{s.advance(0.1,[0.;3]);}assert!(s.job_arrived(0x8000_0000));assert_eq!(s.agents[0].position,[2.,0.,0.]);}
+    #[test]fn conflicting_job_identity_is_not_selected(){
+        let mut s=sim();
+        let a=Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:1};let mut b=a.clone();b.priority=2;
+        assert_eq!(s.install_jobs(vec![a.clone(),b,a]),0);assert!(s.jobs.is_empty());
+    }
     #[test]fn refill_waits_for_navigation_anchor(){
         let mut s=sim();
         s.agents[0].position=[0.5,0.,0.];
