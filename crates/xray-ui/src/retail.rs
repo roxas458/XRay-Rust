@@ -445,3 +445,20 @@ mod menu_050_tests{
         assert_eq!(l.pictures.len(),2);assert!(l.pictures.iter().all(|p|l.moving_art(p)));
     }
 }
+
+#[cfg(test)]
+mod menu_layout_regression{
+    use super::*;
+    #[test]fn wide_layout_and_fallback(){
+        let mut c=Catalog::default();
+        c.layouts.insert("ui_mm_main".into(),parse_layout("standard","<background width='1024' height='768'/>").unwrap());
+        assert_eq!(c.layout("ui_mm_main",true).unwrap().source,"standard");
+        c.layouts.insert("ui_mm_main_16".into(),parse_layout("wide","<background width='1024' height='768'/>").unwrap());
+        assert_eq!(c.layout("ui_mm_main",true).unwrap().source,"wide");
+        assert_eq!(c.layout("ui_mm_main",false).unwrap().source,"standard");
+    }
+    #[test]fn texture_opacity_is_applied(){
+        let l=parse_layout("test","<background width='1024' height='768' a='128'><static width='20' height='20'><texture a='128'>ui/test</texture></static></background>").unwrap();
+        assert_eq!(l.pictures[0].opacity,64);
+    }
+}

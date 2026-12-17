@@ -364,3 +364,8 @@ Optional `XRAY_PBR=1` selects GGX/Smith/Schlick direct lighting for sun and loca
 Optional `XRAY_SSGI=1` adds a bounded 12-sample screen-space diffuse bounce using the existing immutable HDR snapshot. `XRAY_IBL=1` with `XRAY_PBR=1` uses linear-light sky face mip filtering and a generated split-sum BRDF LUT. `XRAY_LIGHT_PROBES=1` blends up to eight authored local ambient volumes at surface positions. `XRAY_SSAO_HIGH=1` enables 16 rotated AO samples. Existing XRF lightmap hemisphere input is retained. See [runtime notes](docs/render-0490.md). Windows validation remains manual-only.
 
 Next development milestone: [0.50.0 — original Call of Pripyat main menu and interface reconstruction](docs/ui-0500-roadmap.md).
+
+
+## 0.50.0 — Native Call of Pripyat Main Menu & Retail UI Reconstruction
+
+Retail menu now preserves authored page order, per-page button heights/fonts, spacing and moving selector artwork. Main/last-save, pause/death and difficulty pages are selected explicitly. Arrow keys, Enter, Space and mouse selection are supported. Last save uses the most recently modified valid XRay-Rust slot. Unknown or unsupported retail callbacks remain visible but disabled. Existing mounted DDS, OGM, font and menu audio paths are retained with menu asset priority and 4:3 fallback when widescreen XML is absent. See [runtime notes](docs/ui-0500.md). No proprietary game assets bundled. Windows validation remains manual-only.
