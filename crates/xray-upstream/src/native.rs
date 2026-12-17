@@ -281,6 +281,17 @@ impl Installation{
         self.resolve_ui_texture(reference)
     }
     pub fn level_map_resource(&self,level:&str)->Result<(String,[f32;4]),String>{
+        if level.is_empty()||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid map level".into());}
+        // CoP first uses the level-local [level_map] section, then game_maps_single.
+        let local=format!("levels\\{level}\\level.ltx");
+        if let Ok(data)=self.read(&local,2*1024*1024){
+            if let Ok(source)=xrf_xml::XmlEngineSource::decode(&data){
+                match local_map_fields(&source).and_then(|(reference,bounds)|Ok((self.resolve_ui_texture(&reference)?,bounds))){
+                    Ok(map)=>{println!("XRAY_MAP_SOURCE: {local} [level_map]");return Ok(map);},
+                    Err(e)=>println!("XRAY_MAP_LOCAL_SKIP: {local}: {e}")
+                }
+            }
+        }
         use xrf_ltx_project::{LtxProject,LtxProjectOptions};
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let config=project.config_path("game_maps_single.ltx").and_then(|p|project.read_resolution(&p)).map_err(err)?;
@@ -318,3 +329,30 @@ impl Installation{
 }
 
 pub mod campaign;
+
+fn local_map_fields(source:&str)->Result<(String,[f32;4]),String>{
+    let mut in_map=false;let mut texture=None;let mut bounds=None;
+    for line in source.trim_start_matches('\u{feff}').lines(){
+        let line=line.split(';').next().unwrap_or("").trim();
+        if let Some(section)=line.strip_prefix('[').and_then(|l|l.split_once(']')){in_map=section.0.trim().eq_ignore_ascii_case("level_map");continue;}
+        if !in_map{continue;}
+        let Some((key,value))=line.split_once('=')else{continue;};
+        let value=value.trim().trim_matches('"');
+        match key.trim().to_ascii_lowercase().as_str(){
+            "texture"=>texture=Some(value.to_owned()),
+            "bound_rect"=>{let v=value.split(',').map(|s|s.trim().parse::<f32>().map_err(|_|"invalid local map bounds")).collect::<Result<Vec<_>,_>>()?;
+                let b:[f32;4]=v.try_into().map_err(|_|"local map needs four bounds")?;
+                if !b.iter().all(|v|v.is_finite())||b[2]<=b[0]||b[3]<=b[1]{return Err("invalid local map rectangle".into());}
+                bounds=Some(b);
+            },
+            _=>{}
+        }
+    }
+    Ok((texture.filter(|s|!s.is_empty()).ok_or("local map texture missing")?,bounds.ok_or("local map bounds missing")?))
+}
+#[cfg(test)]
+mod local_map_0551_tests{
+    use super::*;
+    #[test]fn map_from_level_ltx(){let (tex,b)=local_map_fields("[other]\ntexture=wrong\n[level_map]\ntexture = map\\map_zaton ; comment\nbound_rect = -100, -200, 300, 400\n").unwrap();assert_eq!(tex,"map\\map_zaton");assert_eq!(b,[-100.,-200.,300.,400.]);}
+    #[test]fn reject_invalid_local_bounds(){assert!(local_map_fields("[level_map]\ntexture=map\\map_zaton\nbound_rect=1,0,0,2").is_err());}
+}

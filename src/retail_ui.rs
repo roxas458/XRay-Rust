@@ -161,6 +161,10 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         }
     }
     catalog.sequences.retain(|_,s|s.frames.iter().all(|p|images.contains_key(p)));
+    catalog.fonts.retain(|_,font|images.contains_key(&font.texture));
+    if catalog.menu_font.as_ref().is_some_and(|font|!images.contains_key(&font.texture)){catalog.menu_font=catalog.fonts.values().next().cloned();}
+    if catalog.map.as_ref().is_some_and(|map|!images.contains_key(&map.texture)){println!("XRAY_UI_MAP_NOT_UPLOADED");catalog.map=None;}
+    if catalog.global_map.as_ref().is_some_and(|map|!images.contains_key(map)){catalog.global_map=None;}
     println!("XRAY_UI_SEQ_READY: {}",catalog.sequences.len());
     println!("XRAY_RETAIL_UI: layouts={}; sprites={}; textures={}; rgba_bytes={bytes}; unresolved={failed}",catalog.layouts.len(),catalog.sprites.len(),images.len());
     println!("XRAY_UI_STAGE: menu_audio");

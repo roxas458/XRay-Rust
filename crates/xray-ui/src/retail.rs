@@ -18,7 +18,7 @@ pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
+    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub states:BTreeMap<String,BTreeMap<String,String>>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
 pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub global_map:Option<String>,pub menu_sounds:Vec<String>,pub action_sounds:BTreeMap<String,String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
@@ -120,7 +120,7 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
     let mut ids=BTreeMap::new();
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
@@ -150,6 +150,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             }
             if tag=="shniaga_wnd"{l.menu=r;}
             if tag=="buttons_region"{l.menu=r;l.row_gap=attr(n,"vert_interval").unwrap_or(0.).clamp(0.,40.);}
+            for t in n.children().filter(|c|c.is_element()&&matches!(c.tag_name().name(),"texture_e"|"texture_d"|"texture_t"|"texture_h")){if let Some(reference)=t.text().or_else(||t.attribute("name")).map(normalize).filter(|v|!v.is_empty()){l.states.entry(name.clone()).or_default().insert(t.tag_name().name().into(),reference);}}
             if let Some(t)=n.children().find(|c|c.has_tag_name("texture")).or_else(||n.children().find(|c|c.has_tag_name("texture_e"))).or_else(||if tag.starts_with("progress_bar"){n.children().find(|c|c.has_tag_name("progress")).and_then(|p|p.children().find(|c|c.has_tag_name("texture")))}else{None}){
                 if let Some(reference)=t.text().filter(|s|!s.trim().is_empty()).or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
                     if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t).or_else(||{let w=attr(n,"frame_width")?;let h=attr(n,"frame_height")?;let r=Rect{x:0.,y:0.,w,h};r.valid().then_some(r)}),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity:(u16::from(opacity)*u16::from(attr(t,"a").or_else(||attr(t,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8)/255) as u8});}
@@ -170,10 +171,14 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
 }
 impl Catalog{
     pub fn sprite(&self,reference:&str,crop:Option<Rect>)->Option<Sprite>{
-        self.sprites.get(&normalize(reference)).cloned().or_else(||Some(Sprite{texture:texture_path(reference)?,rect:crop}))
+        let key=normalize(reference);
+        self.sprites.get(&key).or_else(||self.sprites.get(&format!("{key}_e"))).cloned().or_else(||Some(Sprite{texture:texture_path(reference)?,rect:crop}))
     }
     pub fn textures(&self)->BTreeSet<String>{
-        self.layouts.values().flat_map(|l|l.pictures.iter()).filter_map(|p|self.sprite(&p.reference,p.crop).map(|s|s.texture)).collect()
+        let mut result=self.layouts.values().flat_map(|l|l.pictures.iter()).filter_map(|p|self.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<BTreeSet<_>>();
+        for l in self.layouts.values(){for reference in l.states.values().flat_map(|s|s.values()){if let Some(sprite)=self.sprite(reference,None){result.insert(sprite.texture);}}for p in &l.pictures{for suffix in ["_e","_d","_t","_h"]{if let Some(sp)=self.sprites.get(&format!("{}{suffix}",p.reference)){result.insert(sp.texture.clone());}}}}
+        for suffix in ["_e","_d","_t","_h"]{if let Some(sp)=self.sprites.get(&format!("ui_checker{suffix}")){result.insert(sp.texture.clone());}}
+        result
     }
     pub fn layout(&self,name:&str,wide:bool)->Option<&Layout>{
         if wide{if let Some(l)=self.layouts.get(&format!("{name}_16")){return Some(l);}}
@@ -619,4 +624,11 @@ mod resource_0551_tests{
         let idx=ResourceIndex::new(&["textures/font/ui_font_graffiti32_cyr.ini".into(),"textures/font/ui_font_graffiti32_cyr.dds".into(),"textures/ui/ui_graffiti320.ini".into(),"textures/ui/ui_graffiti32_eng.ini".into()]);
         assert_eq!(idx.font_candidates("graffiti32","ui_font_graffiti32"),vec!["textures/font/ui_font_graffiti32_cyr.ini"]);
     }
+}
+
+#[cfg(test)]
+mod state_0551_tests{
+    use super::*;
+    #[test]fn explicit_button_states(){let l=parse_layout("opt","<btn x='0' y='0' width='20' height='20'><texture_e>normal</texture_e><texture_t>pressed</texture_t></btn>").unwrap();assert_eq!(l.states["btn"]["texture_t"],"pressed");}
+    #[test]fn atlas_base_resolves_enabled_state(){let mut c=Catalog::default();c.sprites.insert("ui_button_e".into(),Sprite{texture:"textures\\ui\\sheet.dds".into(),rect:None});assert_eq!(c.sprite("ui_button",None).unwrap().texture,"textures\\ui\\sheet.dds");}
 }

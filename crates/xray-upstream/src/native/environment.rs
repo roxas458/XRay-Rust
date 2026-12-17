@@ -11,7 +11,12 @@ impl Installation{
         paths.sort();paths.dedup();paths
     }
     pub fn sound_bytes(&self,reference:&str)->Result<Vec<u8>,String>{
-        let reference=XrayAssetType::sound_reference_name(reference.trim().trim_matches('"'));
+        let input=reference.trim().trim_matches('"').replace('/',"\\");
+        if input.is_empty()||input.contains(':')||input.split('\\').any(|v|matches!(v,""|"."|"..")){return Err("invalid sound reference".into());}
+        let mut logical=if input.to_ascii_lowercase().starts_with("sounds\\"){input.clone()}else{format!("sounds\\{input}")};
+        if !logical.to_ascii_lowercase().ends_with(".ogg"){logical.push_str(".ogg");}
+        if self.search.read_size(&logical).is_some(){return self.read(&logical,MAX_OGG);}
+        let reference=XrayAssetType::sound_reference_name(&input);
         let r=self.search.resolve(XrayAssetType::Ogg,&reference).map_err(err)?;
         let p=r.get_asset().ok_or("OGG not found")?.get_logical_path().as_str().to_owned();
         self.read(&p,MAX_OGG)
@@ -84,9 +89,22 @@ impl Installation{
     pub fn cache_menu_music(&self,bank:&mut Bank,name:&str)->Result<(),String>{
         if bank.get(name).is_some(){return Ok(());}
         if self.cache_sound(bank,name).is_ok(){return Ok(());}
-        let stem=XrayAssetType::sound_reference_name(name);
-        let left=decode(self.sound_bytes(&format!("{stem}_l"))?)?;
-        let right=decode(self.sound_bytes(&format!("{stem}_r"))?)?;
-        bank.insert(name.to_owned(),xray_audio::stereo_pair(left,right)?)
+        let stem=name.trim().trim_matches('"').replace('/',"\\");
+        let stem=stem.strip_suffix(".ogg").unwrap_or(&stem);
+        if let (Ok(l),Ok(r))=(self.sound_bytes(&format!("{stem}_l")),self.sound_bytes(&format!("{stem}_r"))){
+            return bank.insert(name.to_owned(),xray_audio::stereo_pair(decode(l)?,decode(r)?)?);
+        }
+        // Some installations store multiple authored menu tracks under the
+        // declared directory. Never substitute arbitrary ambient/music assets.
+        let prefix=format!("{}\\",stem.trim_start_matches("sounds\\").to_ascii_lowercase());
+        for path in self.sound_paths().into_iter().filter(|p|{
+            let p=p.replace('/',"\\").to_ascii_lowercase();let p=p.trim_start_matches("sounds\\");
+            p.starts_with(&prefix)&&p.ends_with(".ogg")&&!p.ends_with("_l.ogg")&&!p.ends_with("_r.ogg")
+        }).take(8){
+            if let Ok(clip)=self.read(&path,MAX_OGG).and_then(decode){
+                println!("XRAY_MENU_MUSIC_RESOLVED: {name} -> {path}");return bank.insert(name.to_owned(),clip);
+            }
+        }
+        Err(format!("menu music not found: {name}"))
     }
 }
