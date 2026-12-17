@@ -18,7 +18,7 @@ pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>}
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub equipment:BTreeMap<u16,Rect>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
+    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
 pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
@@ -120,7 +120,7 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
 }
 pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
     let mut ids=BTreeMap::new();
     for n in doc.descendants().filter(Node::is_element).take(20000){
         let tag=n.tag_name().name();
@@ -144,6 +144,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if !r.valid(){continue;}
             let name=n.attribute("name").or_else(||n.attribute("id")).unwrap_or(tag).to_owned();
             l.anchors.entry(name.clone()).or_insert(r);
+            if tag.starts_with("dragdrop_")||n.attribute("cols_num").is_some(){let cols=attr(n,"cols_num").unwrap_or(8.).clamp(1.,16.) as usize;let rows=attr(n,"rows_num").unwrap_or(8.).clamp(1.,64.) as usize;l.grids.entry(name.clone()).or_insert(GridSpec{rect:r,cols,rows});}
             if let Some(slot)=n.attribute("slot_id").or_else(||n.attribute("slot")).and_then(|v|v.parse::<u16>().ok()){
                 l.equipment.entry(slot).or_insert(r);
             }
@@ -519,5 +520,19 @@ mod hud_052_tests{
         let l=parse_layout("maingame","<progress_bar_health x='1' y='2' width='3' height='4'/><hud_states x='758' y='647' width='266' height='121'><progress_bar_health x='35' y='56' width='114' height='9'><progress><texture>ui_hud_shk_health</texture></progress></progress_bar_health></hud_states>").unwrap();
         assert_eq!(l.hud_anchor(&["progress_bar_health"]),Some(Rect{x:793.,y:703.,w:114.,h:9.}));
         assert_eq!(l.hud_picture(&["progress_bar_health"]).unwrap().reference,"ui_hud_shk_health");
+    }
+}
+
+#[derive(Clone,Copy,Debug)]
+pub struct GridSpec{pub rect:Rect,pub cols:usize,pub rows:usize}
+impl Layout{
+    pub fn inventory_grid(&self,names:&[&str])->Option<GridSpec>{names.iter().find_map(|name|self.grids.get(*name).copied())}
+}
+#[cfg(test)]
+mod inventory_053_tests{
+    use super::*;
+    #[test]fn authored_grid_bounds(){
+        let l=parse_layout("actor_menu","<main x='10' y='20' width='1024' height='768'><dragdrop_bag x='100' y='200' width='300' height='400' cols_num='7' rows_num='14'/></main>").unwrap();
+        let g=l.inventory_grid(&["dragdrop_bag"]).unwrap();assert_eq!((g.rect.x,g.rect.y,g.cols,g.rows),(110.,220.,7,14));
     }
 }

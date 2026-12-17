@@ -208,7 +208,7 @@ impl GameUi{
                 },
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
-                Action::Unequip(slot)=>{s.inventory.as_mut().ok_or("no inventory").map(|i|{i.inventory.unequip(slot);})},
+                Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
                 Action::Exchange{item,holder,incoming}=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.exchange(item,holder,incoming,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},_=>Err("no inventory session".into())}},
                 Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
                 Action::Quit=>{self.quit=true;Ok(())}

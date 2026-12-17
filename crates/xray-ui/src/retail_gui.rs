@@ -429,3 +429,107 @@ fn difficulty_kind(name:&str)->Option<&'static str>{
 }
 #[cfg(test)]
 mod difficulty_tests{use super::*;#[test]fn known_buttons(){assert_eq!(difficulty_kind("btn_game_3"),Some("master"));assert_eq!(difficulty_kind("unknown"),None);assert_eq!(difficulty_kind("btn_new_back"),Some("back"));}}
+
+impl Skin{
+    fn inventory_cells(&self,ui:&mut egui::Ui,area:egui::Rect,spec:crate::retail::GridSpec,rows:&[crate::panels::Row],order:&[u32],selected:&mut Option<u32>,drag:&mut Option<u32>,side:&str)->bool{
+        let released=ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|area.contains(p)));
+        let dimensions=order.iter().filter_map(|id|rows.iter().find(|r|r.id==*id)).map(|r|{let(w,h)=self.item_size(&r.section);(r.id,w,h)}).collect::<Vec<_>>();
+        let cells=crate::grid::pack(&dimensions,spec.cols);
+        let height=cells.iter().map(|c|c.y+c.h).max().unwrap_or(1).max(spec.rows);
+        ui.allocate_ui_at_rect(area,|ui|{
+            ui.set_clip_rect(area);
+            egui::ScrollArea::vertical().id_source(("retail_inventory",side)).max_height(area.height()).show(ui,|ui|{
+                let cell=((area.width()-15.)/spec.cols as f32).max(4.);
+                let cell_h=(area.height()/spec.rows as f32).max(4.);
+                let (grid,_)=ui.allocate_exact_size(Vec2::new(cell*spec.cols as f32,cell_h*height as f32),Sense::hover());
+                let painter=ui.painter();
+                for y in 0..height{for x in 0..spec.cols{
+                    let r=egui::Rect::from_min_size(grid.min+Vec2::new(x as f32*cell,y as f32*cell_h),Vec2::new(cell,cell_h));
+                    if painter.clip_rect().intersects(r){painter.rect_filled(r.shrink(1.),0.,Color32::from_rgba_unmultiplied(35,38,32,220));painter.rect_stroke(r,0.,egui::Stroke::new(1.,Color32::from_gray(75)));}
+                }}
+                for c in &cells{
+                    let Some(row)=rows.iter().find(|r|r.id==c.id)else{continue;};
+                    let rect=egui::Rect::from_min_size(grid.min+Vec2::new(c.x as f32*cell,c.y as f32*cell_h),Vec2::new(c.w as f32*cell,c.h as f32*cell_h)).shrink(1.);
+                    if !area.intersects(rect){continue;}
+                    let response=ui.interact(rect,ui.id().with((side,c.id)),Sense::click_and_drag());
+                    ui.painter().rect_filled(rect,1.,Color32::from_rgb(58,62,47));
+                    if !self.paint_item(ui,&row.section,rect){ui.painter().text(rect.center(),Align2::CENTER_CENTER,"?",FontId::proportional(14.),Color32::LIGHT_GRAY);}
+                    if *selected==Some(row.id)||response.hovered(){ui.painter().rect_stroke(rect,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
+                    if response.clicked()||response.drag_started(){*selected=Some(row.id);}
+                    if response.drag_started(){*drag=Some(row.id);}
+                    response.on_hover_text(&row.name);
+                }
+            });
+        });released
+    }
+    pub fn inventory_dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
+        let screen=ctx.screen_rect();let l=self.layout("actor_menu",screen).or_else(||self.layout("ui_inventory",screen))?;
+        let bag=l.inventory_grid(&["dragdrop_bag","dragdrop_actor_bag","bag_list"])?;
+        let canvas=if !l.source.contains("_16.xml")&&screen.width()/screen.height().max(1.)>1.45{egui::Rect::from_center_size(screen.center(),Vec2::new((screen.height()*4./3.).min(screen.width()),screen.height()))}else{screen};
+        if !l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&self.picture(pic).is_some()){return None;}
+        let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
+        let mut actions=Vec::new();
+        p.order.retain(|id|m.rows.iter().any(|r|r.id==*id));for r in &m.rows{if !p.order.contains(&r.id){p.order.push(r.id);}}
+        if p.partner.is_some_and(|id|!m.partners.iter().any(|v|v.id==id)){p.partner=None;p.partner_selected=None;p.drag=None;}
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(22,25,20))).show(ctx,|ui|{
+            for pic in l.pictures.iter().filter(|pic|pic.rect.w>=220.&&pic.rect.h>=100.&&!pic.name.contains("hint")&&!pic.name.contains("trade")&&!pic.name.contains("upgrade")&&!pic.name.contains("deadbody")){
+                if let Some((t,uv))=self.picture(pic){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+            }
+            let top=place(canvas,Rect{x:12.,y:18.,w:312.,h:98.});
+            ui.allocate_ui_at_rect(top,|ui|{ui.set_clip_rect(top);p.partner_controls(ui,m,&mut actions);});
+            let partner=m.partners.iter().find(|v|Some(v.id)==p.partner);
+            let player_spec=if let Some(other)=partner.filter(|v|v.trader){let _=other;l.inventory_grid(&["dragdrop_actor_trade_bag"]).unwrap_or(bag)}else{bag};
+            let player_area=place(canvas,player_spec.rect);
+            let released_player=self.inventory_cells(ui,player_area,player_spec,&m.rows,&p.order,&mut p.selected,&mut p.drag,"player");
+            let mut released_partner=false;
+            if let Some(other)=partner{
+                let spec=l.inventory_grid(if other.trader{&["dragdrop_partner_bag","dragdrop_deadbody_bag"]}else{&["dragdrop_deadbody_bag","dragdrop_partner_bag"]}).unwrap_or(crate::retail::GridSpec{rect:Rect{x:12.,y:140.,w:310.,h:560.},cols:7,rows:14});
+                let ids=other.rows.iter().map(|r|r.id).collect::<Vec<_>>();
+                released_partner=self.inventory_cells(ui,place(canvas,spec.rect),spec,&other.rows,&ids,&mut p.partner_selected,&mut p.drag,"partner");
+                if released_player{if let Some(id)=p.drag.filter(|id|other.rows.iter().any(|r|r.id==*id)){p.partner_selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:true});}}}
+                if released_partner{if let Some(id)=p.drag.filter(|id|m.rows.iter().any(|r|r.id==*id)){p.selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:false});}}}
+            }
+            let mut equip=l.equipment.clone();
+            // The common original named slot anchors are used only when a matching
+            // logical slot exists in the parsed item definitions.
+            for (slot,name) in [(2,"dragdrop_pistol"),(3,"dragdrop_automatic"),(7,"dragdrop_outfit"),(8,"dragdrop_detector"),(12,"dragdrop_helmet")]{
+                if let Some(rect)=l.anchor(name){equip.entry(slot).or_insert(rect);}
+            }
+            if partner.is_none(){for (slot,r) in equip{
+                if !m.rows.iter().any(|r|r.slots.contains(&slot))&&!m.equipped.iter().any(|v|v.0==slot){continue;}
+                let rect=place(canvas,r);let hit=ui.interact(rect,ui.id().with(("equipment",slot)),Sense::click());
+                ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(110)));
+                if let Some(row)=m.equipped.iter().find(|v|v.0==slot).and_then(|v|m.rows.iter().find(|r|r.id==v.1)){self.paint_item(ui,&row.section,rect.shrink(2.));if hit.double_clicked(){actions.push(Action::Unequip(slot));}}
+                if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|v|rect.contains(v))){if let Some(id)=p.drag.take().filter(|id|m.rows.iter().any(|r|r.id==*id&&r.slots.contains(&slot))){actions.push(Action::Equip(id,slot));}}
+            }}
+            let details=if partner.is_none(){Rect{x:14.,y:140.,w:300.,h:560.}}else{Rect{x:340.,y:140.,w:340.,h:560.}};
+            let details=place(canvas,details);
+            ui.allocate_ui_at_rect(details,|ui|{
+                ui.set_clip_rect(details);egui::ScrollArea::vertical().id_source("inventory_details").max_height(details.height()).show(ui,|ui|{
+                    ui.set_width((details.width()-15.).max(1.));
+                    ui.label(format!("{:.2}/{:.2} kg · {} RU",m.weight,m.capacity,m.money));
+                    if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected){
+                        ui.heading(&row.name);self.item_icon(ui,&row.section);ui.label(format!("{:.2} kg",row.grams as f32/1000.));ui.label(&row.description);
+                        if let Some(price)=row.buy{ui.label(format!("{} RU",price));}
+                        if ui.button(tr("Drop","Выбросить")).clicked(){actions.push(Action::Drop(row.id));}
+                        for &slot in &row.slots{if ui.button(format!("{} {slot}",tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}}
+                        for &(slot,id) in &m.equipped{if id==row.id&&ui.button(tr("Unequip","Снять")).clicked(){actions.push(Action::Unequip(slot));}}
+                        ui.horizontal_wrapped(|ui|{for slot in 0..crate::hud::QUICK_SLOTS{let active=p.quick.0[slot].as_deref()==Some(row.section.as_str());if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{p.quick.clear(slot);}else{p.quick.assign(slot,&row.section);}}}});
+                    }
+                    if let Some(other)=partner{if let Some(row)=other.rows.iter().find(|r|Some(r.id)==p.partner_selected){
+                        ui.separator();ui.heading(&row.name);self.item_icon(ui,&row.section);ui.label(&row.description);ui.label(format!("{:.2} kg",row.grams as f32/1000.));
+                        let caption=if other.trader{format!("{} · {} RU",tr("Buy","Купить"),row.buy.map_or("—".into(),|v|v.to_string()))}else{tr("Take","Забрать").into()};
+                        if ui.add_enabled(!other.trader||row.buy.is_some_and(|v|v<=m.money),egui::Button::new(caption)).clicked(){actions.push(Action::Exchange{item:row.id,holder:other.id,incoming:true});}
+                    }}
+                    ui.label(&p.status);
+                });
+            });
+            if released_player{if let Some(id)=p.drag.take(){if m.rows.iter().any(|r|r.id==id){if let Some(target)=p.selected{crate::grid::move_before(&mut p.order,id,target);}}}}
+            if ui.input(|i|i.pointer.any_released()){p.drag=None;}
+            let exit=place(canvas,l.anchor("exit_button").unwrap_or(Rect{x:430.,y:720.,w:160.,h:40.}));
+            let caption=strings.get("ui_inv_exit").map(String::as_str).unwrap_or(tr("Exit","Выход"));
+            if self.dialog_button(ui,l,"exit_button",exit,caption,true,false){p.screen=Screen::Game;p.partner=None;p.drag=None;}
+        });
+        Some(actions)
+    }
+}
