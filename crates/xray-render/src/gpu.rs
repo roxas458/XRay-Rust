@@ -173,7 +173,7 @@ impl State {
             let h=scene.height_maps.get(&m.material.name);
             let height=if let Some(h)=h{height_cache.entry(Arc::as_ptr(h)).or_insert_with(||{payload.textures+=h.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,h))}).clone()}else{flat.clone()};
             let terrain=m.material.name.starts_with("terrain:")&&d.is_some()&&h.is_some();
-            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if terrain{-1.}else if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(if properties.legacy_metal{"metal"}else{&m.material.name},m.material.mode)];
+            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if terrain{-1.}else if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(if properties.legacy_glass{"glass"}else if properties.legacy_metal{"metal"}else{&m.material.name},m.material.mode)];
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&params_data),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;
@@ -404,6 +404,7 @@ impl State {
         data[31]=if std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1"){1.}else{0.};
         data[32]=if std::env::var("XRAY_IBL").as_deref()==Ok("1"){1.}else{0.};
         data[33]=if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){1.}else{0.};
+        data[34]=if pair.is_some_and(|(a,b)|a==b){1.}else{0.};
         data[36..39].copy_from_slice(&hemi_color);
         let probes=if data[33]>0.5{self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()))}else{[[[0f32;4];2];8]};
         self.queue.write_buffer(&self.probes,0,bytemuck::cast_slice(&probes));

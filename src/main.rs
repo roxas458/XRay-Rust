@@ -557,7 +557,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if mesh.validate().is_err(){continue;}
                 scene.impostors.insert(g.id,xray_rust::render::impostor::Group{center:g.center,radius:g.radius,normals:g.normals});
                 scene.impostor_meshes.insert(scene.meshes.len(),g.id);
-                scene.surface_properties.insert(name,xray_rust::render::SurfaceProperties{clamped:true,shadowless:true,emission:0,legacy_metal:false});
+                scene.surface_properties.insert(name,xray_rust::render::SurfaceProperties{clamped:true,shadowless:true,emission:0,legacy_metal:false,legacy_glass:false});
                 scene.meshes.push(mesh);impostor_bytes+=cost;
             }
             println!("XRAY_MT_LOD: groups={}; bytes={impostor_bytes}",scene.impostors.len());
@@ -593,7 +593,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 let key=&mesh.material.name;
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key);
                 if let Some(s)=id.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)){
-                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission,legacy_metal:xray_rust::render::pbr::legacy_profile(&s.name,mesh.material.mode)[0]>0.5});
+                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission,legacy_metal:xray_rust::render::pbr::legacy_profile(&s.name,mesh.material.mode)[0]>0.5,legacy_glass:xray_rust::render::pbr::is_glass(&s.name)});
                 }
             }
             println!("XRAY_MATERIAL_FLAGS: clamped={}; shadowless={}; emissive={}",scene.surface_properties.values().filter(|s|s.clamped).count(),scene.surface_properties.values().filter(|s|s.shadowless).count(),scene.surface_properties.values().filter(|s|s.emission!=0).count());
@@ -603,7 +603,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             if std::env::var("XRAY_DISABLE_BUMP").as_deref()!=Ok("1"){
                 for mesh in &scene.meshes{
                     let key=&mesh.material.name;
-                    if mesh.material.mode.transparent()||key.starts_with("terrain:")||key.starts_with("foliage:"){continue;}
+                    if (mesh.material.mode.transparent()&&!matches!(mesh.material.mode,DrawMode::Water))||key.starts_with("terrain:")||key.starts_with("foliage:"){continue;}
                     let Some(pair)=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).and_then(|s|s.bump.as_ref())else{continue;};
                     if !pairs.contains_key(pair){
                         let data=if normal_cap.saturating_sub(used)<4{None}else{
@@ -649,7 +649,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             }
             println!("XRAY_DETAIL_MAPS: surfaces={}; bytes={detail_used}; budget={detail_cap}",scene.detail_maps.keys().filter(|k|!k.starts_with("terrain:")).count());
             // Extra scene headroom only, after existing material allocations.
-            let bump_budget=scene.remaining_bytes().min(8*1024*1024);
+            let bump_budget=scene.remaining_bytes().saturating_sub(24*1024*1024).min(8*1024*1024);
             let mut terrain_bump_bytes=0usize;let mut terrain_bump_layers=0usize;let mut terrain_bump_count=0usize;
             if std::env::var("XRAY_DISABLE_BUMP").as_deref()!=Ok("1"){
                 for mesh in &scene.meshes{

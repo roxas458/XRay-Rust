@@ -1,11 +1,15 @@
 //! Conservative legacy material defaults; these are not authored metal/rough maps.
 use crate::DrawMode;
+pub fn is_glass(name:&str)->bool{
+    name.to_ascii_lowercase().split(|c:char|!c.is_ascii_alphanumeric()).any(|s|matches!(s,"glass"|"window"|"windows"|"glassbroken"))
+}
 pub fn legacy_profile(name:&str,mode:DrawMode)->[f32;4]{
     let path=name.to_ascii_lowercase();
     let metal=path.split(|c:char|!c.is_ascii_alphanumeric()).any(|s|matches!(s,"metal"|"steel"|"iron"|"aluminium"|"aluminum"|"chrome"));
     match mode{
         DrawMode::Water=>[0.,0.15,0.,0.],
-        DrawMode::Blend(_)=>[0.,0.5,0.,1.],
+        DrawMode::Blend(_) if is_glass(name)=>[0.,0.18,0.,1.],
+        DrawMode::Blend(_)=>[0.,0.5,0.,0.],
         DrawMode::Cutout(_)=>[0.,1.,0.,0.],
         DrawMode::Opaque if path.starts_with("foliage:")=>[0.,1.,0.,0.],
         DrawMode::Opaque if metal=>[0.75,0.72,1.,0.],
@@ -21,6 +25,11 @@ mod tests{
     }
     #[test]fn gbuffer_material_flag_bytes_roundtrip(){
         for bits in 0u32..8{let unorm=(bits as f32/255.*255.).round() as u32;assert_eq!(unorm,bits);}
+    }
+    #[test]fn glass_only_for_explicit_material_names(){
+        assert_eq!(legacy_profile("textures/glass/window",DrawMode::Blend(0))[3],1.);
+        assert_eq!(legacy_profile("textures/particles/smoke",DrawMode::Blend(0))[3],0.);
+        assert!(!is_glass("fiberglass"));
     }
     #[test]fn conservative_legacy_defaults(){
         assert_eq!(legacy_profile("brick_wall",DrawMode::Opaque)[0],0.);

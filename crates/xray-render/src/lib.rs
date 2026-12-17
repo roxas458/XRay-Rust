@@ -46,7 +46,7 @@ impl Mesh {
 pub const SCENE_BUDGET:usize=384*1024*1024;
 /// Authored material behavior, independent of texture identity.
 #[derive(Clone,Copy,Debug,Default)]
-pub struct SurfaceProperties{pub clamped:bool,pub shadowless:bool,pub emission:u8,pub legacy_metal:bool}
+pub struct SurfaceProperties{pub clamped:bool,pub shadowless:bool,pub emission:u8,pub legacy_metal:bool,pub legacy_glass:bool}
 impl SurfaceProperties{
     pub fn emission_factor(self)->f32{match self.emission{1=>1.,2=>2.,_=>0.}}
 }

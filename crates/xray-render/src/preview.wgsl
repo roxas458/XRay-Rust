@@ -17,7 +17,9 @@ fn environment_lod(direction:vec3<f32>,roughness:f32)->vec3<f32>{
     if atmosphere.sun.w<0.5{return mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(direction.y*0.5+0.5,0.0,1.0));}
     let a=roughness*f32(textureNumLevels(env_a)-1u);
     let b=roughness*f32(textureNumLevels(env_b)-1u);
-    return mix(textureSampleLevel(env_a,env_sampler,direction,a).rgb,textureSampleLevel(env_b,env_sampler,direction,b).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
+    let first=textureSampleLevel(env_a,env_sampler,direction,a).rgb;
+    if atmosphere.gi.z>0.5{return first*atmosphere.environment.rgb;}
+    return mix(first,textureSampleLevel(env_b,env_sampler,direction,b).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
 }
 fn probe_ambient(p:vec3<f32>)->vec3<f32>{
     if atmosphere.gi.y<0.5{return atmosphere.ambient.rgb;}
@@ -34,7 +36,9 @@ fn probe_ambient(p:vec3<f32>)->vec3<f32>{
 }
 fn environment_color(direction:vec3<f32>)->vec3<f32>{
     if atmosphere.sun.w>0.5{
-        return mix(textureSampleLevel(env_a,env_sampler,direction,0.0).rgb,textureSampleLevel(env_b,env_sampler,direction,0.0).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
+        let first=textureSampleLevel(env_a,env_sampler,direction,0.0).rgb;
+        if atmosphere.gi.z>0.5{return first*atmosphere.environment.rgb;}
+        return mix(first,textureSampleLevel(env_b,env_sampler,direction,0.0).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
     }
     return mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(direction.y*0.5+0.5,0.0,1.0));
 }
@@ -251,9 +255,13 @@ fn sample_surface(v:Out)->SurfaceSample {
         let tangent=t/max(length(t),0.000001);
         let bitangent=b-tangent*dot(tangent,b);let bit=bitangent/max(length(bitangent),0.000001);
         let view=atmosphere.eye.xyz-v.world_pos;let eye=view/max(length(view),0.000001);
+        let direction=vec2<f32>(dot(eye,tangent),dot(eye,bit))*0.02/max(abs(dot(eye,normal)),0.3);
+        let fade=1.0-smoothstep(8.0,20.0,v.depth);
         let height=textureSampleGrad(height_tex,color_sampler,uv,ux,uy).r;
-        let offset=vec2<f32>(dot(eye,tangent),dot(eye,bit))*(height-0.5)*0.02/max(abs(dot(eye,normal)),0.3);
-        uv+=clamp(offset,vec2<f32>(-0.025),vec2<f32>(0.025))*(1.0-smoothstep(8.0,20.0,v.depth));
+        let first=clamp(direction*(height-0.5),vec2<f32>(-0.025),vec2<f32>(0.025))*fade;
+        let second=textureSampleGrad(height_tex,color_sampler,uv+first,ux,uy).r;
+        let refined=clamp(direction*((height+second)*0.5-0.5),vec2<f32>(-0.025),vec2<f32>(0.025))*fade;
+        uv+=refined;
     }
     var texel=textureSampleGrad(color_tex,color_sampler,uv,ux,uy);
     // All derivatives are computed above. Discard the same alpha-tested
@@ -443,8 +451,13 @@ fn water_normal_at(v:Out)->vec3<f32>{
     let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
     let ripple2=sin(dot(v.world_pos.xz,vec2<f32>(0.31,0.63))-t*1.5);
     let water_uv=v.uv*1.7+vec2<f32>(t*0.023,-t*0.017);
-    let wave_map=textureSampleLevel(normal_tex,color_sampler,water_uv,0.0).rgb*2.0-vec3<f32>(1.0);
-    return normalize(vec3<f32>(0.07*ripple+0.035*ripple2+wave_map.x*material.surface.x*0.12,1.0,0.05*ripple2+wave_map.y*material.surface.x*0.12));
+    var waves=vec2<f32>(0.0);
+    if material.surface.x>0.5{
+        let a=textureSampleLevel(normal_tex,color_sampler,water_uv,0.0).rg*2.0-vec2<f32>(1.0);
+        let b=textureSampleLevel(normal_tex,color_sampler,v.uv*2.3+vec2<f32>(-t*0.014,t*0.019),0.0).rg*2.0-vec2<f32>(1.0);
+        waves=a*0.65+b*0.35;
+    }
+    return normalize(vec3<f32>(0.07*ripple+0.035*ripple2+waves.x*0.12,1.0,0.05*ripple2+waves.y*0.12));
 }
 fn shade_forward(v:Out)->vec4<f32>{
     let surface=sample_surface(v);
@@ -453,10 +466,13 @@ fn shade_forward(v:Out)->vec4<f32>{
     var alpha = 1.0;
     if mode == 2.0 {
         alpha=texel.a;
-        if atmosphere.controls.x>0.5{
+        if material.pbr.w>0.5{
             let eye=atmosphere.eye.xyz-v.world_pos;
-            let f=pow(1.0-clamp(abs(dot(normal,eye/max(length(eye),0.0001))),0.0,1.0),5.0);
-            alpha=clamp(alpha+(1.0-alpha)*f*material.pbr.w*0.55,0.0,1.0);
+            let view=eye/max(length(eye),0.0001);
+            let f=0.04+0.96*pow(1.0-clamp(abs(dot(normal,view)),0.0,1.0),5.0);
+            let reflected=environment_color(reflect(-view,normal));
+            rgb=mix(rgb,reflected,f*0.35);
+            alpha=clamp(alpha+(1.0-alpha)*f*0.55,0.0,1.0);
         }
     }
     if mode == 3.0 {
@@ -533,7 +549,12 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
         let center=vec2<i32>(v.clip.xy*0.5);
         let q=clamp(center+vec2<i32>(round(wave*3.0)),vec2<i32>(0),size-vec2<i32>(1));
         let edge=min(min(v.clip.x,v.clip.y),min(f32(size.x)*2.0-v.clip.x,f32(size.y)*2.0-v.clip.y));
-        let refracted=textureLoad(opaque_snapshot,q,0);
+        var refracted=textureLoad(opaque_snapshot,q,0);
+        // Reject foreground leakage at the displaced sample; retry the
+        // undistorted point rather than refracting the object in front.
+        if refracted.a<=v.depth+0.08{
+            refracted=textureLoad(opaque_snapshot,clamp(center,vec2<i32>(0),size-vec2<i32>(1)),0);
+        }
         let transmission=refracted.rgb*vec3<f32>(0.62,0.82,0.87);
         let eye=atmosphere.eye.xyz-v.world_pos;
         let facing=abs(eye.y)/max(length(eye),0.0001);
