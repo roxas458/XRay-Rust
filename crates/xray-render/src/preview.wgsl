@@ -1,11 +1,23 @@
 struct Camera { view_proj: mat4x4<f32>, }
 struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, }
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 struct LocalLight { position_range:vec4<f32>, color_kind:vec4<f32>, direction_outer:vec4<f32>, attenuation_inner:vec4<f32>, }
 struct LocalLights { values:array<LocalLight,8>, }
 @group(0) @binding(2) var<uniform> lights:LocalLights;
+@group(0) @binding(3) var env_a:texture_cube<f32>;
+@group(0) @binding(4) var env_b:texture_cube<f32>;
+@group(0) @binding(5) var env_sampler:sampler;
+fn environment_color(direction:vec3<f32>)->vec3<f32>{
+    if atmosphere.sun.w>0.5{
+        return mix(textureSampleLevel(env_a,env_sampler,direction,0.0).rgb,textureSampleLevel(env_b,env_sampler,direction,0.0).rgb,atmosphere.ambient.w)*atmosphere.environment.rgb;
+    }
+    return mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(direction.y*0.5+0.5,0.0,1.0));
+}
+fn wet_factor(normal:vec3<f32>,position:vec3<f32>)->f32{
+    return atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,length(position-atmosphere.eye.xyz)));
+}
 fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
     var result=vec3<f32>(0.0);
     for(var i=0u;i<8u;i+=1u){
@@ -161,16 +173,18 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         let view_dir=to_eye/max(length(to_eye),0.0001);
         let half_vector=view_dir-normalize(atmosphere.direction.xyz);
         let half_dir=half_vector/max(length(half_vector),0.0001);
-        let highlight=gloss*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
+        let wet=wet_factor(normal,position)*(1.0-clamp(emission,0.0,1.0));
+        let shine=mix(gloss,max(gloss,0.7),wet);
+        let highlight=shine*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
         let direct=atmosphere.sun.rgb*(sun+highlight)*ao*ao*mix(0.18,1.0,visibility);
         let local=local_illumination(position,normal);
         rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045));
         // Low-cost analytic sky response, not a reflected scene or cubemap.
         let facing=abs(dot(normal,view_dir));
         let sky_reflection=reflect(-view_dir,select(-normal,normal,dot(normal,view_dir)>=0.0));
-        let sky_weight=clamp(sky_reflection.y*0.5+0.5,0.0,1.0);
+        
         let fresnel=0.04+0.96*pow(1.0-clamp(facing,0.0,1.0),5.0);
-        rgb+=mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,sky_weight)*gloss*fresnel*0.12*contact_ao;
+        rgb=rgb*(1.0-wet*0.25)+environment_color(sky_reflection)*shine*fresnel*(0.12+wet*0.28)*contact_ao;
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     // Authored self-lit materials retain visible color in darkness. This
@@ -213,12 +227,16 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     var alpha = 1.0;
     if mode == 2.0 { alpha = texel.a; }
     if mode == 3.0 {
-        let ripple=sin(v.world_pos.x*0.42+atmosphere.direction.w*1.2)*cos(v.world_pos.z*0.36-atmosphere.direction.w);
+        let t=atmosphere.direction.w;
+        let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
+        let ripple2=sin(dot(v.world_pos.xz,vec2<f32>(0.31,0.63))-t*1.5);
+        let water_uv=v.uv*1.7+vec2<f32>(t*0.023,-t*0.017);
+        let wave_map=textureSampleLevel(normal_tex,color_sampler,water_uv,0.0).rgb*2.0-vec3<f32>(1.0);
         let eye=atmosphere.eye.xyz-v.world_pos;
         let view=eye/max(length(eye),0.0001);
-        let water_normal=normalize(vec3<f32>(0.04*ripple,1.0,0.025*cos(v.world_pos.z*0.3+atmosphere.direction.w)));
+        let water_normal=normalize(vec3<f32>(0.07*ripple+0.035*ripple2+wave_map.x*material.surface.x*0.12,1.0,0.05*ripple2+wave_map.y*material.surface.x*0.12));
         let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(view,water_normal)),0.0,1.0),5.0);
-        let reflected=mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(reflect(-view,water_normal).y*0.5+0.5,0.0,1.0))*(0.8+0.12*ripple);
+        let reflected=environment_color(reflect(-view,water_normal))*(0.8+0.12*ripple);
         rgb=mix(rgb,mix(vec3<f32>(0.06,0.16,0.18),reflected,0.42+0.38*fresnel),0.70);
         alpha = 0.70;
     }

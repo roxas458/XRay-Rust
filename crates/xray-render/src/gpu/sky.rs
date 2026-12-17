@@ -71,6 +71,10 @@ impl SkyRenderer{
         let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],0.],s.clouds,[time,s.blend,s.rain,if atmospheric{1.}else{0.}],[s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.]];
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&values));Some((a,b,ca,cb))
     }
+    pub(super) fn environment_views(&self,a:usize,b:usize)->Option<(wgpu::TextureView,wgpu::TextureView)>{
+        let view=|t:&wgpu::Texture|t.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::Cube),..Default::default()});
+        Some((view(self._textures.get(a)?),view(self._textures.get(b)?)))
+    }
     pub fn draw<'a>(&'a self,id:(usize,usize,usize,usize),pass:&mut wgpu::RenderPass<'a>,hdr:bool){
         pass.set_pipeline(if hdr{&self.hdr_pipeline}else{&self.pipeline});pass.set_bind_group(0,&self.groups[id.0],&[]);pass.set_bind_group(1,&self.groups[id.1],&[]);pass.set_bind_group(2,&self.cloud_groups[id.2],&[]);pass.set_bind_group(3,&self.cloud_groups[id.3],&[]);pass.draw(0..3,0..1);
     }
