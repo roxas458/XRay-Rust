@@ -234,6 +234,9 @@ impl Simulation{
         groups.into_values().collect()
     }
     fn plan(&mut self,i:usize){
+        // Reserve occupied and already targeted endpoints before choosing a home destination.
+        let id=self.agents[i].seed.id;
+        let occupied=self.agents.iter().filter(|a|a.seed.id!=id).flat_map(|a|std::iter::once(a.position).chain(a.route.last().and_then(|n|self.nav.position(*n)))).collect::<Vec<_>>();
         let a=&mut self.agents[i];
         if self.exits.contains_key(&a.seed.id){return;}
         if a.cursor<a.route.len()||a.pause>0.{return;}
@@ -276,20 +279,20 @@ impl Simulation{
         }
         if goal.is_none(){
             if let Some(node)=assigned{
-                if node!=a.node&&distance(home,a.position)>8.{goal=Some(node);a.behavior=Behavior::VisitTerrain;}
+                if node!=a.node&&distance(home,a.position)>8.{goal=self.nav.spawn_node(node,home,&occupied,6.);a.behavior=Behavior::VisitTerrain;if goal.is_none(){a.pause=1.;a.behavior=Behavior::Waiting;return;}}
                 else{a.pause=1.5+animation::individual_phase(a.seed.id)*3.;a.behavior=Behavior::Waiting;return;}
             }
         }
         if goal.is_none(){
             goal=self.terrains.iter().filter(|t|t.node!=a.node).filter_map(|t|self.nav.position(t.node).map(|p|(t.node,distance(p,a.position))))
-                .filter(|(n,d)|*d<=100.&&self.nav.position(*n).is_some_and(|p|distance(p,home)<=120.)).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(n,_)|n);
+                .filter(|(n,d)|*d<=100.&&self.nav.position(*n).is_some_and(|p|distance(p,home)<=120.&&occupied.iter().all(|q|spawn_separated(p,*q)))).min_by(|a,b|a.1.total_cmp(&b.1)).map(|(n,_)|n);
             if goal.is_some(){a.behavior=Behavior::VisitTerrain;}
         }
         if let Some(path)=goal.and_then(|g|self.nav.route(a.node,g,12_000)){
             if path.len()>1{a.route=path;a.cursor=1;return;}
         }
         // A linked neighbour is a bounded local fallback, never a straight-line shortcut.
-        if let Some(n)=self.nav.links(a.node).filter(|&n|self.nav.position(n).is_some_and(|p|distance(p,home)<=120.)).min_by_key(|&n|n.wrapping_add(a.seed.id).rotate_left(7)){a.route=vec![a.node,n];a.cursor=1;a.behavior=Behavior::Patrol;}
+        if let Some(n)=self.nav.links(a.node).filter(|&n|self.nav.position(n).is_some_and(|p|distance(p,home)<=120.&&occupied.iter().all(|q|spawn_separated(p,*q)))).min_by_key(|&n|n.wrapping_add(a.seed.id).rotate_left(7)){a.route=vec![a.node,n];a.cursor=1;a.behavior=Behavior::Patrol;}
         else{a.pause=2.;a.behavior=Behavior::Waiting;}
     }
     /// A model's validated RootMover net displacement sets its nominal
@@ -335,7 +338,7 @@ impl Simulation{
             // Do not spend accumulated offline time in a single online sweep.
             if a.online&&!was{a.offline_time=0.;a.blocked_time=0.;a.avoid=None;}
         }
-        let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,a.online)).collect::<Vec<_>>();
+        let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,true)).collect::<Vec<_>>();
         let mut reroute_budget=2;
         for offset in 0..count{
             let i=(self.move_cursor+offset)%count;

@@ -131,7 +131,7 @@ impl Installation{
                     spawn_adjusted+=usize::from(chosen!=anchor);
                     let m=xrf_visual::VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix();
                     if m[8].is_finite()&&m[10].is_finite()&&m[8].hypot(m[10])>0.001{spawn_yaws.insert(id,m[8].atan2(m[10]));}
-                    seeds.push(Seed{id,squad:None,section:h.section.clone(),visual,position:pos,node:chosen});
+                    seeds.push(Seed{id,squad:None,section:h.section.clone(),visual,position:nav.position(chosen).unwrap_or(pos),node:chosen});
                 }
             }
             if let AlifeObjectInherited::SimSquadScripted(squad)=&o.inherited{
@@ -210,7 +210,7 @@ impl Installation{
         for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
         println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
         for a in &simulation.agents{if a.seed.id&0x8000_0000==0&&a.seed.squad.is_none(){if let Some(t)=simulation.terrains.iter().filter(|t|xray_alife::distance(t.position,a.position)<25.).min_by(|x,y|xray_alife::distance(x.position,a.position).total_cmp(&xray_alife::distance(y.position,a.position))){assignments.push((a.seed.id,t.node));}}}
-        let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,profile))=npc_profiles.get(&id){names.extend([specific.clone(),profile.clone()]);}(id,names)}).collect::<Vec<_>>();
+        let identity=simulation.agents.iter().map(|a|{let id=a.seed.id;let mut names=Vec::new();if let Some(n)=spawn_names.get(&id){names.push(n.clone());}if let Some((specific,_))=npc_profiles.get(&id){names.push(specific.clone());}(id,names)}).collect::<Vec<_>>();
         for (id,names) in identity{simulation.set_job_names(id,names);}
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");

@@ -26,7 +26,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     preferred.extend(duplicates);
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
-    let mut missing_visual=0;let mut missing_model=0;let mut baked_clips=0;let mut skeletal_models=0;let mut skeletal_clips=0;let mut legacy_models=0;let mut rig_bytes=0usize;
+    let mut missing_visual=0;let mut missing_model=0;let mut missing_idle=0usize;let mut baked_clips=0;let mut skeletal_models=0;let mut skeletal_clips=0;let mut legacy_models=0;let mut rig_bytes=0usize;
     for index in preferred{if visuals.len()>=24{break;}
         let a=&sim.agents[index];
         let reference=a.seed.visual.as_deref().or(fallback);
@@ -84,6 +84,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
             models.insert(path.clone(),value);
         }
         let Some((parts,model))=models.get(&path).and_then(Option::as_ref) else{continue;};
+        if model.clips[0].is_none(){missing_idle+=1;}
         let Ok(mut meshes)=parts.iter().map(|p|crate::objects::mesh(install,p,None,&mut textures,&mut texture_bytes)).collect::<Result<Vec<_>,_>>() else{continue;};
         let cost:usize=meshes.iter().map(|m|m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).sum();
         if geometry_bytes+cost>budget||scene.meshes.len()+meshes.len()>4096{continue;}
@@ -96,6 +97,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
+    println!("XRAY_NPC_IDLE: visual_slots_without_idle={missing_idle}");
     println!("XRAY_SKELETAL: models={skeletal_models}; bone_clips={skeletal_clips}; legacy_models={legacy_models}; rig_bytes={rig_bytes}; retained_animation_bytes={frame_bytes}");
     // Register only clips actually loaded by the original resource reader.
     let exits=sim.agents.iter().enumerate().flat_map(|(i,a)|{

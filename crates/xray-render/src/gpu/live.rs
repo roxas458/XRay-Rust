@@ -56,7 +56,7 @@ impl Crossfade{
         self.age=(self.age+dt.clamp(0.,0.25)).min(0.2);
         let alpha=self.age/0.2;
         if alpha>=1.{self.source=None;}
-        alpha
+        alpha*alpha*(3.-2.*alpha)
     }
 }
 pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
@@ -329,7 +329,7 @@ mod tests{
     #[test]fn crossfade_changes_clip_without_vertex_storage(){
         let mut b=Crossfade::default();
         let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};
-        assert_eq!(b.update(&a,0.05),1.);assert_eq!(b.update(&c,0.05),0.25);
+        assert_eq!(b.update(&a,0.05),1.);assert_eq!(b.update(&c,0.05),0.15625);
         assert!(b.source.is_some());assert_eq!(b.update(&c,0.2),1.);assert!(b.source.is_none());
     }
 }
