@@ -1,396 +1,149 @@
+<div align="center">
+
 # XRay-Rust
 
-Independent Rust implementation of X-Ray engine components for the S.T.A.L.K.E.R. trilogy.
+**The Zone, rebuilt in Rust.**
 
-**0.15.0 — Unified Game Runtime & Full Engine Integration (experimental).**
+Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
+First target: **Call of Pripyat 1.6.02**.
 
-First target: Call of Pripyat 1.6.02. Windows, Linux, Android and iOS are planned. This is not a playable engine; no retail game assets or upstream source code are bundled; optional native dependencies are fetched by Cargo.
+![Version](https://img.shields.io/badge/version-0.55.0-8A9B68?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
+![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
+[![License](https://img.shields.io/badge/license-MIT-7C8C77?style=flat-square)](LICENSE)
 
-## Workspace
+[Download & builds](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) · [Features](#features) · [Getting started](#getting-started) · [Development history](docs/CHANGELOG.md) · [Русский](README.ru.md)
 
-| Crate | Role |
+</div>
+
+---
+
+## About
+
+XRay-Rust is a standalone engine project that recreates the architecture and behavior of X-Ray in Rust. It loads resources from an existing copy of S.T.A.L.K.E.R. rather than redistributing the original game. The long-term goal is to support the original trilogy with a modern, maintainable engine, while retaining the atmosphere and interface of the original games.
+
+The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
+
+> **Development status — 0.55.0:** the source implementation is integrated, but this revision has not yet passed compilation or interactive retail validation. The [last confirmed successful Windows build](https://github.com/roxas458/XRay-Rust/actions/runs/49952762982) is **0.41.0**. That build validates compilation and CLI smoke tests, not completion of the original campaign. XRay-Rust is not yet a full replacement for the retail executable.
+
+## Features
+
+| Area | Implemented in the experimental code |
 | --- | --- |
-| xray-core | Binary reader and LTX parser |
-| xray-vfs | Loose gamedata and experimental archive envelope inspection |
-| xray-formats | DDS header and generic OGF/OMF chunk inspection |
-| xray-upstream | Optional native XRF bindings and CLI bridge |
-| xray-resources | Resource manager, bounded cache and LTX includes |
-| xray-render | Validated scene data and optional wgpu desktop preview |
-| xray-physics | Static collision scene and kinematic player controller |
-| xray-game | Entity registry, lifecycle and animation selection |
-| xray-alife | Level navigation, graph routes and bounded NPC simulation |
-| xray-script | LuaJIT bridge, info portions, task state and dialogue preview |
-| xray-rust | CLI and compatibility re-exports |
+| Game startup | Menu-first startup, new game/difficulty selection, deferred world initialization and loading progress |
+| World & resources | Original DB/XDB archives, LTX/XML, DDS, OGF/OMF, level geometry, textures and authored spawn data |
+| Player | Movement, collision, jumping, crouching, sprinting, health and stamina |
+| World interaction | Nearby item pickup/drop, equipment, containers, preview trading and native saves |
+| NPCs & A-Life | Level navigation, Smart Terrain jobs, local online/offline simulation and supported logic schemes |
+| Animation | Skeletal animation, CPU/GPU skinning, blends, partial channels, root motion and initial IK |
+| Story & scripting | Supported Lua callbacks, info portions, task state, zones, timers and dialogue conditions |
+| Atmosphere & audio | Weather cycles, original sky textures, rain, wind, ambient audio and footsteps |
+| Renderer | Native wgpu/WGSL Forward and experimental Deferred/HDR modes, shadows, normal/detail maps, SSAO, SSR, PBR, IBL and initial SSGI |
 
-Existing parser and VFS code has been moved rather than duplicated. LTX supports UTF-8/Windows-1251, inheritance and quoted includes via the resource manager. The optional native-xrf feature links pinned XRF libraries for DB/XDB reads, decompression, fsgame-based mounting, DDS decoding and typed OGF/OMF parsing. APIs reviewed, but not compiled or retail-tested. The base mode still offers loose-file reads and header inspection. An optional desktop model preview now has a wgpu pipeline, depth buffer, orbit camera, texture upload and GPU buffers; not yet compiled or launched.
+All entries describe source-level implementations or partial compatibility, not a claim that every original game mechanic is playable.
 
-## Build and test
+### Reconstructing the original interface
 
-    cargo +1.100.1 test --workspace
-    cargo build --workspace --release
-    cargo run -p xray-rust -- --version
-    cargo run -p xray-rust -- probe "path/to/game"
-    cargo run -p xray-rust -- dds "path/to/texture.dds"
-    cargo run -p xray-rust -- ogf "path/to/model.ogf"
-    cargo run -p xray-rust -- omf "path/to/motions.omf"
+| Interface | Current implementation |
+| --- | --- |
+| **Main menu** | Authored button order, original background/media, bitmap fonts, music, difficulty and new/load game routes |
+| **Settings** | Video, sound, game and controls tabs, resolution, VSync and 16 experimental graphics switches |
+| **HUD** | Health/stamina bars, rotating minimap, compass, interaction hints and task notifications |
+| **Inventory** | Original item icons, XML-based grids, equipment, drag & drop, descriptions and quick selection slots |
+| **Trade & containers** | Nearby trader/container panels, ownership and capacity checks, individual buy/sell or take/store |
+| **PDA & dialogue** | Local and global map textures, pan/zoom, known quest targets, journal filters and dialogue history |
+| **Save & load** | Eight independent native save slots, custom names, overwrite confirmation and optional scene thumbnails |
 
-Optional XRF inspection (install XRF Tools separately from its official project):
+The UI uses resources from the user's installation. Some controls are still native egui fallbacks, and pixel-perfect retail fidelity has not been verified. Quick slots select owned items rather than consuming them directly; original .sav files are not supported.
 
-    cargo run -p xray-rust -- xrf "path/to/xrf-cli" archive-list "path/to/db"
-    cargo run -p xray-rust -- xrf "path/to/xrf-cli" dds-info "path/to/texture.dds"
+[UI reconstruction notes](docs/ui-0500.md) · [Inventory](docs/ui-0530.md) · [PDA and dialogue](docs/ui-0540.md) · [Integration audit](docs/ui-0550.md)
 
-Other read-only operations: archive-info, ogf-info, omf-info. Pass a trusted local executable. No shell is used. XRF output and exit status are forwarded; no external tool is bundled or run automatically.
+## Getting started
 
-Tests are authored but not executed in the delivery environment.
+### 1. Obtain a build
+
+Open [Windows x64 validation](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and select a **successful** run for the version you want. Download its experimental Windows x64 artifact and extract it to a writable folder.
+
+The 0.55.0 artifact is available only after that revision successfully compiles and passes CI. The previous confirmed 0.41.0 artifact can be found in the [successful run](https://github.com/roxas458/XRay-Rust/actions/runs/49952762982).
+
+### 2. Provide the original game
+
+A legitimately acquired **S.T.A.L.K.E.R.: Call of Pripyat 1.6.02** installation is required. Keep its original game files and archives intact. The engine is not a standalone distribution of the game.
+
+### 3. Start an experimental session
+
+Open PowerShell in the extracted build folder. Set the actual path to your copy:
+
+```powershell
+$Game = "C:\Games\STALKER"
+.\xray-rust.exe --version
+.\xray-rust.exe probe $Game
+.\xray-rust.exe list-weather $Game
+```
+
+Choose a cycle printed by the last command, then run:
+
+```powershell
+$Cycle = "<weather-cycle-from-list>"
+.\xray-rust.exe play-session $Game zaton low $Cycle 18 session.xrsave
+```
+
+The session startup code presents the main menu before loading the level. This is the intended launch procedure, not a verified 0.55.0 playthrough. Start with low quality and the default Forward renderer; switch to experimental graphics modes after checking stability.
+
+### Controls
+
+| Key | Action |
+| --- | --- |
+| W / A / S / D | Move |
+| Shift / Ctrl / Space | Sprint / crouch / jump |
+| Hold right mouse button | Look around |
+| E / F / G | Door interaction / pick up / drop |
+| I / P | Inventory / PDA |
+| F1–F4 | Select assigned inventory item |
+| Esc | Pause / return |
+
+## Build from source
+
+Windows x64 is the primary validation target. Linux, Android and iOS are longer-term goals, not available supported builds.
+
+Requirements: the pinned Rust toolchain from [rust-toolchain.toml](rust-toolchain.toml), Git, and the Windows MSVC C++ build tools/SDK.
+
+```powershell
+git clone https://github.com/roxas458/XRay-Rust.git
+cd XRay-Rust
+rustup target add x86_64-pc-windows-msvc
+cargo check --workspace --all-targets --all-features
+cargo test --workspace --all-features
+cargo build -p xray-rust --release --all-features --target x86_64-pc-windows-msvc
+```
+
+The executable is under `target/x86_64-pc-windows-msvc/release/`. GitHub Actions uses a manual-only validation workflow with compilation, tests, smoke checks and ZIP artifacts. See [validation notes](docs/ui-0550.md).
+
+## Architecture
+
+| Layer | Workspace crates |
+| --- | --- |
+| Resource foundation | `xray-core`, `xray-vfs`, `xray-formats`, `xray-resources`, `xray-upstream` |
+| Graphics & sound | `xray-render`, `xray-audio` |
+| Gameplay | `xray-game`, `xray-physics`, `xray-alife`, `xray-script` |
+| Interface & application | `xray-ui`, `xray-rust` |
+
+Built with Rust, wgpu/WGSL, Rapier, Lua bindings, Kira and egui. The optional native resource integration uses pinned [XRF Tools](https://github.com/xray-forge/xrf-tools) libraries. [OpenXRay](https://github.com/OpenXRay/xray-16) is an architectural reference. The original implementation and third-party components are attributed separately.
 
 ## Roadmap
 
-0.5.1: validation workflow and static fixes. Next: finish Windows and retail model validation, then level buffer decoding and world rendering. Later: physics, animation, A-Life, Lua and gameplay. These are goals, not completed functionality.
-
-## Attribution and licenses
-
-[Authors](AUTHORS.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Upstream audit](docs/upstream-audit.md) · [MIT](LICENSE).
-
-This project is not affiliated with GSC Game World. Users provide their own legitimately acquired game resources. MIT applies to original project code only.
-
-## Native library mode (experimental)
-
-    cargo +1.100.1 test --workspace --features native-xrf
-    cargo +1.100.1 run --features native-xrf -- resource "path/to/game" "configs/system.ltx" ltx
-    cargo +1.100.1 run --features native-xrf -- texture "path/to/game" "textures/example.dds"
-    cargo +1.100.1 run --features native-xrf -- db-read "path/to/db" "configs\\system.ltx"
-
-See [integration and validation notes](docs/native-xrf.md). No build or full dependency audit has been executed.
-
-## Desktop model viewer (experimental)
-
-    cargo +1.100.1 run --features viewer -- view-demo
-    cargo +1.100.1 run --features viewer,native-xrf -- view-model "C:/Games/STALKER" "meshes/example.ogf"
-    cargo +1.100.1 run --features native-xrf -- level-geometry "C:/Games/STALKER" "levels/zaton/level.geom"
-
-Use a real model path from your installation. Arrow keys orbit; W/S zoom; Escape closes. No full world drawing, skinning, animation, original shader emulation or mobile window lifecycle yet. See [viewer notes](docs/render-preview.md).
-
-## Windows x64 validation
-
-See [Actions](https://github.com/roxas458/XRay-Rust/actions/workflows/windows-validation.yml) and [validation checklist](docs/validation-0.5.1.md). The workflow is manual-only (Actions > Windows x64 validation > Run workflow). It runs base and all-feature tests, compiles the release and uploads an experimental artifact on success. A queued workflow does not establish a successful build. Interactive rendering and retail resource tests are separate.
-
-## Retail validation
-
-Previous Windows validation failed at XRF checkout due to long paths. 0.5.2 shortens Cargo/target paths and adds strict asset diagnostics. See [retail validation](docs/validation-0.5.2.md). Use list-models to discover actual OGF paths and check-model to validate geometry and decode referenced DDS before launching view-model. Successful compilation and retail rendering are not yet established.
-
-
-## World preview (experimental)
-
-    xray-rust.exe check-world "C:/Games/STALKER" zaton
-    xray-rust.exe view-world "C:/Games/STALKER" zaton
-
-WASD fly, Space/left Ctrl vertical movement, left Shift fast movement, hold right mouse button and move mouse to look, Esc closes. Static geometry preview only; not a playable level. Read docs/world-preview.md.
-
-## Environmental preview
-
-World commands accept an optional quality preset: low (256 px), medium (512 px) or high (1024 px). Level-scoped XRF material resolution, approximate terrain mask compositing, hemisphere lightmap sampling, alpha testing/blending, water tint and distance fog are experimental. The detail library and planting grid are read for diagnostics only. See [environment preview](docs/environment-preview.md). Windows validation remains manual-only; no 0.7.0 build or retail check has been run.
-
-
-## Character preview (experimental)
-
-    xray-rust.exe check-physics "C:/Games/STALKER" zaton
-    xray-rust.exe play-world "C:/Games/STALKER" zaton low
-
-WASD walk, left Shift sprint, Space jump, left Ctrl crouch, hold right mouse button to look, R reset position, Esc exit. view-world remains a free-camera mode. Physics uses the original level.cform static triangles via XRF and Rapier. Respawn candidates from level.game are tested for standing clearance; these are not the campaign's initial spawn. A bounded fallback survey is used when no candidate works. No NPC, dynamic props, ladder climbing or campaign runtime yet. See [physics notes](docs/physics-preview.md). No build has been run for 0.8.0.
-
-## Object and animation preview (experimental)
-
-    xray-rust.exe check-spawn "C:/Games/STALKER" zaton
-    xray-rust.exe play-populated-world "C:/Games/STALKER" zaton low
-    xray-rust.exe list-motions "C:/Games/STALKER" "meshes/example.ogf"
-    xray-rust.exe view-motion "C:/Games/STALKER" "meshes/example.ogf" auto-walk
-
-Select a real model that contains bones and motion references. The populated preview places a bounded nearby subset of authored visuals; E toggles a nearby heuristic door proxy (hide/show, not hinge animation). Animation playback is a separate model viewer; placed characters do not yet animate in the world. Squads are read but not expanded into runtime NPCs. See [object preview](docs/object-preview.md). No 0.9.0 build or runtime validation has been run.
-
-## A-Life preview (experimental)
-
-    xray-rust.exe check-alife "C:/Games/STALKER" zaton
-    xray-rust.exe play-alife "C:/Games/STALKER" zaton low
-
-The optional fourth argument after the command is an existing OGF preview model reference (after quality), used only for agents without a visual field. The reader imports the game graph embedded in all.spawn, level.ai and authored patrols. Simulation is level-local and non-combat. It is not retail A-Life, and the 0.9 populated-object preview remains separate. See [A-Life notes](docs/alife-preview.md). No build has been run for 0.10.0.
-
-## Story preview (experimental)
-
-    xray-rust.exe check-story "C:/Games/STALKER" zaton
-    xray-rust.exe check-script "C:/Games/STALKER" xr_logic
-    xray-rust.exe check-story-alife "C:/Games/STALKER" zaton
-
-Use the discovered paths with list-dialogs, list-tasks and dialog-preview. The latter is a console conversation, not an in-world NPC UI. Original scripts are syntax-checked only; the engine's full Lua object API and retail quest logic are not implemented. See [story notes](docs/story-preview.md). No build has been run for 0.11.0.
-
-## Inventory preview (experimental)
-
-    xray-rust.exe check-inventory "C:/Games/STALKER" zaton
-    xray-rust.exe inventory-preview "C:/Games/STALKER" zaton
-
-Inspect authored items and containers, then test pickup/drop, equipment, storage and preview trading in the console. The observer can visit an authored object for this diagnostic. The Lua API exposes a read-only inventory snapshot and story events on ownership changes. Character movement includes prototype stamina. See [inventory notes](docs/inventory-preview.md). No build has been run for 0.12.0.
-
-    xray-rust.exe play-inventory "C:/Games/STALKER" zaton low
-
-The separate world inventory preview shows a bounded set of nearby ground items. F picks the nearest rendered item within reach, G drops the last picked item, I prints the bag. The window title shows weight, health and stamina. Trading, storage and equipment remain console-only; no retail HUD, item rigid bodies or save persistence yet.
-
-## Audio and environment preview
-
-    xray-rust.exe list-weather "C:/Games/STALKER"
-    xray-rust.exe list-sounds "C:/Games/STALKER" step
-    xray-rust.exe check-sound "C:/Games/STALKER" <ogg-reference>
-    xray-rust.exe play-environment "C:/Games/STALKER" zaton low <cycle> 18
-
-Replace placeholders with discovered retail references. Optional step, interaction and voice OGG references follow the hour (use - to omit one). T advances the clock by an hour, J plays the selected interaction sound, K previews the selected voice. Footsteps use grounded movement distance, ambient sounds use weather references. Separate preview, not full original gameplay or NPC dialogue playback. See [environment and audio notes](docs/audio-weather-preview.md). No build has been run for 0.13.0.
-
-## Unified session preview
-
-    xray-rust.exe list-ui "C:/Games/STALKER"
-    xray-rust.exe play-session "C:/Games/STALKER" zaton low <cycle> 18 session.xrsave
-
-Select a real cycle from list-weather. The menu appears after loading level resources; start the session, press I for inventory and Esc for pause, save/load and settings. Optional UI DDS and explicit dialogue XML/id can follow the save path. Russian/English menu text; original string tables where available. See [UI and save notes](docs/ui-save-preview.md). No build has been run for 0.14.0.
-
-## Unified runtime 0.15.0
-
-The play-session mode adds static props and interactive door proxies while excluding duplicate NPC/item visuals. The initial player spawn prefers the original actor record, with clearance-tested fallback. Saves use format 2 (crouch and door state; format 1 is rejected explicitly). The Windows x64 workflow remains manual-only, now with all-target checks and duplicate dependency diagnostics. See [integration audit](docs/runtime-audit.md). No build or original campaign test has been run for this revision.
-
-## 0.15.1 Windows validation
-
-This version adds a synthetic inventory/Lua/save roundtrip smoke command, disk save regression test and build logs. Windows validation runs only by manual dispatch or an explicit edit to .github/windows-build-request.txt. Normal source pushes do not launch builds. The downloadable artifact is produced only after successful compilation and tests. Real Zaton validation requires a local retail installation. See [Windows runtime checklist](docs/windows-runtime-validation.md).
-
-## 0.15.2 — Retail spawn resolution fix
-
-Use the mounted logical path for `all.spawn` in the entity, inventory and A-Life readers. Generic asset-reference resolution does not support Spawn. Adds regression tests and an `XRAY_SPAWN_RESOURCE` diagnostic. Retail session still requires local validation.
-
-## 0.15.3 — Retail Rendering, NPC & Resource Compatibility Fixes
-
-Import explicit startup squads from local simulation.ltx, look up character profile visuals, retry retail XML string tables with literal ampersands repaired, redistribute texture budget across materials, and report unique unresolved audio references. The Windows workflow is manual-only. No compilation or retail test has been run for this revision. See docs/retail-compatibility.md.
-
-## 0.15.4 — Advanced Retail World & NPC Compatibility
-
-Initial detail vegetation preview uses original level.details models and slots, collision-ground placement and bounded mesh/texture budgets. Windows workflow remains manual-only. No compilation or retail test has been run for this revision.
-
-0.15.4 also improves NPC profile matching, interpolates sampled original animations, adds level.env_mod local overrides and shares GPU textures by content hash. See [retail world preview](docs/retail-world-preview.md).
-
-## 0.15.5 — Retail World Validation & Rendering Stability
-
-Restores the material loader after a malformed source edit, retains foliage and sampler improvements, adds check-details and five-second presentation FPS diagnostics. GPU payload estimates include known vertex, index, unique texture and material uniform bytes only, not actual driver memory, render targets or UI. Explicit Windows build request; ordinary source pushes do not trigger CI. See docs/retail-validation-0155.md.
-
-## 0.16.0 — Advanced Retail Rendering & Living World
-
-Terrain textures have priority within the existing budget. Moving grass cache retains decoded detail models, samples nearby grid cells and rebuilds only after horizontal movement; vertex shader bends vegetation. Windows workflow is manual-only. No build or retail FPS verification for this revision.
-
-NPC model slots are reassigned to nearby online agents of the same original model, with up to 24 allocations under existing memory limits. Placed objects are selected from the full level by distance rather than an initial 240 m radius. String-table recovery preserves individually valid entries, and long ambient clips use a compact half-rate cache. Retail results require testing.
-
-0.16.0 also loads authored legacy DXT sky cubemaps from weather keyframes into a camera-relative sky pass, with a solid-color fallback. Baked lightmap occlusion now influences ambient and direct light separately. Dynamic cast shadows are not implemented. See [0.16.0 compatibility notes](docs/living-world-0160.md).
-
-## 0.17.0 — Native Sky, Shadows & Advanced Graphics Pipeline
-
-Weather cubemaps interpolate adjacent keyframes (including midnight); an authored cloud texture layer uses bounded resources and interpolated weather color. Missing sky faces use existing fallback. Manual Windows workflow only; no build has been run.
-
-0.17.0 adds a local 1024-square alpha-tested sun shadow map, GPU rain streaks, foliage wind, approximate water coloration, conservative static-mesh frustum culling and distance-based detail/animation LOD. WGSL parser/validator test added. See [graphics pipeline notes](docs/graphics-0170.md). No build or retail GPU test performed.
-
-## 0.18.0 — Native CoP UI Runtime
-
-Read-only local XML layout, include and texture-atlas interpretation. No original game assets are bundled. Manual Windows workflow only; this source revision requires compilation and visual validation.
-
-The unified session automatically loads supported original UI XML and texture descriptors from the mounted game installation. Supported original menu buttons map to native session operations. HUD uses recognised authored anchors when available. Inventory/dialogue/settings reuse supported background art, with native controls. Missing or unsupported layout elements fall back to the existing native UI. See docs/cop-ui-0180.md. No original UI assets are distributed.
-
-## 0.19.0 — Original CoP Menu, HUD & Interface Fidelity
-
-Grid inventory uses local original atlas cell sizes, with native equipment and drop actions. PDA (P) shows actual recorded task states. Save/load screens preview the current native slot before confirmation. No original campaign save support. Manual Windows workflow only; no compilation performed.
-
-0.19.0 also adds authored bitmap font coordinate parsing, local menu music/click playback, original cursor texture and map image/player position when the original resources resolve. The map is a whole-level preview, not full retail radar. No build or original asset test run.
-
-Original OGM menu backgrounds are detected from authored picture references; an optional explicitly configured local FFmpeg decodes a bounded eight-second loop (384x216, 8 fps). No decoder binary or original media is shipped. Without a decoder or supported media the static/native fallback remains. See docs/cop-ui-0190.md.
-
-## 0.20.0 — Full Retail UI Compatibility & Native Video Runtime
-
-Eight independent preview save slots, difficulty selection UI (no retail difficulty rules yet), inventory reordering and drag to compatible equipment slots, PDA task/map tabs. Manual build only. Source changes are not yet compiled or validated.
-
-0.20.0 integrates an experimental native Theora stream via siglus_omv_decoder, loops at EOF, converts YUV420 to RGBA and uses authored menu texture references. Adds rotating local map, HUD values at recognised anchors, optional authored equipment rectangles and animation metadata. Original UI controllers, exact cursor animation metadata and difficulty gameplay rules remain incomplete. See docs/cop-ui-0200.md. Manual build only.
-
-## 0.20.1 — Full Engine Compilation & Retail UI Validation
-
-Explicit Windows CI validation request. Added all-eight-slot disk roundtrip and synthetic native Theora stream tests (fixture generated when the CI encoder is available), video crop validation and static fallback after playback failure, pointer-position drop detection. CI does not contain retail resources or provide interactive visual validation. Review dependency notices before redistribution.
-
-## 0.20.2 — Retail UI startup hotfix
-
-Theora runs on a dedicated 64 MiB stack worker; Windows MSVC executable reserves a 32 MiB main stack. Legacy XML comments are ignored without editing retail resources. Stage diagnostics pinpoint UI initialization failures. Set XRAY_DISABLE_MENU_VIDEO=1 for static fallback, or XRAY_DISABLE_RETAIL_UI=1 for native controls. The reported retail startup stack overflow is not yet reproduced or confirmed fixed. See docs/startup-0202.md.
-
-## 0.20.3 — Original CoP UI Resource Resolution & Menu Restoration
-
-Expanded texture descriptor formats, mounted DDS resolution, equipment atlas selection, font aliases and authored menu region coordinates. Windows workflow is manual-only. No original assets are bundled; runtime results require a later build and retail test.
-
-0.20.3 also supports independent native menu videos by authored reference, two-file stereo music, fixed/proportional bitmap fonts, centred authored menu captions and additional sound-source discovery. These changes are not compiled or retail-tested. See docs/cop-ui-0203.md.
-
-## 0.21.0 — Advanced Retail UI & Original Game Startup
-
-Menu-first startup loads UI assets and strings without level geometry, collision or A-Life. Selecting new/load game invokes deferred preparation with real stage progress and replaces the temporary menu renderer on the same window. CPU stages run on the event-loop thread for now. Windows workflow remains manual-only. No compilation or retail test performed.
-
-0.21.0 adds retained widget hierarchy and inherited visibility/opacity, authored difficulty page where recognised, bounded SEQ texture sequences, a shared media clock and multiple authored bitmap font metadata entries. See docs/cop-ui-0210.md. Source implementation, not verified fidelity.
-
-## 0.22.0 — Native Campaign Runtime & Original Game Logic
-
-Bounded actor LTX information/timer state machine, imported original task metadata, difficulty profiles and cross-level graph exit discovery. Unknown conditions/effects are not executed. This is a partial campaign runtime, not a playable retail campaign. Windows workflow remains manual-only.
-
-0.22.0 prepares geometry and collision on a dedicated worker and keeps the event loop responsive during that phase. Preserves startup Smart Terrain assignments, adds bounded original dialogue XML include expansion and stricter unsupported actor-rule handling. See docs/campaign-0220.md.
-
-## 0.23.0 — Original Lua Runtime & Campaign Event Integration
-
-Experimental authored space-restrictor volumes, actor zone predicates and named zone events, validated task grants, contextual trusted Lua API, and save-state validation. The original campaign is not yet playable. See [campaign notes](docs/campaign-0230.md). Windows workflow remains manual-only; no compilation or runtime test has been performed.
-
-## 0.24.0 — Native NPC Dialogue, Smart Terrain & Campaign Startup
-
-Experimental exact authored character dialogue bindings, speaker-locked interaction, persistent campaign timers and local story object identity import. Explicit startup Smart Terrain assignments override guessed patrols. See [campaign notes](docs/campaign-0240.md). Manual Windows build only; no compilation or retail test performed.
-
-## 0.25.0 — Persistent Lua Runtime & Full Campaign Initialization
-
-Experimental session-scoped Lua VM, ordered mounted module loading, explicitly selected initializer and native task/zone/story-object/NPC snapshot bindings. The original startup entry is not yet verified; execution is opt-in. See [campaign notes](docs/campaign-0250.md). Windows workflow remains manual-only; no build or retail test run.
-
-## 0.26.0 — Original Script Compatibility & Native Game Object Runtime
-
-Experimental Lua actor/NPC/story-record userdata, bounded literal require discovery, validated task transitions and optional periodic Lua updates. See [campaign notes](docs/campaign-0260.md). No build or original game test performed; manual Windows workflow only.
-
-0.26.0 additionally bridges known XML dialogue preconditions/actions at selection time; unrecognized callbacks remain blocked.
-
-## 0.27.0 — Native Smart Terrain Jobs & Full A-Life Runtime
-
-Experimental exact-name exclusive initial walker job import, deterministic assignment, group roster and online/job-arrival events. See [A-Life notes](docs/alife-0270.md). Manual Windows build only; no compilation or retail test performed.
-
-## 0.28.0 — Advanced NPC Logic Schemes & Dynamic A-Life Simulation
-
-Experimental reachable NPC logic states, simple info/timer transitions, stationary remark projection and optional saved job state. See [A-Life notes](docs/alife-0280.md). Manual Windows build only; no compilation or retail test performed.
-
-## 0.29.0 — Native Object Registry & Advanced NPC Scheme Integration
-
-Indexed Lua NPC registry, offline object lookup and scoped native on_signal transitions from explicit trusted Lua events. See [runtime notes](docs/alife-0290.md). Manual Windows build only; no compilation or retail test performed.
-
-## 0.30.0 — Native Smart Cover, Animation State Manager & NPC Binder
-
-Experimental non-combat smart-cover anchors, exact animpoint navigation projection, named remark OMF clips and real playback-clock anim_end events. See [runtime notes](docs/alife-0300.md). Manual Windows build only; no compilation or retail test performed.
-
-## 0.31.0 — Native Animation Controller & Dynamic Smart Terrain Runtime
-
-Limited CoP idle-state aliases, exclusive non-combat cover reservations, looped animpoint poses and optional named-clip phase saves. See [runtime notes](docs/alife-0310.md). Manual Windows build only; no compilation or retail test performed.
-
-0.31.0 also adds a bounded 0.2-second crossfade using existing sampled vertex poses; not a full skeletal blend controller.
-
-## 0.32.0 — Native Skeletal Animation & Advanced NPC Behavior
-
-Experimental local-space skeletal interpolation, quaternion crossfades, CPU weighted skinning, shared bone-key clips and bounded legacy vertex-frame fallback. See [runtime notes](docs/alife-0320.md). Manual Windows build only; no compilation or retail test performed.
-
-## 0.33.0 — GPU Skeletal Animation & Native Animation Graph (experimental)
-
-NPC compute skinning writes the existing color/shadow vertex buffer from validated bind-space weights and CPU joint palettes. Bounded GPU allocation, optional CPU fallback (`XRAY_DISABLE_GPU_SKINNING=1`), and ordered masked local-pose layer evaluation integrated into crossfades. Far stationary agents use a 10 Hz pose cadence, while moving and newly assigned agents retain the existing cadence. The full retail state graph, animpoint entry/exit clips, background actions and new save fields remain pending. See [runtime notes](docs/alife-0330.md). Windows workflow remains manual-only; no compilation or retail test performed.
-
-## 0.34.0 — Native Animation State Machine & Advanced NPC Life Simulation (experimental)
-
-Bounded looping graph selects available named OMF entry/background variants, preserves the active variant and normalized phase in existing saves, refills vacant exact Smart Terrain jobs, shares immutable GPU skinning rest buffers per model and adds a bounded joint-aim primitive. See [runtime notes](docs/alife-0340.md). No build or retail validation performed; Windows workflow remains manual-only.
-
-## 0.35.0 — Native IK System & Full Animation State Integration (experimental)
-
-Original OGF joint names, bounded standing foot-contact IK and ambient head/spine yaw as a procedural pose layer, local Lua quoted motion reference discovery, and backward-compatible animation cycle saves. See [runtime notes](docs/alife-0350.md). Exit choreography and full Lua animation graph import remain incomplete. Manual Windows build only; no compile or retail test performed.
-
-## 0.36.0 — Advanced IK, Animation Transitions & Native NPC Runtime (experimental)
-
-Resolved animpoint exit clips defer authored state transitions and cover release until playback completion, with optional native exit save rows. Nearby walking NPCs gain conservative contact-gated IK, small pelvis/foot corrections and smoothed ambient look. Validated original OMF partial-partition cycles can override a locomotion base pose. See [runtime notes](docs/alife-0360.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
-
-## 0.37.0 — Native Animation Channels & Advanced Character Simulation (experimental)
-
-Independent partial-pose fade channels, imported OMF blend parameters and marker intervals, additive procedural pose correction, conservative running IK and initial RootMover extraction/cadence adjustment. See [runtime notes](docs/alife-0370.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
-
-## 0.38.0 — Native Root Motion & Full Character Animation Runtime (experimental)
-
-RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, distance-driven visual cadence, explicit OMF marker signal dispatch, bounded foot locks, partial-channel save/restore and experimental bone-target FX playback. See [runtime notes](docs/alife-0380.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
-
-## 0.39.0 — Native Character Physics & Advanced A-Life Integration (experimental)
-
-Online NPC capsule separation, bounded graph-edge rerouting and sampled RootMover curves synchronized to accepted travel, epoch-checked marker boundaries and improved FX fade handling. See [runtime notes](docs/alife-0390.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
-
-## 0.40.0 — Native Character Controllers & Dynamic Physics Runtime (experimental)
-
-Persistent Rapier capsule query colliders for online NPCs, player/NPC collision queries and bounded vertical ground settling, partial-edge/root-distance saves and root-yaw diagnostics. See [runtime notes](docs/alife-0400.md). Windows workflow remains dispatch-only.
-
-## 0.41.0 — Native Physics Bodies & Character Runtime Stability (experimental)
-
-Kinematic Rapier bodies with attached NPC capsules, bounded vertical sweeps, validated original OGF bone collision metadata and visual root-heading compensation. See [runtime notes](docs/alife-0410.md). Windows workflow remains dispatch-only on main.
-
-## 0.41.1 — Coordinate System Fix & Retail Runtime Stability
-
-Left-handed camera/projection in original world coordinates; aligned movement, sky basis, shadow projection, radar and audio listener. Main menu version follows the crate version. Root-motion selection diagnostics distinguish missing clips, flags, displacement and curve eligibility. See [runtime notes](docs/runtime-0411.md). Manual Windows validation only.
-
-## 0.42.0 — Native Retail Rendering & Lighting Overhaul (experimental)
-
-Original material bump pairs resolved by XRF, linear normal/gloss decoding and derivative tangent shading; bounded normal-map budgets, bilinear vertex lightmap sampling, bounded diffuse mip chains, cached frustum planes light-plane shadow stabilization, and authored clamp/shadowless/self-lit properties. See [runtime notes](docs/render-0420.md). Windows workflow remains dispatch-only.
-
-## 0.43.0 — Native Dynamic Lighting & Advanced Material Runtime (experimental)
-
-Import authored point and spot lights from the compiled level; bounded local-light forward accumulation. See [runtime notes](docs/render-0430.md). Windows workflow remains dispatch-only.
-
-0.43.0 also adds bounded authored detail textures and shared model THM normal maps. Deferred shading and parallax remain pending.
-
-## 0.44.0 — Native Deferred Rendering & Advanced Lighting Pipeline
-
-Opt-in experimental deferred opaque rendering with a bounded G-buffer and shared material/light evaluation. Set XRAY_DEFERRED=1 to request it; Forward Rendering remains the default. See [runtime notes](docs/render-0440.md). Manual Windows validation only.
-
-Optional XRAY_LOCAL_SHADOWS=1 adds one bounded spotlight shadow map to either lighting path.
-
-Optional XRAY_PARALLAX=1 enables declared material height offsets; detail sampling fades with projected footprint.
-
-## 0.45.0 — Native HDR Rendering & Advanced Post-Processing
-
-Optional XRAY_HDR=1 enables deferred opaque HDR lighting, GPU exposure adaptation, quarter-resolution bloom and tone mapping. Forward remains default. See [runtime notes](docs/render-0450.md). Manual Windows validation only.
-
-XRAY_SSAO=1 enables experimental contact occlusion; local spot shadows have stabilized selection and filtered edges. Analytic water/gloss reflection response, not scene reflections.
-
-
-## 0.46.0 — Native Advanced Shadows & Atmospheric Rendering
-
-Optional `XRAY_CSM=1` enables three nested, texel-snapped directional shadow maps; `XRAY_LOCAL_SHADOWS=1` now supports two ranked spotlights. HDR composition includes sky, water, transparent meshes and rain before tone mapping; UI remains LDR. `XRAY_ATMOSPHERE=1` enables experimental height fog and four-sample shadowed sunlight scattering. See [runtime notes](docs/render-0460.md). Manual Windows validation only; no GPU parity claim.
-
-
-## 0.47.0 — Native Advanced Reflections & Water Rendering
-
-Authored weather sky cubemaps are reused for material reflections and water; no duplicate cubemap allocation. Optional `XRAY_WET_SURFACES=1` adds time-smoothed rain wetness. `XRAY_SSR=1` and `XRAY_WATER_REFRACTION=1` request the experimental deferred HDR path and a half-resolution opaque scene snapshot. SSR is limited to opaque glossy/wet surfaces; water uses sky reflection and depth-guarded screen refraction. See [runtime notes](docs/render-0470.md). Windows validation remains manual-only.
-
-
-## 0.48.0 — Native Advanced Materials & Physically Based Lighting
-
-Optional `XRAY_PBR=1` selects GGX/Smith/Schlick direct lighting for sun and local lights with legacy gloss-derived roughness and conservative name-based metallic defaults. `XRAY_WATER_SSR=1` traces water reflections against the shared opaque HDR snapshot. `XRAY_PUDDLES=1` enables procedural wet patches and `XRAY_RAIN_OCCLUSION=1` adds a bounded top-down rain depth pass. See [runtime notes](docs/render-0480.md). Manual Windows validation only.
-
-
-## 0.49.0 — Native Global Illumination & Advanced Environment Lighting
-
-Optional `XRAY_SSGI=1` adds a bounded 12-sample screen-space diffuse bounce using the existing immutable HDR snapshot. `XRAY_IBL=1` with `XRAY_PBR=1` uses linear-light sky face mip filtering and a generated split-sum BRDF LUT. `XRAY_LIGHT_PROBES=1` blends up to eight authored local ambient volumes at surface positions. `XRAY_SSAO_HIGH=1` enables 16 rotated AO samples. Existing XRF lightmap hemisphere input is retained. See [runtime notes](docs/render-0490.md). Windows validation remains manual-only.
-
-Next development milestone: [0.50.0 — original Call of Pripyat main menu and interface reconstruction](docs/ui-0500-roadmap.md).
-
-
-## 0.50.0 — Native Call of Pripyat Main Menu & Retail UI Reconstruction
-
-Retail menu now preserves authored page order, per-page button heights/fonts, spacing and moving selector artwork. Main/last-save, pause/death and difficulty pages are selected explicitly. Arrow keys, Enter, Space and mouse selection are supported. Last save uses the most recently modified valid XRay-Rust slot. Unknown or unsupported retail callbacks remain visible but disabled. Existing mounted DDS, OGM, font and menu audio paths are retained with menu asset priority and 4:3 fallback when widescreen XML is absent. See [runtime notes](docs/ui-0500.md). No proprietary game assets bundled. Windows validation remains manual-only.
-
-
-## 0.51.0 — Native Settings & Save Interface
-
-Settings and save/load windows use mounted retail XML backgrounds, dialog anchors, tab and button artwork where available. Four functional options tabs, independent JSON preferences, Forward/Deferred/HDR selection, window size/fullscreen and 16 experimental render switches. Named XRay-Rust save slots with overwrite confirmation and optional 128x128 pre-UI surface readback thumbnails. Original retail .sav files remain unsupported. See [runtime notes](docs/ui-0510.md). Windows validation remains manual-only.
-
-
-## 0.52.0 — Native In-Game HUD Reconstruction
-
-Mounted maingame and zone_map layouts, nested hud_states progress textures, bounded circular rotating minimap with authored frame/compass where available, nearby container/trader markers, interaction hints and task notifications. Four session-local quick selection slots resolve owned items and open inventory; direct item consumption is not implemented. See [runtime notes](docs/ui-0520.md). Windows validation remains manual-only.
-
-
-## 0.53.0 — Native Inventory & Trading Interface
-
-Uses mounted actor menu grid geometry and DDS item icons, available equipment anchors, localized item descriptions, and a nearby holder selector. Buy/sell and container exchanges use existing inventory ownership, capacity, distance and balance checks. Trading is per-item at preview prices, not full retail barter. See [runtime notes](docs/ui-0530.md). Windows validation remains manual-only.
-
-
-## 0.54.0 — Native PDA & Dialogue Interface
-
-Uses mounted PDA/task/map and talk XML layouts with separate local and global map texture loading, bounded mouse pan and zoom, active task zone markers, journal filtering, and session-local dialogue history. Dialogue choices still use the existing validated story and Lua runtime. See [runtime notes](docs/ui-0540.md). Windows validation remains manual-only.
-
-
-## 0.55.0 — Full Retail UI Integration & Stability
-
-Integrated UI transition cleanup, task snapshot notifications, legacy animation timing, font and language fallback, aspect-correct 4:3/16:9 canvas fitting, inventory action audio, bounded resource diagnostics, save metadata freshness and safer temporary file replacement. Static integration review only: Windows check/test/build and retail visual validation are still required. See [audit notes](docs/ui-0550.md). Manual Windows validation only.
+| Milestone | Status |
+| --- | --- |
+| Core resource and gameplay architecture | Experimental implementation |
+| Modern rendering & lighting (0.42–0.49) | Experimental implementation |
+| Retail UI reconstruction (0.50–0.55) | Integrated in source |
+| Windows 0.55.x compilation & retail testing | Next priority |
+| Full campaign compatibility and remaining gameplay mechanics | In development |
+| Additional games and platforms | Planned |
+
+[Full historical changelog](docs/CHANGELOG.md)
+
+## License & attribution
+
+The original project code is licensed under [MIT](LICENSE). See [AUTHORS.md](AUTHORS.md), [third-party notices](THIRD_PARTY_NOTICES.md) and [dependency licenses](licenses/). This independent project is not affiliated with GSC Game World. S.T.A.L.K.E.R. and original game content belong to their respective rights holders. No proprietary game assets are bundled.
