@@ -287,29 +287,100 @@ impl Skin{
         }
         Some(actions)
     }
-    pub fn hud(&self,ctx:&egui::Context,m:&Model)->bool{
-        let canvas=ctx.screen_rect();let Some(layout)=self.layout("maingame",canvas)else{return false;};
-        let find=|names:&[&str]|names.iter().find_map(|name|layout.anchors.get(*name).copied());
-        let Some(health)=find(&["health","health_bar","progress_bar_health","progress_health"])else{return false;};
-        let Some(stamina)=find(&["stamina","power","power_bar","progress_bar_power","progress_power"])else{return false;};
-        let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Background,egui::Id::new("retail_hud")));
-        for p in &layout.pictures{
-            // Only draw bars and their framing, no misleading empty radar/status icons.
-            let name=p.name.to_ascii_lowercase();
-            if !(name.contains("health")||name.contains("stamina")||name.contains("power")){continue;}
-            if let Some((t,uv))=self.picture(p){painter.image(t.id(),place(canvas,p.rect),uv,Color32::WHITE);}
+    fn hud_text(&self,painter:&egui::Painter,rect:egui::Rect,text:&str,color:Color32,font:&str){
+        let size=(rect.height()*0.72).clamp(10.,28.);
+        if !self.bitmap_caption_for(painter,rect.center(),text,size,color,Some(font)){painter.text(rect.center(),Align2::CENTER_CENTER,text,FontId::proportional(size),color);}
+    }
+    fn hud_radar(&self,painter:&egui::Painter,rect:egui::Rect,m:&Model,language:crate::Language)->bool{
+        let Some(map)=&self.catalog.map else{return false;};
+        let Some((tex,_,_))=self.images.get(&map.texture)else{return false;};
+        if map.position(m.position).is_none(){return false;}
+        let radius=65.;let c=rect.center();let half=rect.size()*0.5;
+        let mut mesh=egui::Mesh::with_texture(tex.id());
+        let Some(center)=crate::retail::radar_uv(map,m.position,m.yaw,[0.,0.])else{return false;};
+        mesh.vertices.push(egui::epaint::Vertex{pos:c,uv:Pos2::new(center[0],center[1]),color:Color32::WHITE});
+        const N:u32=64;
+        for i in 0..=N{
+            let angle=i as f32*std::f32::consts::TAU/N as f32;
+            let (s,co)=angle.sin_cos();
+            let Some(uv)=crate::retail::radar_uv(map,m.position,m.yaw,[co*radius,-s*radius])else{return false;};
+            mesh.vertices.push(egui::epaint::Vertex{pos:c+Vec2::new(co*half.x,s*half.y),uv:Pos2::new(uv[0].clamp(0.,1.),uv[1].clamp(0.,1.)),color:Color32::WHITE});
+            if i<N{mesh.indices.extend_from_slice(&[0,i+1,i+2]);}
         }
-        for (r,value,color) in [(health,m.health,Color32::from_rgb(148,68,51)),(stamina,m.stamina,Color32::from_rgb(131,148,83))]{
-            let rect=place(canvas,r);painter.rect_filled(rect,1.,Color32::from_black_alpha(170));
-            let filled=egui::Rect::from_min_size(rect.min,Vec2::new(rect.width()*value.clamp(0.,1.),rect.height()));
-            painter.rect_filled(filled,1.,color);
+        painter.add(egui::Shape::mesh(mesh));
+        for position in &m.markers{
+            if let Some([x,y])=crate::hud::marker_offset(m.position,*position,m.yaw,radius){
+                painter.circle_filled(c+Vec2::new(x*half.x,y*half.y),3.,Color32::from_rgb(219,201,125));
+            }
         }
-        let status=[(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity)),(&["money","money_value","money_text"][..],format!("{}",m.money)),(&["clock","time","clock_value"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60))];
-        for (names,value) in status{
-            if let Some(r)=find(names){let rect=place(canvas,r);painter.text(rect.center(),Align2::CENTER_CENTER,value,FontId::proportional((rect.height()*0.72).clamp(10.,22.)),Color32::LIGHT_GRAY);}
+        painter.add(egui::Shape::convex_polygon(vec![c+Vec2::new(0.,-7.),c+Vec2::new(-5.,5.),c+Vec2::new(5.,5.)],Color32::from_rgb(235,220,150),egui::Stroke::NONE));
+        for (dx,dz,label) in [(0.,1.,language.text("N","С")),(1.,0.,language.text("E","В")),(0.,-1.,language.text("S","Ю")),(-1.,0.,language.text("W","З"))]{
+            let target=[m.position[0]+dx*radius*0.82,m.position[1],m.position[2]+dz*radius*0.82];
+            if let Some([x,y])=crate::hud::marker_offset(m.position,target,m.yaw,radius){
+                painter.text(c+Vec2::new(x*half.x,y*half.y),Align2::CENTER_CENTER,label,FontId::proportional(11.),Color32::LIGHT_GRAY);
+            }
         }
         true
     }
+    pub fn hud(&self,ctx:&egui::Context,m:&Model,quick:&crate::hud::QuickSlots,language:crate::Language)->bool{
+        let canvas=ctx.screen_rect();let Some(layout)=self.layout("maingame",canvas)else{return false;};
+        let canvas=if !layout.source.contains("_16.xml")&&canvas.width()/canvas.height().max(1.)>1.45{egui::Rect::from_center_size(canvas.center(),Vec2::new((canvas.height()*4./3.).min(canvas.width()),canvas.height()))}else{canvas};
+        let find=|names:&[&str]|layout.hud_anchor(names);
+        let hn=&["progress_bar_health","health_bar","progress_health","health"][..];
+        let sn=&["progress_bar_stamina","progress_bar_power","stamina","power_bar","progress_power","power"][..];
+        let Some(health)=find(hn)else{return false;};
+        let Some(stamina)=find(sn)else{return false;};
+        let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Background,egui::Id::new("retail_hud")));
+        // Only known decorative elements. Do not display unimplemented warning states.
+        for pic in layout.pictures.iter().filter(|p|layout.within(p,"hud_states")&&matches!(p.name.as_str(),"back"|"back_v"|"back_over_arrow"|"static_health"|"auto_static")){
+            if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+        }
+        for (names,r,value,color) in [(hn,health,m.health,Color32::from_rgb(148,68,51)),(sn,stamina,m.stamina,Color32::from_rgb(131,148,83))]{
+            let rect=place(canvas,r);painter.rect_filled(rect,1.,Color32::from_black_alpha(140));
+            let amount=crate::hud::fraction(value);
+            let filled=egui::Rect::from_min_size(rect.min,Vec2::new(rect.width()*amount,rect.height()));
+            if amount>0.{
+                if let Some((t,uv))=layout.hud_picture(names).and_then(|p|self.picture(p)){painter.with_clip_rect(filled).image(t.id(),rect,uv,Color32::WHITE);}
+                else{painter.rect_filled(filled,1.,color);}
+            }
+        }
+        let radar=layout.hud_anchor(&["minimap","minimap_rect","map_area","map_frame","zone_map"]);
+        let radar_rect=radar.map(|r|place(canvas,r)).unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
+        let radar_size=radar_rect.width().min(radar_rect.height());
+        let radar_rect=egui::Rect::from_center_size(radar_rect.center(),Vec2::splat(radar_size));
+        if self.hud_radar(&painter,radar_rect,m,language){
+            if let Some((t,uv))=layout.hud_picture(&["map_frame","minimap_frame"]).and_then(|p|self.picture(p)){painter.image(t.id(),radar_rect,uv,Color32::WHITE);}
+        }
+        for (names,value) in [(&["clock","time","clock_value","static_clock"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60)),(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity))]{
+            if let Some(r)=find(names){self.hud_text(&painter,place(canvas,r),&value,Color32::LIGHT_GRAY,"letterica16");}
+        }
+        if m.weight>m.capacity&&m.capacity>0.{
+            let r=find(&["overweight","overweight_static","overload_static"]).unwrap_or(Rect{x:830.,y:590.,w:160.,h:24.});
+            self.hud_text(&painter,place(canvas,r),language.text("Overweight","Перегруз"),Color32::from_rgb(225,172,90),"letterica16");
+        }
+        if m.stamina<0.15{
+            let r=find(&["fatigue_static","fatigue"]).unwrap_or(Rect{x:830.,y:565.,w:160.,h:24.});
+            self.hud_text(&painter,place(canvas,r),language.text("Low stamina","Мало выносливости"),Color32::from_rgb(225,172,90),"letterica16");
+        }
+        for slot in 0..crate::hud::QUICK_SLOTS{
+            let name=format!("quick_slot{slot}");
+            let Some(r)=layout.hud_anchor(&[&name])else{continue;};
+            let rect=place(canvas,r);
+            if let Some((t,uv))=layout.hud_picture(&[&name]).and_then(|p|self.picture(p)){painter.image(t.id(),rect,uv,Color32::WHITE);}
+            else{painter.rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(110)));}
+            if let Some(section)=quick.0[slot].as_deref(){
+                let count=m.rows.iter().filter(|r|r.section==section).count();
+                if count>0{if let Some(sprite)=self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())){if let Some((t,w,h))=self.images.get(&sprite.texture){if let Some(u)=uv(sprite.rect,*w,*h){painter.image(t.id(),rect.shrink(2.),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);}}}}
+                painter.text(rect.right_bottom(),Align2::RIGHT_BOTTOM,count.to_string(),FontId::proportional(12.),Color32::WHITE);
+            }
+            painter.text(rect.left_top(),Align2::LEFT_TOP,format!("F{}",slot+1),FontId::proportional(11.),Color32::LIGHT_GRAY);
+        }
+        if !m.hint.is_empty(){let r=find(&["quick_info","pick_up_item"]).unwrap_or(Rect{x:250.,y:430.,w:524.,h:32.});self.hud_text(&painter,place(canvas,r),&m.hint,Color32::LIGHT_GRAY,"graffiti22");}
+        let notice=find(&["messages","messages_wnd","message_log"]).unwrap_or(Rect{x:18.,y:195.,w:360.,h:24.});
+        for (i,n) in m.notices.iter().enumerate(){let r=Rect{y:notice.y+24.*i as f32,h:24.,..notice};self.hud_text(&painter,place(canvas,r),n,Color32::from_rgb(216,210,177),"letterica16");}
+        true
+    }
+
 }
 fn kind(name:&str)->Option<&'static str>{
     match name.to_ascii_lowercase().as_str(){

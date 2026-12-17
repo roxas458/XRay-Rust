@@ -53,7 +53,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     // Resolve only the declared menu font, no fabricated glyphs.
     let mut font_names=catalog.layouts.values().flat_map(|l|l.font.iter().chain(l.page_styles.values().filter_map(|s|s.font.as_ref()))).cloned().collect::<std::collections::BTreeSet<_>>();
     if catalog.layouts.contains_key("ui_mm_opt")||catalog.layouts.contains_key("ui_mm_opt_16"){font_names.extend(["letterica16".to_owned(),"letterica18".to_owned(),"graffiti32".to_owned()]);}
-    for font in font_names.iter().take(12){
+    if !menu_only{font_names.extend(["letterica16".to_owned(),"graffiti22".to_owned()]);}
+    for font in font_names.iter().take(16){
         let alias=install.font_texture(font).unwrap_or_else(|_|font.clone());
         let alias=norm(&alias);
         let leaf=alias.rsplit('\\').next().unwrap_or(&alias).trim_end_matches(".dds");
