@@ -103,7 +103,12 @@ impl Installation {
                 let parallax=desc.bump.as_ref().is_some_and(|b|matches!(b.mode,xrf_material::XrayBumpMode::Parallax));
                 let bump=desc.bump.as_ref().and_then(|b|Some((locate(&b.bump.reference)?,locate(&b.companion.reference)?)));
                 let detail=desc.detail.as_ref().and_then(|d|{if !d.scale.is_finite()||!(0.1..=128.).contains(&d.scale){return None;}Some((locate(&d.reference)?,d.scale))});
-                let terrain_scale=detail.as_ref().map(|(_,scale)|*scale).unwrap_or(16.);
+                let terrain_scale=detail.as_ref().map(|(_,scale)|*scale).or_else(||{
+                    if !terrain{return None;}
+                    let reference=key.1.first()?;
+                    let material=xrf_material::XrayMaterialResolver::describe_texture(&self.search,&scope,reference);
+                    material.detail.as_ref().map(|d|d.scale).filter(|v|v.is_finite()&&(0.1..=128.).contains(v))
+                }).unwrap_or(16.);
                 let name=key.1.first().cloned().unwrap_or_default();
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;

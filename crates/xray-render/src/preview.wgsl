@@ -149,7 +149,7 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
 }
 struct SurfaceSample { albedo:vec4<f32>, normal:vec3<f32>, gloss:f32, ao:f32, emission:f32, }
 // The terrain detail atlas has four independent periodic tiles with gutters.
-// Sample only mip zero and fade to the base at unresolved frequencies.
+// Sample only mip zero and fade to the stored per-layer mean at unresolved frequencies.
 fn terrain_detail(uv:vec2<f32>,ux:vec2<f32>,uy:vec2<f32>,scale:f32)->vec3<f32>{
     let dimensions=vec2<f32>(textureDimensions(detail_tex,0));
     let stride=vec2<f32>(dimensions.x,dimensions.y-1.0)*0.5;let inner=stride-vec2<f32>(2.0);

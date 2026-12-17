@@ -481,7 +481,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             };
             let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
             let mut light_bytes=0usize;
-            let mut parts=Vec::new();
+            let mut parts=Vec::new();let mut terrain_uv=BTreeMap::<usize,([f32;2],[f32;2])>::new();
             for entry in world.meshes{
                 let s=&world.surfaces[entry.surface];
                 let light=if let Some(path)=&s.lightmap {
@@ -494,6 +494,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     lightmaps.get(path).and_then(Option::as_ref)
                 }else{None};
                 let m=entry.mesh;
+                if s.terrain{let bounds=terrain_uv.entry(entry.surface).or_insert(([f32::INFINITY;2],[f32::NEG_INFINITY;2]));for uv in &m.uv{for axis in 0..2{bounds.0[axis]=bounds.0[axis].min(uv[axis]);bounds.1[axis]=bounds.1[axis].max(uv[axis]);}}}
                 let min_y=m.positions.iter().map(|p|p[1]).fold(f32::INFINITY,f32::min);
                 let max_y=m.positions.iter().map(|p|p[1]).fold(f32::NEG_INFINITY,f32::max);
                 let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).zip(entry.vertex_light).map(|(((position,uv),lm),(vertex_hemi,vertex_sun))|{
@@ -507,6 +508,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 parts.push(Part{vertices,indices:m.indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
+            for (id,(min,max)) in terrain_uv{println!("XRAY_TERRAIN_UV: surface={id}; min={min:?}; max={max:?}");}
             drop(lightmaps);
             report(0.40,"materials and lightmaps");
             let mut terrain_baked=0usize;
@@ -590,7 +592,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     if let Some(t)=height_cache.get(path).and_then(Option::as_ref){scene.height_maps.insert(key.clone(),t.clone());}
                 }
             }
-            println!("XRAY_PARALLAX: surfaces={}; bytes={height_used}; budget={height_cap}",scene.height_maps.len());
+            println!("XRAY_PARALLAX: surfaces={}; bytes={height_used}; budget={height_cap}",scene.height_maps.keys().filter(|k|!k.starts_with("terrain:")).count());
             let detail_cap=scene.remaining_bytes().min(match quality{ xray_rust::render::world::Quality::Low=>4,xray_rust::render::world::Quality::Medium=>8,xray_rust::render::world::Quality::High=>12}*1024*1024);
             let mut detail_used=0usize;let mut detail_cache=BTreeMap::<String,Option<std::sync::Arc<Texture>>>::new();
             if std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){
@@ -605,7 +607,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     if let Some(t)=detail_cache.get(path).and_then(Option::as_ref){scene.detail_maps.insert(key.clone(),xray_rust::render::DetailTexture{texture:t.clone(),scale:*scale});}
                 }
             }
-            println!("XRAY_DETAIL_MAPS: surfaces={}; bytes={detail_used}; budget={detail_cap}",scene.detail_maps.len());
+            println!("XRAY_DETAIL_MAPS: surfaces={}; bytes={detail_used}; budget={detail_cap}",scene.detail_maps.keys().filter(|k|!k.starts_with("terrain:")).count());
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
 

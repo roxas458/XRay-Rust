@@ -104,7 +104,7 @@ pub fn hemi(t:&Texture,uv:[f32;2])->f32{
     0.35+0.65*v/255.
 }
 /// Bake an RGBA terrain mask and up to four original diffuse layers into one texture.
-/// Tiling is a preview approximation; no normal maps or retail shader evaluation.
+/// CPU fallback for unavailable GPU layers; no layer normals. Tiling uses the supplied scale.
 pub fn terrain(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],side:u32)->Result<Texture,String>{terrain_with_scale(base,mask,layers,side,16.)}
 pub fn terrain_with_scale(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],side:u32,scale:f32)->Result<Texture,String>{
     mask.validate()?;if let Some(t)=base{t.validate()?;}
