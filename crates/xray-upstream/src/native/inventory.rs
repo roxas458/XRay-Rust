@@ -103,10 +103,10 @@ impl Installation{
                     Factors::new(hostile,friendly)
                 };
                 if let (Some(buy),Some(sell))=(factors("buy"),factors("sell")){
-                    let rules=|key:&str|{
+                    let rules=|key:&str| -> BTreeMap<String,Option<Factors>> {
                         let mut out=BTreeMap::new();
                         if let Some(name)=get(section,key).map(str::trim).filter(|v|!v.is_empty()){
-                            if let Some(rows)=config.ltx.section(name){for (item,value) in rows.iter().take(32768){out.insert(item.clone(),Factors::parse(value));}}
+                            if let Some(rows)=config.ltx.section(name){for (item,value) in rows.iter().take(32768){out.insert(item.to_string(),Factors::parse(value));}}
                         }out
                     };
                     inventory.install_trade_policy(id,TradePolicy{merchant_buy:buy,merchant_sell:sell,buy_overrides:rules("buy_condition"),sell_overrides:rules("sell_condition")})?;policies+=1;

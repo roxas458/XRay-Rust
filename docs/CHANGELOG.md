@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.70.1 — Windows compilation hotfix
+
+- Fix both E0308 errors in native trader LTX rule import: convert borrowed section keys to owned `String` keys and explicitly type the map. Retain the existing trade-factor parsing and disabled-rule behavior. Based on [failed Windows validation](https://github.com/roxas458/XRay-Rust/actions/runs/50071590286); retry and tests pending.
+
 ## 0.70.0 — Full Engine Integration, Compilation & Retail Gameplay Validation (stabilization candidate)
 
 - Static audit of accumulated changes, with targeted HUD, supply-count and task-plan validation fixes and new regression tests. No new gameplay systems. Windows build and interactive retail validation pending; see [validation gate](validation-0700.md).

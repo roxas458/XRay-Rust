@@ -21,3 +21,6 @@ Use a fresh writable output directory, never overwrite original game saves. Foll
 - Record identical resolution, graphics settings, route and duration for original engine and Rust engine. Use scripts/Test-RetailPerformance.ps1 for the Rust run. No FPS parity claim without measurements.
 
 Known limits: original campaign, level transitions, complete Lua API and exact UI remain partial. Synthetic tests and compilation do not establish retail playability. No proprietary assets are bundled.
+
+## 0.70.1 follow-up
+Windows run [50071590286](https://github.com/roxas458/XRay-Rust/actions/runs/50071590286) resolved dependencies but failed the all-feature check with two E0308 errors at native/inventory.rs:112. The trader maps inferred borrowed `&str` keys rather than owned `String`. The hotfix converts the keys and explicitly declares the map type. Remaining build and test stages were skipped in that run; a new manual run on the updated main is required.
