@@ -4,7 +4,7 @@ use super::*;
 use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Copy,Debug)]
 pub struct NpcContact{pub anchor:[f32;3],pub feet:[f32;3],pub vertical:f32,pub grounded:bool}
-struct Body{body:RigidBodyHandle,handle:ColliderHandle,state:NpcContact}
+struct Body{body:RigidBodyHandle,handle:ColliderHandle,state:NpcContact,static_revision:u64}
 #[derive(Default)]
 pub(super) struct Registry{actors:BTreeMap<u32,Body>,player:Option<(ColliderHandle,[f32;3],bool)>}
 impl CollisionWorld{
@@ -45,6 +45,8 @@ impl CollisionWorld{
         let mut seen=BTreeSet::new();let mut dirty=false;
         for (id,anchor) in rows.into_iter().take(128){
             if !finite(anchor)||!seen.insert(id){continue;}
+            // Reuse a stationary grounded contact until non-character geometry changes.
+            if self.npc.actors.get(&id).is_some_and(|b|b.static_revision==self.static_revision&&b.state.grounded&&b.state.vertical==0.&&b.state.anchor==anchor){continue;}
             let mut state=self.npc_contact(id).unwrap_or(NpcContact{anchor,feet:[anchor[0],anchor[1]+GAP*2.,anchor[2]],vertical:0.,grounded:false});
             if (state.anchor[1]-anchor[1]).abs()>0.35||(state.anchor[0]-anchor[0]).hypot(state.anchor[2]-anchor[2])>2.{
                 state.feet=anchor;state.feet[1]+=GAP*2.;state.vertical=0.;state.grounded=false;
@@ -75,11 +77,11 @@ impl CollisionWorld{
             if self.clear_static(candidate,STAND){state.feet[1]=next;}else{state.vertical=0.;state.grounded=false;}
             if let Some(body)=self.npc.actors.get_mut(&id){
                 if body.state.feet!=state.feet{if let Some(rb)=self.bodies.get_mut(body.body){rb.set_position(pose(state.feet,STAND),false);dirty=true;}}
-                body.state=state;
+                body.state=state;body.static_revision=self.static_revision;
             }else{
                 let body=self.bodies.insert(RigidBodyBuilder::kinematic_position_based().position(pose(state.feet,STAND)).build());
                 let handle=self.colliders.insert_with_parent(ColliderBuilder::capsule_y(STAND*0.5-RADIUS,RADIUS).user_data(NPC_TAG).build(),body,&mut self.bodies);
-                self.npc.actors.insert(id,Body{body,handle,state});dirty=true;
+                self.npc.actors.insert(id,Body{body,handle,state,static_revision:self.static_revision});dirty=true;
             }
         }
         let removed=self.npc.actors.keys().filter(|id|!seen.contains(id)).copied().collect::<Vec<_>>();
@@ -93,6 +95,18 @@ impl CollisionWorld{
 mod tests{
     use super::*;
     fn floor()->CollisionWorld{CollisionWorld::new(vec![[-20.,0.,-20.],[-20.,0.,20.],[20.,0.,20.],[20.,0.,-20.]],vec![[0,1,2],[0,2,3]]).unwrap()}
+    #[test]fn stationary_contacts_invalidated_by_object_change(){
+        let mut w=floor();
+        for _ in 0..5{w.sync_npcs([(7,[1.,0.,0.])],0.1);}
+        let before=w.npc_contact(7).unwrap();assert!(before.grounded);
+        let rev=w.static_revision;
+        let h=w.add_object_box([10.,0.,10.],[11.,1.,11.]).unwrap();
+        assert_ne!(w.static_revision,rev);
+        w.sync_npcs([(7,[1.,0.,0.])],0.1);
+        assert_eq!(w.npc.actors[&7].static_revision,w.static_revision);
+        let rev=w.static_revision;assert!(w.set_object_enabled(h,true));assert_eq!(w.static_revision,rev);
+        assert!(w.set_object_enabled(h,false));assert_ne!(w.static_revision,rev);
+    }
     #[test]fn registry_keeps_handle_and_removes_offline(){
         let mut w=floor();w.sync_npcs([(7,[1.,0.,0.])],0.1);
         let h=w.npc.actors[&7].handle;let rb=w.npc.actors[&7].body;assert_eq!(w.npc_body_count(),1);assert_eq!(w.colliders[h].parent(),Some(rb));

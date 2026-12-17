@@ -51,7 +51,10 @@ fn rain_exposure(p:vec3<f32>)->f32{
     return mix(1.0,value,smoothstep(0.0,0.07,edge));
 }
 fn wet_factor(normal:vec3<f32>,position:vec3<f32>)->f32{
-    return rain_exposure(position)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,length(position-atmosphere.eye.xyz)));
+    if atmosphere.environment.w<=0.0||abs(normal.y)<=0.45{return 0.0;}
+    let distance=length(position-atmosphere.eye.xyz);
+    if distance>=100.0{return 0.0;}
+    return rain_exposure(position)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
 }
 fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
     var result=vec3<f32>(0.0);
@@ -68,7 +71,7 @@ fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
             let fall=1.0-smoothstep(0.0,r,d);
             let denom=max(dot(l.attenuation_inner.xyz,vec3<f32>(1.0,d,d2)),1.0);
             let diffuse=max(dot(n,incoming),0.0);
-            result+=l.color_kind.rgb*diffuse*cone*fall*fall*spot_visibility(i,p,diffuse)/denom;
+            if diffuse>0.0&&cone>0.0{result+=l.color_kind.rgb*diffuse*cone*fall*fall*spot_visibility(i,p,diffuse)/denom;}
         }
     }
     return min(result,vec3<f32>(4.0));
@@ -199,6 +202,10 @@ fn sample_surface(v:Out)->SurfaceSample {
         uv+=clamp(offset,vec2<f32>(-0.025),vec2<f32>(0.025))*(1.0-smoothstep(8.0,20.0,v.depth));
     }
     var texel=textureSampleGrad(color_tex,color_sampler,uv,ux,uy);
+    // All derivatives are computed above. Discard the same alpha-tested
+    // fragments as before, prior to expensive detail and tangent-space work.
+    let mode=material.values.x;
+    if ((mode==1.0||mode==2.0)&&texel.a<material.values.y){discard;}
     let scale=material.surface.z;
     if material.surface.w<0.0 && scale>0.0 {
         texel=vec4<f32>(texel.rgb*terrain_detail(uv,v.world_pos.xz,dx.xz,dy.xz,v.depth,scale),texel.a);
@@ -225,8 +232,6 @@ fn sample_surface(v:Out)->SurfaceSample {
             gloss=map.a*map.a*fade;
         }
     }
-    let mode = material.values.x;
-    if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
     return SurfaceSample(texel,normal,gloss,clamp(v.light,0.0,1.0),material.surface.y);
 }
 fn brdf(albedo:vec3<f32>,n:vec3<f32>,v:vec3<f32>,l:vec3<f32>,roughness:f32,metallic:f32)->vec3<f32>{
@@ -254,13 +259,15 @@ fn pbr_local(albedo:vec3<f32>,n:vec3<f32>,v:vec3<f32>,p:vec3<f32>,rough:f32,meta
             if l.color_kind.w>0.5{cone=smoothstep(l.direction_outer.w,max(l.direction_outer.w+0.0001,l.attenuation_inner.w),dot(-incoming,l.direction_outer.xyz));}
             let fall=1.0-smoothstep(0.0,r,d);
             let denom=max(dot(l.attenuation_inner.xyz,vec3<f32>(1.0,d,d2)),1.0);
-            rgb+=brdf(albedo,n,v,incoming,rough,metal)*l.color_kind.rgb*cone*fall*fall*spot_visibility(i,p,max(dot(n,incoming),0.0))/denom;
+            let nl=max(dot(n,incoming),0.0);
+            if nl>0.0&&cone>0.0{rgb+=brdf(albedo,n,v,incoming,rough,metal)*l.color_kind.rgb*cone*fall*fall*spot_visibility(i,p,nl)/denom;}
         }
     }
     return min(rgb,vec3<f32>(8.0));
 }
 fn legacy_roughness(gloss:f32,base:f32)->f32{return clamp(base-gloss*0.65,0.12,1.0);}
 fn puddle_factor(p:vec3<f32>,n:vec3<f32>,wet:f32,eligible:f32)->f32{
+    if atmosphere.controls.y<=0.0||eligible<=0.0||wet<=0.55||abs(n.y)<=0.92{return 0.0;}
     let puddle_pattern=sin(p.x*0.47+sin(p.z*0.27))*cos(p.z*0.39)+0.3*sin(p.x*1.1+p.z*0.8);
     return atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(n.y))*smoothstep(0.1,0.65,puddle_pattern);
 }
@@ -321,7 +328,7 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
             }
             rgb=indirect_diffuse+sun_term+pbr_local(base,n,view_dir,position,rough,metal)+indirect_spec;
         }
-        rgb=mix(rgb,environment_color(sky_reflection)*0.55+rgb*0.35,puddle*0.6);
+        if puddle>0.0{rgb=mix(rgb,environment_color(sky_reflection)*0.55+rgb*0.35,puddle*0.6);}
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     // Authored self-lit materials retain visible color in darkness. This

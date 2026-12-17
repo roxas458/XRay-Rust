@@ -97,14 +97,15 @@ impl Shadow{
         self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,160_000)
     }
     fn draw_depth(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vp:Option<Mat4>,eye:Vec3,view:&wgpu::TextureView,group:&wgpu::BindGroup,budget:u64)->u64{
-        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("light depth"),color_attachments:&[],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
+        // Disabled receiver layers are not sampled; active layers still clear.
         let Some(vp)=vp else{return 0;};
+        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("light depth"),color_attachments:&[],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
         let frustum=super::visibility::Frustum::new(vp);
-        let mut candidates=meshes.iter().filter(|m|!m.hidden&&!m.transparent&&!m.shadowless&&(m.dynamic||frustum.visible(m.bounds))).collect::<Vec<_>>();
-        candidates.sort_by(|a,b|a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye)));
+        let mut candidates=meshes.iter().enumerate().filter(|(_,m)|!m.hidden&&!m.transparent&&!m.shadowless&&(m.dynamic||frustum.visible(m.bounds))).map(|(i,m)|(m.center.distance_squared(eye),i,m)).collect::<Vec<_>>();
+        candidates.sort_unstable_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,group,&[]);
         let mut triangles=0u64;
-        for m in candidates{
+        for (_,_,m) in candidates{
             let mut bound=false;
             for range in m.ranges(&frustum,None){
                 let n=u64::from(range.end-range.start)/3;

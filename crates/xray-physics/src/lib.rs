@@ -17,7 +17,7 @@ pub struct CollisionWorld {
     colliders:ColliderSet,
     queries:QueryPipeline,
     static_mesh:ColliderHandle,face_sectors:Vec<u16>,
-    npc:npc::Registry,
+    npc:npc::Registry,static_revision:u64,
     min:[f32;3],
     max:[f32;3],
     pub triangles:usize,
@@ -48,7 +48,7 @@ impl CollisionWorld {
         let mut colliders=ColliderSet::new();
         let static_mesh=colliders.insert(ColliderBuilder::trimesh(points,valid).build());
         let mut queries=QueryPipeline::new();queries.update(&colliders);
-        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,npc:Default::default(),min,max,triangles,rejected:count-triangles})
+        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,npc:Default::default(),static_revision:0,min,max,triangles,rejected:count-triangles})
     }
     /// Authored CFORM sector at the nearest downward (then upward) hit.
     pub fn camera_sector(&self,origin:[f32;3])->Option<u16>{
@@ -235,10 +235,13 @@ impl CollisionWorld{
         let half:[f32;3]=std::array::from_fn(|i|(max[i]-min[i])*0.5);
         let center:[f32;3]=std::array::from_fn(|i|(max[i]+min[i])*0.5);
         let h=self.colliders.insert(ColliderBuilder::cuboid(half[0],half[1],half[2]).translation(vector![center[0],center[1],center[2]]).build());
-        self.queries.update(&self.colliders);Ok(ObjectCollider(h))
+        self.static_revision=self.static_revision.wrapping_add(1);self.queries.update(&self.colliders);Ok(ObjectCollider(h))
     }
     pub fn set_object_enabled(&mut self,h:ObjectCollider,enabled:bool)->bool{
-        if let Some(c)=self.colliders.get_mut(h.0){c.set_enabled(enabled);self.queries.update(&self.colliders);true}else{false}
+        if let Some(c)=self.colliders.get_mut(h.0){
+            if c.is_enabled()!=enabled{c.set_enabled(enabled);self.static_revision=self.static_revision.wrapping_add(1);self.queries.update(&self.colliders);}
+            true
+        }else{false}
     }
     pub fn player_overlaps_box(&self,p:&Player,min:[f32;3],max:[f32;3])->bool{
         let height=if p.crouched{CROUCH}else{STAND};

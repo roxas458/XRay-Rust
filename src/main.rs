@@ -557,7 +557,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if mesh.validate().is_err(){continue;}
                 scene.impostors.insert(g.id,xray_rust::render::impostor::Group{center:g.center,radius:g.radius,normals:g.normals});
                 scene.impostor_meshes.insert(scene.meshes.len(),g.id);
-                scene.surface_properties.insert(name,xray_rust::render::SurfaceProperties{clamped:true,shadowless:true,emission:0});
+                scene.surface_properties.insert(name,xray_rust::render::SurfaceProperties{clamped:true,shadowless:true,emission:0,legacy_metal:false});
                 scene.meshes.push(mesh);impostor_bytes+=cost;
             }
             println!("XRAY_MT_LOD: groups={}; bytes={impostor_bytes}",scene.impostors.len());
@@ -593,7 +593,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 let key=&mesh.material.name;
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key);
                 if let Some(s)=id.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)){
-                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission});
+                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission,legacy_metal:xray_rust::render::pbr::legacy_profile(&s.name,mesh.material.mode)[0]>0.5});
                 }
             }
             println!("XRAY_MATERIAL_FLAGS: clamped={}; shadowless={}; emissive={}",scene.surface_properties.values().filter(|s|s.clamped).count(),scene.surface_properties.values().filter(|s|s.shadowless).count(),scene.surface_properties.values().filter(|s|s.emission!=0).count());

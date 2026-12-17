@@ -159,7 +159,7 @@ impl State {
             let h=scene.height_maps.get(&m.material.name);
             let height=if let Some(h)=h{height_cache.entry(Arc::as_ptr(h)).or_insert_with(||{payload.textures+=h.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,h))}).clone()}else{flat.clone()};
             let terrain=m.material.name.starts_with("terrain:")&&d.is_some()&&h.is_some();
-            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if terrain{-1.}else if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(&m.material.name,m.material.mode)];
+            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),d.map_or(0.,|d|d.scale),if terrain{-1.}else if h.is_some(){1.}else{0.}],crate::pbr::legacy_profile(if properties.legacy_metal{"metal"}else{&m.material.name},m.material.mode)];
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&params_data),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;
@@ -410,9 +410,11 @@ impl State {
         let rain_count=self.rain.prepare(&self.queue,vp,camera_pos,self.wind_time,if self.player.is_some(){env[1][2]}else{0.});
         let mut submitted=(0usize,0u64,shadow_triangles);
         let eligible_triangles=self.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum::<u64>();
-        let sector=self.topology.as_ref().and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
+        static PORTAL_DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        let portal_work=self.portal_enabled||*PORTAL_DIAGNOSTICS.get_or_init(||std::env::var("XRAY_PORTAL_DIAGNOSTICS").as_deref()==Ok("1"));
+        let sector=self.topology.as_ref().filter(|_|portal_work).and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
         let visibility_started=Instant::now();
-        let reachable=self.topology.as_ref().filter(|_|self.portal_enabled||*{static DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();DIAGNOSTICS.get_or_init(||std::env::var("XRAY_PORTAL_DIAGNOSTICS").as_deref()==Ok("1"))}).zip(sector).and_then(|(topology,sector)|{
+        let reachable=self.topology.as_ref().filter(|_|portal_work).zip(sector).and_then(|(topology,sector)|{
             let seeds=topology.boundary_seeds(sector,|p|advanced_visibility::portal_near(p,camera_pos));
             topology.clipped(&seeds,|p|advanced_visibility::portal_window(p,vp,camera_pos))
         });

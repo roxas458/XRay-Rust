@@ -18,6 +18,8 @@ struct Output { @builtin(position) clip:vec4<f32>, @location(0) uv:vec2<f32>, }
     o.clip=light.matrix*vec4<f32>(pos,1.0);o.uv=v.uv;return o;
 }
 @fragment fn fs_main(v:Output){
-    let alpha=textureSample(tex,tex_sampler,v.uv).a;
-    if material.values.x==1.0 && alpha<material.values.y {discard;}
+    if material.values.x==1.0 {
+        let alpha=textureSample(tex,tex_sampler,v.uv).a;
+        if alpha<material.values.y{discard;}
+    }
 }
