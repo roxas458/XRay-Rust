@@ -37,6 +37,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.zones=data.zones;
         campaign.story_objects=data.story_objects;
         campaign.story_npcs=data.simulation.story_npcs.clone();
+        campaign.npc_bindings=data.npc_bindings;
         inv.validate_object_catalog(&data.objects)?;
         campaign.objects=std::sync::Arc::new(data.objects);
         campaign.npc_dialogues=install.npc_dialogue_bindings(&data.npc_profiles);
@@ -52,6 +53,9 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         println!("XRAY_LEVEL_CHANGERS: authored={}; enabled={}; transfer pending",campaign.changers.len(),campaign.changers.iter().filter(|c|c.enabled).count());
         for (id,c) in data.simulation.characters.iter().filter(|(_,c)|c.no_random){
             println!("XRAY_STORY_NPC_AUDIT: npc={id}; specific={}; job={:?}; scheme={:?}; dialogs={}; mechanic={}; npc_config={:?}",c.specific_id,data.simulation.job(*id).map(|j|j.name.as_str()),data.simulation.active_scheme(*id),campaign.npc_dialogues.by_npc.get(id).map_or(0,Vec::len),c.mechanic,c.npc_config);
+        }
+        for module in ["xr_conditions","xr_effects"]{
+            println!("XRAY_RETAIL_LUA_MODULE: {module}; mounted={}",install.script_module_present(module));
         }
         inv.set_campaign(campaign);
         match (std::env::var("XRAY_CAMPAIGN_MODULES"),std::env::var("XRAY_CAMPAIGN_ENTRY")){

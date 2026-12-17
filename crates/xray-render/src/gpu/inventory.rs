@@ -66,6 +66,14 @@ impl InventoryView{
             }
         }
         if let Some(sim)=sim{
+            if !self.campaign.npc_bindings.is_empty(){
+                if let Some(vm)=self.lua_vm.as_mut(){
+                    let npcs=xray_script::lua::snapshot(sim);
+                    if let Err(e)=vm.binder_tick(&mut self.story,&self.campaign,&npcs,feet,dt){
+                        eprintln!("XRAY_SCRIPT_BINDER_STOP: {e}");self.lua_vm=None;self.npc_events.clear();
+                    }
+                }
+            }
             match self.npc_state.observe(sim.lifecycle_observations()){
                 Ok(events)=>{
                     for e in events{

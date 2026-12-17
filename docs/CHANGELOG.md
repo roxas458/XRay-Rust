@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.66.0 — Native Lua Script Binder & Original Game API (lifecycle foundation)
+
+- Import authored NPC script_binding callbacks, attach table-backed Lua instances to canonical registry identities, dispatch reload/reinit/net_spawn/update/net_destroy with bounded scheduling, and audit original xr_conditions/xr_effects module presence. Three binder tests added; not run. [Lua migration notes](lua-0660.md).
+
 ## 0.65.0 — Native A-Life Simulator & Smart Terrain Architecture (population foundation)
 
 - Link population to canonical object identities, retain squad origins, match vacant jobs without displacing existing valid assignments, support bounded deterministic squad count ranges, integrate the original level cross table and global graph route queries. Five new tests; not run. [A-Life notes](alife-0650.md).

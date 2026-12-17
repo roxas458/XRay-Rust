@@ -242,6 +242,12 @@ mod binding_import_tests{
 /// Explicit module list, exact local mounted scripts only. This does not
 /// guess the original startup module or execute scripts during asset loading.
 impl Installation{
+    /// Inspect exact mounted original module names without executing them.
+    pub fn script_module_present(&self,module:&str)->bool{
+        if !xray_script::lua::persistent::name(module){return false;}
+        let logical=format!("scripts\\{module}.script");
+        self.story_catalog().scripts.iter().filter(|p|norm(p)==norm(&logical)).count()==1
+    }
     pub fn campaign_program(&self,modules:&str,entry:&str)->Result<xray_script::lua::persistent::Program,String>{
         use xray_script::lua::persistent::{Program,Source};
         let catalog=self.story_catalog();

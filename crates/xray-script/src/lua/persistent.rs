@@ -3,7 +3,8 @@
 use super::{vm,text_only,err,runtime,Npc};
 use crate::{Story,TaskState,campaign::{Runtime,StoryObject}};
 use std::{cell::{Cell,RefCell},rc::Rc,collections::{BTreeMap,BTreeSet}};
-use mlua::{Lua,Value,Table,Function,HookTriggers,ChunkMode,UserData,UserDataMethods};
+use mlua::{Lua,Value,Table,Function,HookTriggers,ChunkMode,UserData,UserDataMethods,RegistryKey};
+mod binder;
 
 #[derive(Clone,Debug)]
 pub struct Source{pub name:String,pub bytes:Vec<u8>}
@@ -20,7 +21,7 @@ impl Program{
         if self.modules.is_empty()||self.modules.len()>32{return Err("module count outside budget".into());}
         let mut ids=BTreeSet::new();let mut size=0usize;
         for m in &self.modules{
-            if !name(&m.name)||["xray","db","alife","_G","math","table","string","io","os","package","debug","jit","ffi","require","has_alife_info","dont_has_alife_info","give_info_portion","disable_info_portion"].contains(&m.name.as_str())||!ids.insert(m.name.as_str()){return Err("invalid or duplicate module name".into());}
+            if !name(&m.name)||["xray","db","alife","level","_G","math","table","string","io","os","package","debug","jit","ffi","require","has_alife_info","dont_has_alife_info","give_info_portion","disable_info_portion"].contains(&m.name.as_str())||!ids.insert(m.name.as_str()){return Err("invalid or duplicate module name".into());}
             text_only(&m.bytes)?;size=size.checked_add(m.bytes.len()).ok_or("module size overflow")?;
         }
         if size>8*1024*1024{return Err("module source budget exceeded".into());}
@@ -35,12 +36,13 @@ impl Program{
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
     npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,catalog:std::sync::Arc<xray_game::objects::Catalog>,declared_info:std::sync::Arc<BTreeSet<String>>,feet:[f32;3],writable:bool,
+    binding_target:Option<u32>,pending_binder:Option<RegistryKey>,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
         Self{story:story.clone(),tasks:campaign.tasks.keys().cloned().collect(),
             zones:campaign.zones.keys().filter_map(|n|campaign.zone_status(n).map(|v|(n.clone(),v))).collect(),
-            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),catalog:campaign.objects.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable}
+            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),catalog:campaign.objects.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable,binding_target:None,pending_binder:None}
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
@@ -54,6 +56,18 @@ impl UserData for GameObject{
         methods.add_method("id",|_,this,()|match this.key{
             ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).map(|_|id).ok_or_else(||runtime("NPC no longer registered")),
             _=>Err(runtime("native object id unavailable")),
+        });
+        // Table-backed subset of CScriptGameObject::bind_object.
+        // Only the active factory may attach one instance to its own NPC.
+        methods.add_method("bind_object",|lua,this,instance:Table|{
+            let ObjectKey::Npc(id)=this.key else{return Err(runtime("NPC binder only"));};
+            let mut c=this.context.borrow_mut();
+            if c.binding_target!=Some(id)||c.pending_binder.is_some(){return Err(runtime("binder attachment outside factory or duplicate binding"));}
+            c.pending_binder=Some(lua.create_registry_value(instance)?);Ok(())
+        });
+        methods.add_method("canonical_id",|_,this,()|{
+            let c=this.context.borrow();
+            Ok(match this.key{ObjectKey::Npc(id)=>c.catalog.npc(id).map(|v|v.encoded()),_=>None})
         });
         methods.add_method("registered",|_,this,()|{
             let c=this.context.borrow();Ok(match this.key{ObjectKey::Actor=>true,ObjectKey::Npc(id)=>c.npcs.contains_key(&id),ObjectKey::Story(id)=>c.objects.contains_key(&id)})
@@ -133,6 +147,7 @@ impl UserData for AlifeView{
 }
 pub struct SessionVm{
     lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,loaded:BTreeSet<String>,failed:bool,
+    binders:binder::Binders,
 }
 impl SessionVm{
     pub fn new()->Result<Self,String>{
@@ -215,7 +230,7 @@ impl SessionVm{
         lua.globals().set("db",db).map_err(err)?;
         let c=context.clone();lua.globals().set("alife",lua.create_function(move |lua,()|lua.create_userdata(AlifeView(c.clone()))).map_err(err)?).map_err(err)?;
         lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
-        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false})
+        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false,binders:Default::default()})
     }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
         if self.failed{return Err("Lua session disabled after callback failure".into());}
@@ -284,6 +299,17 @@ impl SessionVm{
         let result=self.function(path).and_then(|f|f.call::<_,()>((id,event)).map_err(err));
         self.context.borrow_mut().writable=false;
         if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
+    }
+    /// Explicit authored NPC factories. The original C++ class/packet
+    /// bindings are not emulated; unsupported callbacks disable this VM.
+    pub fn binder_tick(&mut self,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],dt:f32)->Result<(),String>{
+        if !dt.is_finite()||dt<=0.{return Ok(());}
+        if self.failed{return Err("Lua session disabled".into());}
+        let mut binders=std::mem::take(&mut self.binders);
+        let result=binders.tick(self,story,campaign,npcs,feet,dt.min(0.25));
+        self.binders=binders;
+        if result.is_err(){self.failed=true;}
+        result
     }
     pub fn has_callback(&self,path:&str)->bool{!self.failed&&self.function(path).is_ok()}
     pub fn dialogue_predicate(&mut self,path:&str,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],speaker:u32)->Result<bool,String>{

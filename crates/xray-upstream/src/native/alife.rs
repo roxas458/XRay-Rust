@@ -11,6 +11,7 @@ pub struct AlifeData{
     pub actor_custom_data:Option<String>,pub changers:Vec<xray_script::campaign::LevelChanger>,
     pub zones:std::collections::BTreeMap<String,xray_script::campaign::Zone>,
     pub npc_profiles:std::collections::BTreeMap<u32,(String,String)>,
+    pub npc_bindings:std::collections::BTreeMap<u32,String>,
     pub story_objects:std::collections::BTreeMap<u32,xray_script::campaign::StoryObject>,
 }
 fn list(value:&str)->Vec<String>{value.split(',').map(|s|s.trim().trim_matches('"')).filter(|s|!s.is_empty()).map(str::to_owned).take(16).collect()}
@@ -357,7 +358,16 @@ impl Installation{
         let graph_mapped=simulation.agents.iter().filter(|a|simulation.npc_game_vertex(a.seed.id).is_some()).count();
         println!("XRAY_ALIFE_POPULATION: groups={}; mixed_homes={}; registered_npcs={}; missing_registry={missing}; graph_mapped_npcs={graph_mapped}; terrain_residents={}; vacant_jobs={}",groups.len(),groups.iter().filter(|g|g.mixed_homes).count(),simulation.agents.len()-missing,terrain_state.iter().map(|t|t.residents).sum::<usize>(),terrain_state.iter().map(|t|t.available_jobs).sum::<usize>());
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());
-        Ok(AlifeData{game,simulation,level_id,objects,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,story_objects})
+        let npc_bindings=simulation.agents.iter().filter_map(|a|{
+            let binding=field(&a.seed.section,"script_binding")?;
+            let binding=binding.trim().trim_matches('"');
+            if xray_script::lua::persistent::callback(binding).is_none(){
+                eprintln!("XRAY_SCRIPT_BINDING_SKIP: npc={}; invalid authored callback",a.seed.id);return None;
+            }
+            Some((a.seed.id,binding.to_owned()))
+        }).collect::<std::collections::BTreeMap<_,_>>();
+        println!("XRAY_SCRIPT_BINDINGS: declared_npcs={}; modules={}",npc_bindings.len(),npc_bindings.values().filter_map(|p|xray_script::lua::persistent::callback(p).map(|(m,_)|m)).collect::<std::collections::BTreeSet<_>>().len());
+        Ok(AlifeData{game,simulation,level_id,objects,squads,generated,unresolved_squads,skipped_objects,actor_custom_data,changers,zones,npc_profiles,npc_bindings,story_objects})
     }
 }
 #[cfg(test)]
