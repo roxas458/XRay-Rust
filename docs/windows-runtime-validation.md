@@ -1,6 +1,6 @@
-# Windows runtime validation (0.15.1)
+# Windows runtime validation (0.80.0)
 
-CI gates: dependency resolution and duplicate tree, all-target/all-feature check, base and full-feature workspace tests, release build, check-demo, check-runtime, package hash. Diagnostics include the resolved lockfile and individual command logs. The synthetic runtime smoke test does not load retail data, open a window or initialize an audio device.
+CI gates: dependency resolution and duplicate tree, all-target/all-feature check, base and full-feature workspace tests, release build, check-demo, check-runtime, package hash. Diagnostics include the resolved lockfile and individual command logs. The synthetic runtime smoke tests include canonical actor/inventory identity, Lua namespace loading, info exclusions, quest status/reward and restoration. They do not load retail data, open a window or initialize an audio device. The package includes revision, executable version and smoke logs; full CI diagnostics are separate.
 
 ## Local original-game validation
 
@@ -15,7 +15,7 @@ CI gates: dependency resolution and duplicate tree, all-target/all-feature check
 3. Choose a cycle actually printed by list-weather. Run:
 
        $cycle = Read-Host 'Weather cycle'
-       .\xray-rust.exe play-session $game zaton low $cycle 18 session.xrsave 2>&1 | Tee-Object -FilePath session.log
+       .\xray-rust.exe play-session $game zaton low $cycle 18 session0800.xrsave 2>&1 | Tee-Object -FilePath session.log
 
 4. Check the first rendered frame, start session, test WASD and right mouse look, shift/control/space, E door, F item pickup, I inventory, G drop, Esc pause, save/load, bilingual UI, weather and ambient sounds. Record failures and whether NPCs appear and move. The preview does not implement full original campaign, combat, or exact retail UI. Do not select a retail save file.
 

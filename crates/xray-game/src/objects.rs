@@ -179,7 +179,9 @@ impl Catalog{
             let class=match h.kind{HolderKind::Container=>Class::Container,HolderKind::Trader=>Class::Trader};
             if !self.record(ObjectId::Placed(h.id)).is_some_and(|r|r.class==class&&r.authored_parent==Parent::Root){return Err(format!("holder {} differs from spawn registry",h.id));}
         }
+        let actor=self.unique_root_actor();
         for item in inventory.items(){
+            if item.owner==Owner::Player&&actor.is_some()&&inventory.actor_object().map(ObjectId::Placed)!=actor{return Err("player inventory has no matching authored actor".into());}
             if !self.record(Self::inventory_id(item.id)).is_some_and(|r|r.class==Class::Item&&r.section==item.section){return Err(format!("item {} differs from spawn registry",item.id));}
             let target=match item.owner{Owner::Container(id)=>Some((id,Class::Container)),Owner::Trader(id)=>Some((id,Class::Trader)),_=>None};
             if target.is_some_and(|(id,class)|!self.record(ObjectId::Placed(id)).is_some_and(|r|r.class==class)){return Err("inventory owner differs from spawn registry".into());}
@@ -250,6 +252,14 @@ mod tests{
         let saved=i.snapshot();i.drop_item(id,[0.;3]).unwrap();assert!(c.validate_inventory(&i).is_ok());
         i.restore(&saved).unwrap();assert!(c.validate_inventory(&i).is_ok());
         assert_eq!(i.item(id).unwrap().owner,Owner::Player);
+    }
+    #[test]fn player_items_require_matching_actor_when_authored(){
+        use crate::inventory::{Inventory,Item,ItemDef,Owner};
+        let c=Catalog::from_rows([row(0,1,None,Class::Actor),row(1,2,None,Class::Item)]).unwrap();
+        let mut i=Inventory::new(1000,0).unwrap();i.define(ItemDef{section:"test".into(),name:"test".into(),grams:1,price:None,slots:vec![],visual:None}).unwrap();
+        i.insert(Item{id:1,section:"test".into(),owner:Owner::Ground,position:[0.;3]}).unwrap();
+        i.pickup(1,[0.;3]).unwrap();assert!(c.validate_inventory(&i).is_err());
+        i.set_actor_object(0);assert!(c.validate_inventory(&i).is_ok());
     }
     #[test]fn restored_inventory_is_checked_by_section(){
         use crate::inventory::{Inventory,Item,ItemDef,Owner};

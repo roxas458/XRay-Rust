@@ -598,11 +598,15 @@ mod hud_052_tests{
 #[derive(Clone,Copy,Debug)]
 pub struct GridSpec{pub rect:Rect,pub cols:usize,pub rows:usize,pub cell:Option<[f32;2]>}
 impl Layout{
-    pub fn inventory_grid(&self,names:&[&str])->Option<GridSpec>{names.iter().find_map(|name|self.grids.get(*name).copied())}
+    pub fn inventory_grid(&self,names:&[&str])->Option<GridSpec>{names.iter().find_map(|name|{let grid=self.grids.get(*name).copied()?;let rect=self.anchor(name)?;(grid.rect==rect).then_some(grid)})}
 }
 #[cfg(test)]
 mod inventory_053_tests{
     use super::*;
+    #[test]fn ambiguous_inventory_grid_does_not_select_first_window(){
+        let l=parse_layout("actor_menu","<dragdrop_bag width='100' height='100'/><dragdrop_bag width='200' height='200'/>").unwrap();
+        assert!(l.inventory_grid(&["dragdrop_bag"]).is_none());
+    }
     #[test]fn authored_grid_bounds(){
         let l=parse_layout("actor_menu","<main x='10' y='20' width='1024' height='768'><dragdrop_bag x='100' y='200' width='300' height='400' cols_num='7' rows_num='14'/></main>").unwrap();
         let g=l.inventory_grid(&["dragdrop_bag"]).unwrap();assert_eq!((g.rect.x,g.rect.y,g.cols,g.rows),(110.,220.,7,14));

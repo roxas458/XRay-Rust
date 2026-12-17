@@ -54,3 +54,7 @@ roxmltree 0.20.0 (MIT OR Apache-2.0; https://github.com/RazrFalcon/roxmltree). U
 ## Experimental native Theora (0.20.0)
 
 Uses the published siglus_omv_decoder 0.1.0 and its theora-rs dependency, see https://github.com/xmoezzz/siglus_rs and https://docs.rs/siglus_omv_decoder/0.1.0/. Upstream workspace declares MPL-2.0; preserve applicable upstream and Xiph notices and audit exact published package license/source availability before binary redistribution. No upstream source files copied into this repository. No original media is included.
+
+## Game material library (0.79.0)
+
+Optional xrf-gamemtl at the already pinned XRF Tools revision fdf3e918bf42819250881fe12a6335ae63340d9b. Preserve the existing XRF copyright/license notice; original game material files are read locally and are not included. Review resolved transitive licenses before redistribution.

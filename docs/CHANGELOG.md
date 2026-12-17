@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.0 — Full Engine Integration, Stability & Native Build Validation (candidate)
+
+- Static integration review and corrections for Lua test scope, independent numbered task conditions, repeated story cloning, binder reconciliation, authored actor ownership and ambiguous inventory grids. Add a synthetic cross-subsystem gate (also a workspace test), explicit pinned toolchain commands, revision/version verification and packaged smoke logs. Compilation and retail testing remain pending. [Validation notes](integration-0800.md).
+
 ## 0.79.1 — Surface Footsteps & Audio Stability
 
 - Resolve actor/ground material step pairs from gamemtl.xr, bounded separate step cache, avoid airborne movement on landing, raise decoded menu cache to accommodate longer tracks, and prioritize overdue ambient channels. Three new regression fixtures; compilation and retail validation pending. [Migration notes](physics-sound-0791.md).

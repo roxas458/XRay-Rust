@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone,Debug)]
 pub struct TaskPlan{
-    rules:Vec<Branch>,status_callback:Option<String>,init:Vec<Branch>,complete:Vec<Branch>,fail:Vec<Branch>,money:u64,
+    rules:Vec<Vec<Branch>>,status_callback:Option<String>,init:Vec<Branch>,complete:Vec<Branch>,fail:Vec<Branch>,money:u64,
 }
 /// Explicit bridge result; unavailable is distinct from a quest still active.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -35,16 +35,19 @@ impl TaskPlan{
         if rows.iter().any(|(k,v)|!v.trim().is_empty()&&(matches!(k.as_str(),"on_reversed"|"on_job_descr"|"time")||k.starts_with("reward_")&&k!="reward_money")){
             return Err("unsupported task functor, timer or reward".into());
         }
-        let mut terminal=Vec::new();
+        let mut terminal=Vec::new();let mut branch_count=0usize;
         for v in rules.into_values(){
+            let mut list=Vec::new();
             for b in parse_branches(v)?{
-                if b.terminal&&b.next.is_none()&&b.effects.is_empty(){terminal.push(b);if terminal.len()>128{return Err("task branch budget".into());}continue;}
+                branch_count+=1;if branch_count>128{return Err("task branch budget".into());}
+                if b.terminal&&b.next.is_none()&&b.effects.is_empty(){list.push(b);continue;}
                 if !matches!(b.next.as_deref(),Some("complete"|"fail"))||b.terminal||!b.effects.is_empty()||
                     b.gate.required.is_empty()&&b.gate.absent.is_empty()&&b.zones.is_empty(){
                     return Err("unsupported or unconditional task status".into());
                 }
-                terminal.push(b);if terminal.len()>128{return Err("task branch budget".into());}
+                list.push(b);
             }
+            terminal.push(list);
         }
         let read=|k:&str|rows.get(k).map(String::as_str).unwrap_or("");
         let money=if read("reward_money").trim().is_empty(){0}else{read("reward_money").trim().parse::<u64>().map_err(|_|"unsupported money reward")?};
@@ -52,7 +55,7 @@ impl TaskPlan{
         Ok(Some(Self{rules:terminal,status_callback,init:actions(read("on_init"))?,complete:actions(read("on_complete"))?,fail:actions(read("on_fail"))?,money}))
     }
     fn validate(&self,runtime:&Runtime)->Result<(),String>{
-        for b in self.rules.iter().chain(&self.init).chain(&self.complete).chain(&self.fail){
+        for b in self.rules.iter().flatten().chain(&self.init).chain(&self.complete).chain(&self.fail){
             for (name,_) in &b.zones{if !runtime.zones.contains_key(name){return Err(format!("unresolved task zone: {name}"));}}
             for e in &b.effects{if let Effect::Task(id,_)=e{if !runtime.tasks.contains_key(id){return Err(format!("unresolved granted task: {id}"));}}}
         }Ok(())
@@ -89,30 +92,39 @@ impl Runtime{
         let mut next=story.clone();let mut money=inventory.money();let mut changed=0;
         for id in active{
             let p=&self.task_plans[&id];
+            if next.task(&id)!=Some(TaskState::Active){continue;}
             let marker=task_marker(&id)?;
-            // Callback tasks stage initialization separately. If the selected
-            // Lua function is unavailable, no init effects or marker commit.
-            let mut candidate=next.clone();
-            if !candidate.has(&marker){
+            // Only stage a second Story when initialization is necessary.
+            // Already initialized pending tasks can poll the shared staged
+            // snapshot without cloning the entire story/event queue.
+            let mut staged=None;
+            if !next.has(&marker){
+                let mut candidate=next.clone();
                 apply(self,&p.init,&mut candidate)?;candidate.set_info(&marker,true)?;
+                staged=Some(candidate);
             }
-            if candidate.task(&id)!=Some(TaskState::Active){next=candidate;continue;}
+            let candidate=staged.as_ref().unwrap_or(&next);
+            if candidate.task(&id)!=Some(TaskState::Active){
+                if let Some(candidate)=staged{next=candidate;}continue;
+            }
             let result=if let Some(path)=p.status_callback.as_deref(){
-                status(path,&id,&candidate)?
+                status(path,&id,candidate)?
             }else{
-                match p.rules.iter().find(|b|permits(self,b,&candidate)).and_then(|b|b.next.as_deref()){
+                // Each numbered condlist has its own alternatives. A nil
+                // result in one list must not mask a later numbered list.
+                match p.rules.iter().filter_map(|list|list.iter().find(|b|permits(self,b,candidate))).find_map(|b|b.next.as_deref()){
                     Some("complete")=>StatusPoll::Complete,Some("fail")=>StatusPoll::Fail,_=>StatusPoll::Pending,
                 }
             };
             if result==StatusPoll::Unavailable{continue;}
+            if let Some(candidate)=staged{next=candidate;}
             if matches!(result,StatusPoll::Complete|StatusPoll::Fail){
                 let complete=result==StatusPoll::Complete;
-                candidate.set_task(&id,if complete{TaskState::Completed}else{TaskState::Failed})?;
-                apply(self,if complete{&p.complete}else{&p.fail},&mut candidate)?;
+                next.set_task(&id,if complete{TaskState::Completed}else{TaskState::Failed})?;
+                apply(self,if complete{&p.complete}else{&p.fail},&mut next)?;
                 if complete{money=money.checked_add(p.money).filter(|v|*v<=1_000_000_000).ok_or("task reward balance overflow")?;}
                 changed+=1;
             }
-            next=candidate;
         }
         inventory.set_initial_money(money)?;*story=next;Ok(changed)
     }
@@ -158,6 +170,14 @@ mod tests{
         let mut s=Story::default();let mut i=Inventory::new(1000,0).unwrap();r.grant_task(&mut s,"first").unwrap();
         assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),0);assert_eq!(s.task("first"),Some(TaskState::Active));
         s.set_info("ready",true).unwrap();assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),1);
+    }
+    #[test]fn nil_in_one_condlist_does_not_mask_later_failure(){
+        let mut r=runtime();
+        let rows=BTreeMap::from([("condlist_0".into(),"{+ready} complete, nil".into()),("condlist_1".into(),"{+lost} fail, nil".into())]);
+        r.task_plans.insert("first".into(),TaskPlan::parse(&rows).unwrap().unwrap());
+        let mut s=Story::default();let mut i=Inventory::new(1000,0).unwrap();
+        r.grant_task(&mut s,"first").unwrap();s.set_info("lost",true).unwrap();
+        assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),1);assert_eq!(s.task("first"),Some(TaskState::Failed));
     }
     #[test]fn reject_custom_or_partial(){let mut rows=BTreeMap::from([("condlist_0".into(),"{+a} complete".into())]);assert!(TaskPlan::parse(&rows).is_ok());rows.insert("reward_item".into(),"example".into());assert!(TaskPlan::parse(&rows).is_err());rows.remove("reward_item");rows.insert("status_functor".into(),"custom".into());assert!(TaskPlan::parse(&rows).is_err());rows.remove("status_functor");rows.insert("condlist_1".into(),"{+b} reversed".into());assert!(TaskPlan::parse(&rows).is_err());}
 }

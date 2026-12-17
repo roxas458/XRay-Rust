@@ -496,6 +496,7 @@ pub fn literal_dependencies(b:&[u8])->Vec<String>{
 #[cfg(test)]
 mod integration_tests{
     use super::*;
+    fn program(code:&[u8])->Program{Program{modules:vec![Source{name:"intro".into(),bytes:code.to_vec()}],entry:"intro.start".into()}}
     #[test]fn dependencies_survive_legacy_encoding_and_long_comments(){
         assert_eq!(literal_dependencies(b"--\xff\n--[=[ require('fake') ]=]\nlocal s=[[require('bad')]]; require('real')"),vec!["real"]);
     }

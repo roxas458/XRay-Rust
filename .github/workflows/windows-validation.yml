@@ -29,6 +29,10 @@ jobs:
           $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$')
           if (!$match.Success) { throw "Workspace version missing" }
           "XRAY_VERSION=$($match.Groups[1].Value)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw "Checkout SHA differs from workflow SHA" }
+          "commit=$commit" | Set-Content validation/revision.txt
+          "version=$($match.Groups[1].Value)" | Add-Content validation/revision.txt
       - name: Install pinned Rust toolchain
         shell: pwsh
         run: |
@@ -43,25 +47,25 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force validation | Out-Null
           if (!(Test-Path Cargo.lock)) {
-            cargo generate-lockfile
+            cargo +1.100.1 generate-lockfile
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           Copy-Item Cargo.lock validation/
-          cargo metadata --locked --format-version 1 --all-features | Set-Content -Encoding utf8 validation/cargo-metadata.json
+          cargo +1.100.1 metadata --locked --format-version 1 --all-features | Set-Content -Encoding utf8 validation/cargo-metadata.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo tree --locked --workspace --all-features | Set-Content -Encoding utf8 validation/cargo-tree.txt
+          cargo +1.100.1 tree --locked --workspace --all-features | Set-Content -Encoding utf8 validation/cargo-tree.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo tree --locked --workspace --all-features --duplicates | Set-Content -Encoding utf8 validation/cargo-duplicates.txt
+          cargo +1.100.1 tree --locked --workspace --all-features --duplicates | Set-Content -Encoding utf8 validation/cargo-duplicates.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check all native targets
         shell: pwsh
         run: |
-          cargo check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/cargo-check.txt
+          cargo +1.100.1 check --locked --workspace --all-targets --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/cargo-check.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test base workspace
         shell: pwsh
         run: |
-          cargo test --locked --workspace --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/base-tests.txt
+          cargo +1.100.1 test --locked --workspace --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/base-tests.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Generate synthetic Theora fixture
         shell: pwsh
@@ -82,28 +86,31 @@ jobs:
       - name: Test native libraries and renderer
         shell: pwsh
         run: |
-          cargo test --locked --workspace --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/all-feature-tests.txt
+          cargo +1.100.1 test --locked --workspace --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/all-feature-tests.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Windows x64 release
         shell: pwsh
         run: |
-          cargo build --locked -p xray-rust --release --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/release-build.txt
+          cargo +1.100.1 build --locked -p xray-rust --release --all-features --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath validation/release-build.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: CLI smoke and package
         shell: pwsh
         run: |
           $exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/xray-rust.exe'
-          & $exe --version
+          $version = & $exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version | Set-Content validation/executable-version.txt
+          if ($version -ne "XRay-Rust $env:XRAY_VERSION") { throw "Binary version mismatch" }
           & $exe --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe check-demo
+          & $exe check-demo 2>&1 | Tee-Object -FilePath validation/demo-smoke.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $exe check-runtime
+          & $exe check-runtime 2>&1 | Tee-Object -FilePath validation/runtime-smoke.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item $exe, README.md, LICENSE, AUTHORS.md, THIRD_PARTY_NOTICES.md, Cargo.lock package/
           Copy-Item licenses, docs, scripts package/ -Recurse
+          Copy-Item validation/revision.txt,validation/executable-version.txt,validation/demo-smoke.txt,validation/runtime-smoke.txt package/
           Get-FileHash $exe -Algorithm SHA256 | Format-List | Out-File package/SHA256.txt
           'Experimental CI output; no interactive GPU or retail-game test; review dependency licenses before redistribution.' | Set-Content package/VALIDATION.txt
       - name: Upload diagnostics

@@ -17,6 +17,7 @@ mod objects;
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 mod alife_preview;
 use std::{env, fs::File, io::Read, path::Path, process::ExitCode};
+mod integration_validation;
 
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
@@ -434,6 +435,7 @@ fn run() -> Result<(), String> {
                 if inv.count("preview_item")!=1||!story.has("preview_ready")||story.task("preview_task")!=Some(TaskState::Active){return Err("runtime roundtrip mismatch".into());}Ok(())})();
             let _=std::fs::remove_file(&path);check?;
             println!("XRAY_RUNTIME: synthetic inventory, Lua and save roundtrip passed (no retail assets or GPU)");
+            integration_validation::check()?;
         }
         Some("--version") => println!("XRay-Rust {}", env!("CARGO_PKG_VERSION")),
         None | Some("--help") => println!("XRay-Rust prototype\nUsage: xray-rust probe <game-directory> | ltx <file> | vfs <game-directory> <resource> | archive <file> | dds <file> | ogf <file> | omf <file> | xrf <executable> <operation> <input> | resource <game> <logical-path> <bytes|ltx> | native-xrf: db-read <archive> <entry>, texture/model/motion <game> <logical-path> | check-demo | check-runtime | viewer: view-demo | native-xrf: list-models <game> | viewer+native-xrf: view-model/check-model <game> <ogf> | native-xrf: level-geometry <game> <level.geom> | viewer+native-xrf: check-world/view-world/play-world/play-populated-world/play-inventory <game> <level> [low|medium|high] | native-xrf: check-physics/check-spawn/check-alife/check-details <game> <level> | viewer+native-xrf: play-alife <game> <level> [quality] [preview-ogf] | list-motions <game> <ogf> | viewer+native-xrf: view-motion <game> <ogf> <name> | native-xrf: check-story/check-story-alife <game> <level> | check-script <game> <script> | list-dialogs/list-tasks <game> <path> | dialog-preview <game> <xml> <id> <language> [info...] | native-xrf: check-inventory/inventory-preview <game> <level> | native-xrf: list-sounds <game> [filter] | list-weather <game> | check-sound <game> <ogg> | viewer+native-xrf: play-environment <game> <level> <quality> <cycle> <hour> [step|-] [interaction|-] [voice|-] | native-xrf: list-ui <game> | check-ui <game> <xml> | viewer+native-xrf: play-session <game> <level> <quality> <cycle> <hour> <file.xrsave> [background|-] [dialog-xml dialog-id] | --version"),
