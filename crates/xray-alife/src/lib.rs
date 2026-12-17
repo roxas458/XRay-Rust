@@ -36,6 +36,10 @@ impl Navigation{
     }
     /// A* over authored directed links, Euclidean cost and admissible Euclidean heuristic.
     pub fn route(&self,start:u32,goal:u32,budget:usize)->Option<Vec<u32>>{
+        self.route_avoiding(start,goal,budget,|_,_|false)
+    }
+    /// A* with temporary directed edge exclusions. Authored links remain authoritative.
+    pub fn route_avoiding(&self,start:u32,goal:u32,budget:usize,mut blocked:impl FnMut(u32,u32)->bool)->Option<Vec<u32>>{
         let target=self.position(goal)?;self.position(start)?;
         if start==goal{return Some(vec![start]);}
         let mut open=BinaryHeap::new();let mut seen=HashMap::<u32,(f32,u32)>::new();
@@ -51,6 +55,7 @@ impl Navigation{
             if expanded>=budget.min(30_000){return None;}expanded+=1;
             let p=self.position(e.node)?;
             for next in self.links(e.node){
+                if blocked(e.node,next){continue;}
                 let q=self.position(next)?;
                 let cost=e.cost+distance(p,q).max(0.001);
                 if seen.get(&next).is_none_or(|v|cost<v.0){
@@ -100,6 +105,7 @@ pub enum Behavior{Waiting,Patrol,VisitTerrain,AssignedJob}
 #[derive(Clone,Debug)]
 pub struct Agent{
     pub seed:Seed,pub position:Point,pub yaw:f32,pub online:bool,pub motion:Motion,pub behavior:Behavior,pub distance_travelled:f32,
+    blocked_time:f32,avoid:Option<(u32,u32,f32)>,
     node:u32,route:Vec<u32>,cursor:usize,pause:f32,offline_time:f32,patrol:Option<(usize,usize)>,
 }
 /// Bounded initial locomotion job; not the original scripted scheme runtime.
@@ -109,6 +115,7 @@ pub struct Job{pub name:String,pub terrain:u32,pub section:String,pub patrol:usi
 pub struct Group{pub key:u32,pub members:Vec<u32>,pub online:usize}
 pub mod logic;
 pub mod animation;
+mod crowd;
 #[derive(Clone,Debug)]
 pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
 pub struct Simulation{pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
@@ -122,7 +129,7 @@ impl Simulation{
             let patrol=patrols.iter().enumerate().filter(|(_,p)|!p.name.starts_with("xrr.cover.")).flat_map(|(i,p)|p.nodes.iter().enumerate().map(move |(j,&n)|(i,j,n)))
                 .filter_map(|(i,j,n)|nav.position(n).map(|p|(i,j,distance(position,p))))
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
-            agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
+            agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
         Self{nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
     }
@@ -260,33 +267,62 @@ impl Simulation{
         if walk.is_none()&&run.is_none(){self.root_speeds.remove(&id);return false;}
         self.root_speeds.insert(id,[walk,run]);true
     }
-    pub fn advance(&mut self,elapsed:f32,observer:Point){self.advance_checked(elapsed,observer,|_,_|1.);}
+    pub fn advance(&mut self,elapsed:f32,observer:Point){self.advance_internal(elapsed,observer,false,|_,_|1.);}
     /// Collision callback returns the allowed fraction of a requested edge
     /// segment. Offline navigation retains the original graph-only path.
     pub fn advance_checked(&mut self,elapsed:f32,observer:Point,mut limit:impl FnMut(Point,Point)->f32){
+        self.advance_internal(elapsed,observer,true,&mut limit);
+    }
+    fn advance_internal(&mut self,elapsed:f32,observer:Point,crowd_enabled:bool,mut limit:impl FnMut(Point,Point)->f32){
         if !elapsed.is_finite()||elapsed<0.||!valid(observer){return;}
         self.accumulator=(self.accumulator+elapsed.min(0.25)).min(0.5);
-        while self.accumulator>=0.1{self.accumulator-=0.1;self.step(observer,&mut limit);}
+        while self.accumulator>=0.1{self.accumulator-=0.1;self.step(observer,crowd_enabled,&mut limit);}
     }
-    fn step(&mut self,observer:Point,limit:&mut impl FnMut(Point,Point)->f32){
+    fn step(&mut self,observer:Point,crowd_enabled:bool,limit:&mut impl FnMut(Point,Point)->f32){
         self.job_refresh+=0.1;
         if self.job_refresh>=1.{self.job_refresh=(self.job_refresh-1.).max(0.);self.refill_jobs();}
         self.refresh_cover_owners();
         let count=self.agents.len();if count==0{return;}
         for _ in 0..count.min(4){let i=self.plan_cursor%count;self.plan_cursor=(self.plan_cursor+1)%count;self.plan(i);}
+        // All visibility states are decided before the sequential movement
+        // pass, so an entering NPC participates in the same tick.
         for a in &mut self.agents{
             let d=distance(a.position,observer);
             a.online=if a.online{d<=100.}else{d<=80.};
+        }
+        let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,a.online)).collect::<Vec<_>>();
+        let mut reroute_budget=2;
+        for offset in 0..count{
+            let i=(self.plan_cursor+offset)%count;
+            let a=&mut self.agents[i];
+            if let Some((from,to,ttl))=a.avoid{a.avoid=if ttl>0.1{Some((from,to,ttl-0.1))}else{None};}
             a.offline_time+=0.1;
             let dt=if a.online{let dt=a.offline_time;a.offline_time=0.;dt}else if a.offline_time>=1.{let dt=a.offline_time;a.offline_time=0.;dt}else{continue;};
             a.pause=(a.pause-dt).max(0.);
             a.motion=Motion::Idle;
             if self.exits.contains_key(&a.seed.id){continue;}
             if a.pause>0.||a.cursor>=a.route.len(){continue;}
+            // Replan only from the last fully reached node. If the current
+            // edge is partially traversed, backtrack along that same edge.
+            if a.online&&crowd_enabled&&a.blocked_time>=0.5&&reroute_budget>0{
+                reroute_budget-=1;
+                if let (Some(&goal),Some(&blocked))=(a.route.last(),a.route.get(a.cursor)){
+                    if let Some(anchor)=self.nav.position(a.node){
+                        let from=a.node;
+                        if let Some(mut path)=self.nav.route_avoiding(from,goal,4000,|x,y|x==from&&y==blocked||a.avoid.is_some_and(|(p,q,_)|x==p&&y==q)){
+                            if path.len()>1{
+                                let at_anchor=distance(anchor,a.position)<0.001;
+                                a.avoid=Some((from,blocked,2.));a.blocked_time=0.;
+                                a.cursor=usize::from(at_anchor);a.route=std::mem::take(&mut path);
+                            }
+                        }
+                    }
+                }
+            }
             let remaining=self.nav.position(*a.route.last().unwrap()).map(|p|distance(p,a.position)).unwrap_or(0.);
             let running=remaining>25.;
             let speed=self.root_speeds.get(&a.seed.id).and_then(|s|s[usize::from(running)]).unwrap_or(if running{4.}else{1.5});
-            let mut travel=speed*dt;
+            let mut travel=speed*dt;let mut obstructed=false;
             // Spend movement only on edges belonging to the current route.
             for _ in 0..32{
                 if travel<=0.||a.cursor>=a.route.len(){break;}
@@ -295,7 +331,11 @@ impl Simulation{
                 if len<=0.001{a.position=target;a.node=n;a.cursor+=1;continue;}
                 let requested=travel.min(len);
                 let next=std::array::from_fn(|i|a.position[i]+delta[i]*requested/len);
-                let fraction=if a.online{let f=limit(a.position,next);if f.is_finite(){f.clamp(0.,1.)}else{0.}}else{1.};
+                let fraction=if a.online{
+                    let f=limit(a.position,next);let f=if f.is_finite(){f.clamp(0.,1.)}else{0.};
+                    if crowd_enabled{f.min(crowd::fraction(a.seed.id,a.position,next,&bodies))}else{f}
+                }else{1.};
+                if fraction<0.95{obstructed=true;}
                 let moved=requested*fraction;
                 if moved<=0.0001{break;}
                 a.yaw=delta[0].atan2(delta[2]);a.motion=if running{Motion::Run}else{Motion::Walk};
@@ -303,7 +343,9 @@ impl Simulation{
                 if fraction>=1.&&len<=travel{a.position=target;a.node=n;a.cursor+=1;travel=(travel-len).max(0.);}
                 else{for i in 0..3{a.position[i]+=delta[i]*moved/len;}break;}
             }
-            if a.cursor>=a.route.len(){a.pause=1.5;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;}
+            bodies[i].1=a.position;
+            a.blocked_time=if obstructed{(a.blocked_time+dt).min(2.)}else{0.};
+            if a.cursor>=a.route.len(){a.pause=1.5;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.blocked_time=0.;a.avoid=None;}
         }
     }
 }
@@ -312,6 +354,12 @@ mod tests{
     use super::*;
     fn nav()->Navigation{Navigation::new(vec![Node{position:[0.,0.,0.],links:[1,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap()}
     fn seed()->Seed{Seed{id:1,squad:None,section:"npc".into(),visual:None,position:[0.;3],node:0}}
+    #[test]fn temporary_edge_exclusion_preserves_directed_graph(){
+        let n=Navigation::new(vec![Node{position:[0.;3],links:[1,2,NONE,NONE]},Node{position:[1.,0.,0.],links:[3,NONE,NONE,NONE]},Node{position:[0.,0.,1.],links:[3,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap();
+        assert_eq!(n.route(0,3,20),Some(vec![0,1,3]));
+        assert_eq!(n.route_avoiding(0,3,20,|a,b|a==0&&b==1),Some(vec![0,2,3]));
+        assert!(n.route_avoiding(0,3,20,|a,_|a==0).is_none());
+    }
     #[test]fn directed_path(){let n=nav();assert_eq!(n.route(0,2,20),Some(vec![0,1,2]));assert!(n.route(2,0,20).is_none());}
     #[test]fn search_limit(){assert!(nav().route(0,2,0).is_none());}
     #[test]fn invalid_links(){assert!(Navigation::new(vec![Node{position:[0.;3],links:[2;4]}]).is_err());}
@@ -349,7 +397,7 @@ impl Simulation{
         for a in &mut self.agents{
             let &(_,node,yaw)=rows.iter().find(|r|r.0==a.seed.id).unwrap();
             a.node=node;a.position=self.nav.position(node).unwrap();a.yaw=yaw.rem_euclid(std::f32::consts::TAU);
-            a.route.clear();a.cursor=0;a.pause=0.;a.offline_time=0.;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.online=false;a.distance_travelled=0.;
+            a.route.clear();a.cursor=0;a.pause=0.;a.offline_time=0.;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.online=false;a.distance_travelled=0.;a.blocked_time=0.;a.avoid=None;
             if let Some(job)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i)){
                 let p=&self.patrols[job.patrol];a.patrol=Some((job.patrol,p.nodes.iter().position(|n|*n==node).unwrap_or(0)));
             }

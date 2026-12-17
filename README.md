@@ -302,3 +302,7 @@ Independent partial-pose fade channels, imported OMF blend parameters and marker
 ## 0.38.0 — Native Root Motion & Full Character Animation Runtime (experimental)
 
 RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, distance-driven visual cadence, explicit OMF marker signal dispatch, bounded foot locks, partial-channel save/restore and experimental bone-target FX playback. See [runtime notes](docs/alife-0380.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
+
+## 0.39.0 — Native Character Physics & Advanced A-Life Integration (experimental)
+
+Online NPC capsule separation and bounded graph-edge rerouting around obstructions. See [runtime notes](docs/alife-0390.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
