@@ -286,3 +286,7 @@ NPC compute skinning writes the existing color/shadow vertex buffer from validat
 ## 0.34.0 — Native Animation State Machine & Advanced NPC Life Simulation (experimental)
 
 Bounded looping graph selects available named OMF entry/background variants, preserves the active variant and normalized phase in existing saves, refills vacant exact Smart Terrain jobs, shares immutable GPU skinning rest buffers per model and adds a bounded joint-aim primitive. See [runtime notes](docs/alife-0340.md). No build or retail validation performed; Windows workflow remains manual-only.
+
+## 0.35.0 — Native IK System & Full Animation State Integration (experimental)
+
+Original OGF joint names, bounded standing foot-contact IK and ambient head/spine yaw as a procedural pose layer, local Lua quoted motion reference discovery, and backward-compatible animation cycle saves. See [runtime notes](docs/alife-0350.md). Exit choreography and full Lua animation graph import remain incomplete. Manual Windows build only; no compile or retail test performed.

@@ -426,7 +426,7 @@ fn run() -> Result<(), String> {
             xray_rust::script::inventory_events(&mut story,&inv.drain())?;
             xray_rust::script::lua::execute_with_inventory("runtime-smoke",b"assert(xray.item_count('preview_item')==1); db.actor:give_info_portion('preview_ready'); xray.set_task('preview_task','active')",&mut story,&[],Some(&inv))?;
             let clock=Clock::new(18.,60.)?;
-            let save=Save{format:FORMAT,level:"diagnostic".into(),cycle:"diagnostic".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:clock.seconds(),inventory:inv.snapshot(),story:story.snapshot(),campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],settings:Settings::default(),crouched:false,doors:vec![]};
+            let save=Save{format:FORMAT,level:"diagnostic".into(),cycle:"diagnostic".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:clock.seconds(),inventory:inv.snapshot(),story:story.snapshot(),campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],npc_graph_cycles:vec![],settings:Settings::default(),crouched:false,doors:vec![]};
             save.validate()?;
             let path=std::env::temp_dir().join(format!("xray-runtime-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos()));
             let check=(||->Result<(),String>{save.write(&path)?;let loaded=Save::read(&path)?;inv.drop_item(1,[0.;3])?;inv.restore(&loaded.inventory)?;story=Story::default();story.restore(&loaded.story)?;

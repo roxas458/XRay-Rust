@@ -149,7 +149,7 @@ impl Simulation{
         jobs.sort_by(|a,b|b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)).then(a.terrain.cmp(&b.terrain)));
         jobs.truncate(1024);
         let mut keys=std::collections::BTreeSet::new();jobs.retain(|j|keys.insert((j.terrain,j.name.clone())));
-        self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();self.pending_signals.clear();
+        self.jobs=jobs;self.job_by_agent.clear();self.active_logic.clear();self.pending_signals.clear();self.logic.clear();self.cover_owners.clear();
         self.refill_jobs();self.job_by_agent.len()
     }
     /// Refill vacancies without stealing a valid exclusive job. Stable priority
@@ -257,7 +257,7 @@ impl Simulation{
     }
     fn step(&mut self,observer:Point){
         self.job_refresh+=0.1;
-        if self.job_refresh>=1.{self.job_refresh=0.;self.refill_jobs();}
+        if self.job_refresh>=1.{self.job_refresh=(self.job_refresh-1.).max(0.);self.refill_jobs();}
         self.refresh_cover_owners();
         let count=self.agents.len();if count==0{return;}
         for _ in 0..count.min(4){let i=self.plan_cursor%count;self.plan_cursor=(self.plan_cursor+1)%count;self.plan(i);}

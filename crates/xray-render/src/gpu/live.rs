@@ -3,6 +3,7 @@ use super::{GpuMesh,Vec3};
 use std::sync::Arc;
 use xray_alife::Simulation;
 use xray_game::Motion;
+mod ik;
 pub struct Clip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub bones:Option<xray_game::skeleton::BoneClip>,pub seconds:f32}
 impl Clip{fn len(&self)->usize{self.bones.as_ref().map(|b|b.frames.len()).unwrap_or(self.frames.len())}fn valid(&self)->bool{self.len()>0&&self.seconds.is_finite()&&self.seconds>0.}}
 pub struct Model{pub rest:Vec<Vec<[f32;3]>>,pub clips:[Option<Clip>;3],pub named:std::collections::BTreeMap<String,Clip>,pub rig:Option<xray_game::skeleton::Rig>}
@@ -46,6 +47,7 @@ pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub mode
 pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
+fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Rest)}
 fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
     far&&idle&&stable&&clock.is_finite()&&dt.is_finite()&&dt>0.&&clock>dt&&
         ((clock-dt)*10.).floor()==(clock*10.).floor()
@@ -65,6 +67,12 @@ impl LivePreview{
             let (phase,done)=clock.phase(*id,clip,epoch,duration)?;
             Some((*id,state.to_owned(),clip.to_owned(),phase,done))
         }).collect()
+    }
+    pub(super) fn graph_cycle_snapshot(&self)->Vec<(u32,u32)>{
+        self.animation_snapshot().iter().filter_map(|r|self.playbacks.get(&r.0).map(|p|(r.0,p.cycles()))).collect()
+    }
+    pub(super) fn restore_graph_cycles(&mut self,rows:&[(u32,u32)]){
+        for (id,cycles) in rows{if let Some(p)=self.playbacks.get_mut(id){p.set_cycles(*cycles);}}
     }
     pub(super) fn validate_animation_save(&self,rows:&[xray_alife::animation::SavedPlayback],logic:&xray_alife::logic::SavedLogic)->Result<(),String>{
         if rows.len()>128{return Err("animation save budget".into());}
@@ -94,7 +102,7 @@ impl LivePreview{
         }Ok(())
     }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
-    pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>){
+    pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>,world:&xray_physics::CollisionWorld){
         self.sim.advance(dt,observer);
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
@@ -149,7 +157,10 @@ impl LivePreview{
             if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.,visual.elapsed,elapsed){continue;}
             let palette=visual.model.rig.as_ref().and_then(|rig|{
                 let target=visual.model.bone_pose(&sample)?;
-                let pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
+                let mut pose=if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.bone_pose(source)?;xray_game::skeleton::evaluate_layers(&origin,&[xray_game::skeleton::PoseLayer{pose:&target,weight:alpha,mask:None}])?}else{target};
+                if a.motion==Motion::Idle&&named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<18.{
+                    ik::apply(rig,&mut pose,a.position,a.yaw,observer,world);
+                }
                 rig.palette(&pose)
             });
             let (positions,next,blend)=visual.model.sample(&sample);

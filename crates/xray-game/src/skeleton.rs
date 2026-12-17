@@ -21,7 +21,7 @@ impl Joint{
 #[derive(Clone,Copy,Debug)]
 pub struct Influence{pub indices:[u16;4],pub weights:[f32;4]}
 #[derive(Debug)]
-pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>}
+pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>,names:Vec<String>}
 #[derive(Debug)]
 pub struct BoneClip{pub frames:Vec<Vec<Joint>>}
 impl BoneClip{
@@ -57,6 +57,44 @@ pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>
 impl Rig{
     pub fn influences(&self,part:usize)->Option<&[Influence]>{self.skins.get(part)?.as_deref()}
     pub fn joint_count(&self)->usize{self.parents.len()}
+    pub fn with_names(mut self,names:Vec<String>)->Self{
+        if names.len()==self.joint_count()&&names.iter().all(|n|!n.is_empty()&&n.len()<=128){
+            self.names=names.into_iter().map(|n|n.to_ascii_lowercase()).collect();
+        }
+        self
+    }
+    pub fn named_joint(&self,name:&str)->Option<usize>{
+        let mut matches=self.names.iter().enumerate().filter(|(_,n)|n.eq_ignore_ascii_case(name));
+        let (i,_)=matches.next()?;matches.next().is_none().then_some(i)
+    }
+    pub fn parent(&self,i:usize)->Option<usize>{self.parents.get(i).copied().flatten()}
+    pub fn world_pose(&self,local:&[Joint])->Option<Vec<Mat4>>{
+        if local.len()!=self.joint_count(){return None;}
+        let mut world=vec![Mat4::IDENTITY;local.len()];
+        for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
+        Some(world)
+    }
+    /// Rotate a joint around skeleton-space vertical, preserving translations.
+    pub fn yaw_joint(&self,local:&mut [Joint],i:usize,angle:f32)->bool{
+        if i>=local.len()||!angle.is_finite()||angle.abs()>0.8{return false;}
+        let Some(world)=self.world_pose(local)else{return false;};
+        let parent=self.parents[i].map(|p|world[p].to_scale_rotation_translation().1).unwrap_or(Quat::IDENTITY);
+        let q=(parent.inverse()*Quat::from_rotation_y(angle)*parent*local[i].rotation).normalize();
+        if !q.is_finite(){return false;}local[i].rotation=q;true
+    }
+    /// Bounded two-joint CCD for a direct upper/lower/tip chain. Never
+    /// modifies translations; reject invalid or unrelated bone chains.
+    pub fn solve_limb(&self,local:&mut [Joint],upper:usize,lower:usize,tip:usize,target:Vec3)->bool{
+        if self.parent(tip)!=Some(lower)||self.parent(lower)!=Some(upper)||!target.is_finite(){return false;}
+        let Some(world)=self.world_pose(local)else{return false;};
+        if target.distance(world[tip].w_axis.truncate())>0.25{return false;}
+        let mut changed=false;
+        for _ in 0..2{
+            changed|=self.aim_joint(local,lower,tip,target,0.12);
+            changed|=self.aim_joint(local,upper,tip,target,0.12);
+        }
+        changed
+    }
     /// One bounded CCD joint correction in skeleton space. Caller supplies an
     /// authored chain/target; no foot or hand bone names are guessed.
     pub fn aim_joint(&self,local:&mut [Joint],joint:usize,tip:usize,target:Vec3,max_angle:f32)->bool{
@@ -65,8 +103,7 @@ impl Rig{
         let mut parent=self.parents[tip];let mut descendant=false;
         while let Some(p)=parent{if p==joint{descendant=true;break;}parent=self.parents[p];}
         if !descendant{return false;}
-        let mut world=vec![Mat4::IDENTITY;local.len()];
-        for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
+        let Some(world)=self.world_pose(local)else{return false;};
         let pivot=world[joint].w_axis.truncate();
         let a=(world[tip].w_axis.truncate()-pivot).normalize_or_zero();
         let b=(target-pivot).normalize_or_zero();
@@ -95,7 +132,7 @@ impl Rig{
         }}
         let inverse_bind=world.iter().map(|m|m.inverse()).collect();
         let bind=Self::localize(&parents,&world).ok_or("invalid local bind")?;
-        Ok(Self{parents,order,inverse_bind,bind,skins})
+        Ok(Self{parents,order,inverse_bind,bind,skins,names:Vec::new()})
     }
     fn localize(parents:&[Option<usize>],world:&[Mat4])->Option<Vec<Joint>>{
         if parents.len()!=world.len(){return None;}
@@ -111,13 +148,10 @@ impl Rig{
     }
     pub fn bind_pose(&self)->Vec<Joint>{self.bind.clone()}
     pub fn bytes(&self)->usize{
-        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())
+        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())+self.names.iter().map(|n|n.len()+std::mem::size_of::<String>()).sum::<usize>()
     }
     pub fn palette(&self,local:&[Joint])->Option<Vec<Mat4>>{
-        if local.len()!=self.parents.len(){return None;}
-        let mut world=vec![Mat4::IDENTITY;local.len()];
-        for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
-        Some(world.into_iter().zip(&self.inverse_bind).map(|(w,b)|w* *b).collect())
+        Some(self.world_pose(local)?.into_iter().zip(&self.inverse_bind).map(|(w,b)|w* *b).collect())
     }
     pub fn skin_vertex(&self,part:usize,index:usize,point:[f32;3],palette:&[Mat4])->[f32;3]{
         let Some(v)=self.skins.get(part).and_then(Option::as_ref).and_then(|v|v.get(index))else{return point;};
@@ -134,6 +168,23 @@ impl Rig{
 mod tests{
     use super::*;
     fn rig()->Rig{Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::X).to_cols_array()],vec![Some(vec![Influence{indices:[1,0,0,0],weights:[1.,0.,0.,0.]}])]).unwrap()}
+    #[test]fn named_joint_and_yaw(){
+        let r=rig().with_names(vec!["Bip01".into(),"Bip01_Head".into()]);
+        assert_eq!(r.named_joint("bip01_head"),Some(1));assert_eq!(r.parent(1),Some(0));
+        let mut pose=r.bind_pose();assert!(r.yaw_joint(&mut pose,0,0.5));
+        assert!((r.world_pose(&pose).unwrap()[1].w_axis.truncate().length()-1.).abs()<0.0001);
+        assert!(!r.yaw_joint(&mut pose,0,2.));
+    }
+    #[test]fn limb_correction_is_bounded(){
+        let r=Rig::new(vec![None,Some(0),Some(1)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::Y).to_cols_array(),Mat4::from_translation(Vec3::Y*2.).to_cols_array()],vec![]).unwrap();
+        let mut pose=r.bind_pose();let target=Vec3::new(0.1,1.98,0.);
+        let before=r.world_pose(&pose).unwrap()[2].w_axis.truncate().distance(target);
+        assert!(r.solve_limb(&mut pose,0,1,2,target));
+        let world=r.world_pose(&pose).unwrap();
+        assert!(world[2].w_axis.truncate().distance(target)<before);
+        assert!((world[2].w_axis.truncate().distance(world[1].w_axis.truncate())-1.).abs()<0.0001);
+        assert!(!r.solve_limb(&mut pose,0,2,1,target));
+    }
     #[test]fn bounded_joint_aim(){
         let r=rig();let mut pose=r.bind_pose();
         assert!(r.aim_joint(&mut pose,0,1,Vec3::Y,std::f32::consts::FRAC_PI_2));

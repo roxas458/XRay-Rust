@@ -52,6 +52,16 @@ impl CollisionWorld {
         let feet=[origin[0],origin[1]-hit.time_of_impact+GAP*2.,origin[2]];
         self.clear(feet,STAND).then_some(feet)
     }
+    /// Local foot contact ray without player capsule-clearance requirement.
+    /// No long-range floor snapping or steep surface contacts.
+    pub fn npc_foot_ground(&self,point:[f32;3])->Option<[f32;3]>{
+        if !finite(point){return None;}
+        let origin=[point[0],point[1]+0.18,point[2]];
+        let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
+        let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.36,false,QueryFilter::default())?;
+        if hit.normal.y<0.7{return None;}
+        Some([point[0],origin[1]-hit.time_of_impact,point[2]])
+    }
     /// Prefer authored level.game respawn candidates. These are not campaign start records.
     /// Fallback is a deterministic overhead survey of the collision bounds.
     pub fn spawn(&self,candidates:&[[f32;3]])->Result<[f32;3],String>{

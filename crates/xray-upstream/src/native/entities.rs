@@ -166,7 +166,7 @@ impl Installation{
             }else{skins.push(None);}
         }
         if !skinned{return Err("no supported skin".into());}
-        let rig=Rig::new(parents,&binds,skins)?;
+        let rig=Rig::new(parents,&binds,skins)?.with_names(bones.iter().map(|b|b.name.clone()).collect());
         let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
         let available=motions.list_names(&self.search,&deps);
         let mut clips=std::collections::BTreeMap::new();

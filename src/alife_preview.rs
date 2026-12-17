@@ -3,6 +3,11 @@ use std::{collections::BTreeMap,sync::Arc};
 
 pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
     let budget=scene.remaining_bytes().min(24*1024*1024);
+    let mut authored=std::collections::BTreeSet::new();
+    for file in ["scripts\\state_mgr_animation_list.script","scripts\\state_mgr_animation_list_animpoint.script"]{
+        if let Ok(bytes)=install.read(file,1024*1024){authored.extend(xray_rust::alife::animation::literal_motion_names(&bytes));}
+    }
+    println!("XRAY_ANIMATION_LIBRARY: literal_names={}",authored.len());
     let mut order=(0..sim.agents.len()).collect::<Vec<_>>();
     order.sort_by(|&a,&b|distance(sim.agents[a].position,observer).total_cmp(&distance(sim.agents[b].position,observer)));
     let mut paths=BTreeMap::<String,Option<String>>::new();
@@ -35,9 +40,13 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();
                 let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
                 let mut named_requests=names.iter().take(16).cloned().collect::<Vec<_>>();
-                for name in &names{
-                    for (candidate,kind) in xray_rust::alife::animation::variants(name){
-                        if kind!=xray_rust::alife::animation::Variant::Idle&&named_requests.len()<32&&!named_requests.contains(&candidate){named_requests.push(candidate);}
+                // Prefer exact names mentioned by the local original scripts;
+                // fallback probes remain bounded and must resolve in OMF.
+                for prefer_authored in [true,false]{
+                    for name in &names{
+                        for (candidate,kind) in xray_rust::alife::animation::variants(name){
+                            if kind!=xray_rust::alife::animation::Variant::Idle&&authored.contains(&candidate)==prefer_authored&&named_requests.len()<32&&!named_requests.contains(&candidate){named_requests.push(candidate);}
+                        }
                     }
                 }
                 let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(named_requests.iter().cloned()).collect::<Vec<_>>();

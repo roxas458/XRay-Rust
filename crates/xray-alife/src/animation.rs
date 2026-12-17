@@ -43,9 +43,33 @@ pub fn variants(base:&str)->Vec<(String,Variant)>{
     result
 }
 pub fn variant(base:&str,name:&str)->Option<Variant>{variants(base).into_iter().find(|(n,_)|n==name).map(|(_,v)|v)}
+/// Extract exact quoted motion references from a bounded local Lua source.
+pub fn literal_motion_names(bytes:&[u8])->std::collections::BTreeSet<String>{
+    let mut out=std::collections::BTreeSet::new();if bytes.len()>1024*1024{return out;}
+    let mut i=0;
+    while i<bytes.len()&&out.len()<4096{
+        if bytes.get(i..i+2)==Some(b"--"){
+            if bytes.get(i+2..i+4)==Some(b"[["){
+                i+=4;while i+1<bytes.len()&&bytes.get(i..i+2)!=Some(b"]]"){i+=1;}i=(i+2).min(bytes.len());
+            }else{while i<bytes.len()&&bytes[i]!=b'\n'{i+=1;}}
+            continue;
+        }
+        if !matches!(bytes[i],b'\''|b'"'){i+=1;continue;}
+        let quote=bytes[i];i+=1;let start=i;
+        while i<bytes.len()&&bytes[i]!=quote&&bytes[i]!=b'\n'{
+            if bytes[i]==b'\\'{i=(i+2).min(bytes.len());}else{i+=1;}
+        }
+        if i<bytes.len()&&bytes[i]==quote{
+            if let Ok(n)=std::str::from_utf8(&bytes[start..i]){if valid_name(n){out.insert(n.to_owned());}}i+=1;
+        }
+    }
+    out
+}
 /// Looping graph has an optional entry, an idle loop and occasional
 /// deterministic background one-shots. No gameplay anim_end is generated.
 impl Playback{
+    pub fn cycles(&self)->u32{self.cycles}
+    pub fn set_cycles(&mut self,cycles:u32){self.cycles=cycles;}
     pub fn current(&self,id:u32,epoch:u64)->Option<&str>{
         self.key.as_ref().filter(|(i,_,e)|*i==id&&*e==epoch).map(|(_,n,_)|n.as_str())
     }
@@ -75,7 +99,7 @@ impl Playback{
         if before+dt.min(0.25)/seconds>=1.{
             self.cycles=self.cycles.wrapping_add(1);
             // Seeded by NPC/state/cycle, not wall-clock or global RNG.
-            let seed=id.wrapping_mul(0x9e3779b9)^(epoch as u32).rotate_left(13)^self.cycles.wrapping_mul(0x85ebca6b);
+            let seed=id.wrapping_mul(0x9e3779b9)^self.cycles.wrapping_mul(0x85ebca6b);
             if self.cycles%3==0{
                 let ready=options.iter().filter(|(n,k)|*k==Variant::Background&&duration(n).is_some_and(valid_duration)).collect::<Vec<_>>();
                 if !ready.is_empty(){
@@ -119,6 +143,13 @@ impl Playback{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn literal_library_names(){
+        let s=literal_motion_names(br#"-- "ignored"
+idle = { "idle_0_idle_1", 'idle_0_idle_2' } --[[ "hidden" ]]
+other = "not a clip""#);
+        assert!(s.contains("idle_0_idle_1")&&s.contains("idle_0_idle_2"));
+        assert!(!s.contains("ignored")&&!s.contains("hidden")&&!s.contains("not a clip"));
+    }
     #[test]fn graph_entry_and_background(){
         let base="animpoint_sit_normal_idle_1";let entry="animpoint_sit_normal_in_0";let bg="animpoint_sit_normal_idle_2";
         let d=|n:&str|[base,entry,bg].contains(&n).then_some(0.5);
