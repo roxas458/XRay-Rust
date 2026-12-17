@@ -186,7 +186,10 @@ impl Skin{
             }
         }
         let (pos,a)=match align{TextAlign::Left=>(rect.left_center(),Align2::LEFT_CENTER),TextAlign::Center=>(rect.center(),Align2::CENTER_CENTER),TextAlign::Right=>(rect.right_center(),Align2::RIGHT_CENTER)};
-        painter.with_clip_rect(rect).text(pos,a,text,FontId::proportional(size.min(rect.height()).max(1.)),color);
+        let max_size=size.min(rect.height()).max(1.);
+        let measure=painter.layout_no_wrap(text.to_owned(),FontId::proportional(max_size),color).size();
+        let scale=(rect.width().max(1.)/measure.x.max(1.)).min(rect.height().max(1.)/measure.y.max(1.)).min(1.);
+        painter.with_clip_rect(rect).text(pos,a,text,FontId::proportional((max_size*scale).max(1.)),color);
     }
     fn dialog_button(&self,ui:&mut egui::Ui,l:&Layout,name:&str,rect:egui::Rect,caption:&str,enabled:bool,selected:bool)->bool{
         let response=ui.interact(rect,ui.id().with(("retail_dialog",name)),Sense::click());

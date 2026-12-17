@@ -105,6 +105,19 @@ impl Installation{
                 println!("XRAY_MENU_MUSIC_RESOLVED: {name} -> {path}");return bank.insert(name.to_owned(),clip);
             }
         }
+        // Directory-style menu references may contain a stereo pair rather
+        // than a single OGG. Match only a complete authored left/right pair.
+        for path in self.sound_paths().into_iter().filter(|p|{
+            let p=p.replace('/',"\\").to_ascii_lowercase();
+            p.trim_start_matches("sounds\\").starts_with(&prefix)&&p.ends_with("_l.ogg")
+        }).take(8){
+            let Some(left)=path.strip_suffix("_l.ogg").or_else(||path.strip_suffix("_L.OGG"))else{continue;};
+            if let (Ok(l),Ok(r))=(self.read(&path,MAX_OGG),self.sound_bytes(&format!("{left}_r"))){
+                if let Ok(clip)=decode(l).and_then(|l|decode(r).and_then(|r|xray_audio::stereo_pair(l,r))){
+                    println!("XRAY_MENU_MUSIC_RESOLVED: {name} -> {left}_l/r");return bank.insert(name.to_owned(),clip);
+                }
+            }
+        }
         Err(format!("menu music not found: {name}"))
     }
 }

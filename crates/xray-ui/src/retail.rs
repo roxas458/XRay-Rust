@@ -367,7 +367,15 @@ impl ResourceIndex{
     pub fn exact(&self,path:&str)->Option<&str>{self.paths.get(&normalize(path)).map(String::as_str)}
     pub fn font_candidates(&self,font:&str,alias:&str)->Vec<String>{
         let leaf=|s:&str|normalize(s).rsplit('\\').next().unwrap_or("").trim_end_matches(".dds").to_owned();
-        let aliases=[leaf(alias),leaf(font)];let canonical=|s:&str|s.trim_start_matches("ui_").trim_start_matches("font_").to_owned();
+        let aliases=[leaf(alias),leaf(font)];let canonical=|s:&str|{
+            let stem=s.trim_start_matches("ui_").trim_start_matches("font_");
+            let stem=stem.replace("graffiti","graff").replace("letterica","letter");
+            // Retail sheets use graff_19 / letter_16 while layouts use graffiti19 / letterica16.
+            let mut out=String::new();let mut chars=stem.chars().peekable();
+            while let Some(c)=chars.next(){if c=='_'&&out.ends_with(|v:char|v.is_ascii_alphabetic())&&chars.peek().is_some_and(|v|v.is_ascii_digit())&&
+                (out=="graff"||out=="letter"){continue;}out.push(c);}
+            out
+        };
         let mut candidates=self.paths.iter().filter_map(|(key,path)|{
             if !key.starts_with("textures\\")||!key.ends_with(".ini"){return None;}
             let stem=key.rsplit('\\').next()?.trim_end_matches(".ini");let stem=canonical(stem);
@@ -393,6 +401,11 @@ mod resource_tests{
     }
     #[test]fn source_extensions(){assert_eq!(texture_path("UI/menu.TGA").unwrap(),"textures\\ui\\menu.dds");assert_eq!(texture_path("ui_icon_equipment").unwrap(),"textures\\ui\\ui_icon_equipment.dds");}
     #[test]fn exact_and_unique(){let i=ResourceIndex::new(&["Textures\\UI\\a\\sheet.dds".into(),"textures\\ui\\b\\sheet.dds".into(),"textures\\ui\\sub\\cursor.dds".into()]);assert!(i.ui_texture("textures/ui/sheet.dds").is_none());assert_eq!(i.ui_texture("textures/ui/cursor.dds"),Some("textures\\ui\\sub\\cursor.dds"));assert_eq!(i.exact("textures/ui/a/sheet.dds"),Some("Textures\\UI\\a\\sheet.dds"));}
+    #[test]fn retail_font_aliases_match_actual_sheets(){
+        let i=ResourceIndex::new(&["textures\\ui\\ui_font_graff_19_1024.ini".into(),"textures\\ui\\ui_font_graff_19_1024.dds".into(),"textures\\ui\\ui_font_letter_16.ini".into(),"textures\\ui\\ui_font_letter_16.dds".into()]);
+        assert_eq!(i.font_candidates("graffiti19","graffiti19"),vec!["textures\\ui\\ui_font_graff_19_1024.ini".to_owned()]);
+        assert_eq!(i.font_candidates("letterica16","letterica16"),vec!["textures\\ui\\ui_font_letter_16.ini".to_owned()]);
+    }
     #[test]fn authored_menu_region(){let l=parse_layout("menu","<shniaga_wnd x='20' y='30' width='400' height='500'><buttons_region x='10' y='40' width='280' height='200'/></shniaga_wnd>").unwrap();assert_eq!(l.menu.x,30.);assert_eq!(l.menu.y,70.);}
 }
 

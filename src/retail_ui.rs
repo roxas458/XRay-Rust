@@ -64,7 +64,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         for ini in index.font_candidates(font,&alias){
             let path=ini[..ini.len()-4].to_owned()+".dds";
             let Ok(source)=install.read(&ini,2*1024*1024)else{continue;};
-            let Ok(source)=String::from_utf8(source)else{println!("XRAY_UI_FONT_SKIP: {ini}: encoding");continue;};
+            // Font metadata is ASCII in most releases; decode legacy text with
+            // the same engine XML text decoder rather than rejecting non-UTF8 comments.
+            let source=String::from_utf8_lossy(&source);
             match xray_rust::ui::retail::bitmap_font(norm(&path),&source){
                 Ok(parsed)=>{
                     let score=parsed.glyphs.keys().filter(|c|c.is_ascii_alphabetic()||('А'..='я').contains(c)).count();
@@ -122,6 +124,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_MENU_VIDEOS: streams={}; compressed_bytes={video_bytes}",videos.len());
     println!("XRAY_UI_STAGE: dds_textures");
     let mut images=BTreeMap::new();let mut bytes=0usize;
+    // Keep pause/menu art resident alongside the HUD; the old 64 MiB combined
+    // cap discarded the menu background after the deferred world load.
+    let ui_budget=if menu_only{64}else{96}*1024*1024;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
     // Menu first, then the remaining HUD and panel resources.
     let mut menu=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
@@ -136,7 +141,8 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     for (key,sp) in &catalog.sprites{if xray_rust::ui::retail_draw::CONTROL_SPRITES.iter().any(|base|key==*base||key.starts_with(&format!("{base}_"))){essential.insert(sp.texture.clone());}}
     essential.extend(catalog.map.iter().map(|m|m.texture.clone()));essential.extend(catalog.global_map.iter().cloned());
     if !menu_only{essential.insert(icon_path.to_owned());essential.extend(catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")||l.source.contains("actor_menu")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)));}
-    let priority=|p:&String|if essential.contains(p){0}else if menu.contains(p){1}else{2};
+    // Main menu art and its selector are required in both startup and pause.
+    let priority=|p:&String|if menu.contains(p){0}else if essential.contains(p){1}else{2};
     wanted.sort_by_key(priority);
     let mut seq_frames=std::collections::BTreeSet::new();
     for path in wanted.clone().into_iter().take(128){
@@ -146,7 +152,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
     }
     for frame in seq_frames{menu.insert(frame.clone());if !wanted.contains(&frame){wanted.push(frame);}}
-    wanted.sort_by_key(|p|if essential.contains(p){0}else if menu.contains(p){1}else{2});
+    wanted.sort_by_key(|p|if menu.contains(p){0}else if essential.contains(p){1}else{2});
     for path in wanted.into_iter().take(128){
         let actual=index.exact(&path).or_else(||index.ui_texture(&path)).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{
@@ -156,7 +162,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         };
         match install.read(&actual,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
             Ok(t)=>{
-                if t.width.max(t.height)>4096||bytes+t.pixels.len()>64*1024*1024{failed+=1;println!("XRAY_UI_TEXTURE_BUDGET_SKIP: {path}; {}x{}; bytes={}",t.width,t.height,t.pixels.len());continue;}
+                if t.width.max(t.height)>4096||bytes.saturating_add(t.pixels.len())>ui_budget{failed+=1;println!("XRAY_UI_TEXTURE_BUDGET_SKIP: {path}; {}x{}; bytes={}",t.width,t.height,t.pixels.len());continue;}
                 let image=Texture{width:t.width,height:t.height,rgba:t.pixels};
                 if image.validate().is_ok(){bytes+=image.rgba.len();println!("XRAY_UI_TEXTURE: {path} -> {actual}; {}x{}",image.width,image.height);images.insert(path,image);}
             },
@@ -181,7 +187,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     catalog.action_sounds.retain(|_,key|install.cache_sound(&mut audio,key).is_ok());
     let resolved=catalog.layouts.values().flat_map(|l|&l.pictures).filter(|p|catalog.sprite(&p.reference,p.crop).is_some_and(|sp|images.get(&sp.texture).is_some_and(|t|xray_rust::ui::retail::uv(sp.rect,t.width,t.height).is_some())||videos.contains_key(&p.reference))).count();
     let pictures=catalog.layouts.values().map(|l|l.pictures.len()).sum::<usize>();
-    println!("XRAY_UI_BUDGET: decoded_rgba_bytes={bytes}; limit_bytes={}; texture_count={}; resolved_pictures={resolved}/{pictures}; audio_bytes={}; inventory_sounds={}",64*1024*1024,images.len(),audio.bytes(),catalog.action_sounds.len());
+    println!("XRAY_UI_BUDGET: decoded_rgba_bytes={bytes}; limit_bytes={}; texture_count={}; resolved_pictures={resolved}/{pictures}; audio_bytes={}; inventory_sounds={}",ui_budget,images.len(),audio.bytes(),catalog.action_sounds.len());
     println!("XRAY_MENU_MEDIA: bitmap_font={}; map={}; music={}; click={}; audio_bytes={}",catalog.menu_font.is_some(),catalog.map.is_some(),music.is_some(),click.is_some(),audio.bytes());
     RetailAssets{catalog,images,audio,music,click,videos}
 }
