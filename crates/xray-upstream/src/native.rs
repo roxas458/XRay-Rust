@@ -55,6 +55,13 @@ impl Installation {
             Err(_)=>decode_texture(&self.read(path,MAX_RESOURCE)?,mip),
         }
     }
+    /// Cache the exact nearest-resized level-zero texture separately from full mips.
+    pub fn decoded_texture_sized(&self,path:&str,side:u32)->Result<RgbaTexture,String>{
+        match self.textures.lock(){
+            Ok(mut cache)=>cache.get_sized(path,side,||self.read(path,MAX_RESOURCE)),
+            Err(_)=>texture_cache::resize(decode_texture(&self.read(path,MAX_RESOURCE)?,0)?,side),
+        }
+    }
     pub fn texture_cache_report(&self){if let Ok(c)=self.textures.lock(){c.report();}}
     pub fn read(&self, logical: &str, limit: usize) -> Result<Vec<u8>, String> {
         let limit = limit.min(MAX_RESOURCE);

@@ -3,13 +3,34 @@
 use super::{RgbaTexture,decode_texture};
 use sha2::{Digest,Sha256};
 use std::{collections::VecDeque,fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
-const RAM:usize=16*1024*1024;
+const RAM:usize=32*1024*1024;
 const SLOT:usize=4*1024*1024;
 const HEADER:usize=80;
 const MAGIC:&[u8;8]=b"XRRDDS03";
 static TEMP:AtomicU64=AtomicU64::new(0);
 fn key(bytes:&[u8],mip:u32)->[u8;32]{
     let mut h=Sha256::new();h.update(b"XRRDDS03:xrf-fdf3e918:rgba");h.update(mip.to_le_bytes());h.update(bytes);h.finalize().into()
+}
+fn sized_key(bytes:&[u8],side:u32)->[u8;32]{
+    let mut h=Sha256::new();h.update(b"XRRDDS03:xrf-fdf3e918:nearest-rgba-v1");h.update(side.to_le_bytes());h.update(bytes);h.finalize().into()
+}
+/// Exact nearest sampling used by world::shrink; no filtering of authored alpha or light channels.
+pub(super) fn resize(t:RgbaTexture,side:u32)->Result<RgbaTexture,String>{
+    if side==0{return Err("zero texture limit".into());}
+    let largest=t.width.max(t.height);
+    if t.width==0||t.height==0||u64::from(t.width)*u64::from(t.height)*4!=t.pixels.len() as u64{return Err("invalid decoded texture".into());}
+    if largest<=side{return Ok(t);}
+    let w=(u64::from(t.width)*u64::from(side)/u64::from(largest)).max(1) as u32;
+    let h=(u64::from(t.height)*u64::from(side)/u64::from(largest)).max(1) as u32;
+    let mut pixels=Vec::with_capacity(w as usize*h as usize*4);
+    for y in 0..h{
+        let row=(u64::from(y)*u64::from(t.height)/u64::from(h))*u64::from(t.width);
+        for x in 0..w{
+            let i=((row+u64::from(x)*u64::from(t.width)/u64::from(w))*4) as usize;
+            pixels.extend_from_slice(&t.pixels[i..i+4]);
+        }
+    }
+    Ok(RgbaTexture{width:w,height:h,pixels})
 }
 fn payload_digest(width:u32,height:u32,pixels:&[u8])->[u8;32]{
     let mut h=Sha256::new();h.update(width.to_le_bytes());h.update(height.to_le_bytes());h.update(pixels);h.finalize().into()
@@ -23,11 +44,24 @@ fn decode_record(buf:&[u8],id:&[u8;32])->Option<RgbaTexture>{
     if buf[48..80]!=digest{return None;}
     Some(RgbaTexture{width,height,pixels:buf[HEADER..].to_vec()})
 }
-fn slot(dir:&Path,id:&[u8;32])->PathBuf{dir.join(format!("{:02x}.rgba",id[0]))}
+fn slot(dir:&Path,id:&[u8;32])->PathBuf{
+    let index=(u16::from(id[0])<<2)|u16::from(id[1]>>6);
+    dir.join(format!("{index:03x}.rgba"))
+}
 fn read_slot(dir:&Path,id:&[u8;32])->Option<RgbaTexture>{
-    let file=fs::File::open(slot(dir,id)).ok()?;
-    if file.metadata().ok()?.len()>(HEADER+SLOT) as u64{return None;}
-    let mut buf=Vec::new();file.take((HEADER+SLOT+1) as u64).read_to_end(&mut buf).ok()?;decode_record(&buf,id)
+    let mut file=fs::File::open(slot(dir,id)).ok()?;
+    let size=file.metadata().ok()?.len() as usize;
+    if !(HEADER..=HEADER+SLOT).contains(&size){return None;}
+    let mut header=[0u8;HEADER];file.read_exact(&mut header).ok()?;
+    if &header[..8]!=MAGIC||&header[8..40]!=id{return None;}
+    let width=u32::from_le_bytes(header[40..44].try_into().ok()?);
+    let height=u32::from_le_bytes(header[44..48].try_into().ok()?);
+    let len=(width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if width==0||height==0||len!=size-HEADER||len>SLOT{return None;}
+    let mut pixels=vec![0;len];file.read_exact(&mut pixels).ok()?;
+    let mut extra=[0u8;1];if file.read(&mut extra).ok()?!=0{return None;}
+    if header[48..80]!=payload_digest(width,height,&pixels){return None;}
+    Some(RgbaTexture{width,height,pixels})
 }
 fn write_slot(dir:&Path,id:&[u8;32],t:&RgbaTexture)->std::io::Result<()>{
     if t.pixels.len()>SLOT{return Ok(());}
@@ -43,27 +77,48 @@ fn write_slot(dir:&Path,id:&[u8;32],t:&RgbaTexture)->std::io::Result<()>{
     })();
     let _=fs::remove_file(&temp);result
 }
-pub(super) struct Cache{dir:Option<PathBuf>,ram:VecDeque<((String,u32),RgbaTexture)>,bytes:usize,ram_hits:u64,disk_hits:u64,decoded:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Request{Mip(u32),Side(u32)}
+pub(super) struct Cache{dir:Option<PathBuf>,ram:VecDeque<((String,Request),RgbaTexture)>,bytes:usize,ram_hits:u64,disk_hits:u64,decoded:u64,slow_logs:u64,source_ms:u128,decode_ms:u128,disk_ms:u128}
 impl Cache{
     pub fn new()->Self{
         let dir=if std::env::var("XRAY_DISABLE_DISK_CACHE").as_deref()==Ok("1"){None}else{
             std::env::var_os("LOCALAPPDATA").or_else(||std::env::var_os("XDG_CACHE_HOME")).map(PathBuf::from)
-                .map(|p|p.join("XRay-Rust").join("dds-v2")).filter(|p|fs::create_dir_all(p).is_ok())
+                .map(|p|p.join("XRay-Rust").join("dds-v3")).filter(|p|fs::create_dir_all(p).is_ok())
         };
-        Self{dir,ram:VecDeque::new(),bytes:0,ram_hits:0,disk_hits:0,decoded:0}
+        Self{dir,ram:VecDeque::new(),bytes:0,ram_hits:0,disk_hits:0,decoded:0,slow_logs:0,source_ms:0,decode_ms:0,disk_ms:0}
     }
     pub fn get(&mut self,path:&str,mip:u32,read:impl FnOnce()->Result<Vec<u8>,String>)->Result<RgbaTexture,String>{
-        let index=(path.to_owned(),mip);
+        self.get_request(path,Request::Mip(mip),read)
+    }
+    pub fn get_sized(&mut self,path:&str,side:u32,read:impl FnOnce()->Result<Vec<u8>,String>)->Result<RgbaTexture,String>{
+        if side==0{return Err("zero texture limit".into());}
+        self.get_request(path,Request::Side(side),read)
+    }
+    fn get_request(&mut self,path:&str,request:Request,read:impl FnOnce()->Result<Vec<u8>,String>)->Result<RgbaTexture,String>{
+        let index=(path.replace('/',"\\").to_ascii_lowercase(),request);
         if let Some(i)=self.ram.iter().position(|(k,_)|k==&index){
             let row=self.ram.remove(i).unwrap();let t=row.1.clone();self.ram.push_back(row);self.ram_hits+=1;return Ok(t);
         }
-        let source=read()?;
-        let id=self.dir.as_ref().map(|_|key(&source,mip));
+        let started=std::time::Instant::now();
+        let phase=std::time::Instant::now();let source=read()?;let source_ms=phase.elapsed().as_millis();self.source_ms+=source_ms;
+        let phase=std::time::Instant::now();
+        let id=self.dir.as_ref().map(|_|match request{Request::Mip(mip)=>key(&source,mip),Request::Side(side)=>sized_key(&source,side)});
         let cached=self.dir.as_ref().zip(id.as_ref()).and_then(|(d,k)|read_slot(d,k));
+        self.disk_ms+=phase.elapsed().as_millis();
+        let disk_hit=cached.is_some();
         let t=if let Some(t)=cached{self.disk_hits+=1;t}else{
-            let t=decode_texture(&source,mip)?;self.decoded+=1;
-            if let Some((d,k))=self.dir.as_ref().zip(id.as_ref()){let _=write_slot(d,k,&t);}t
+            let phase=std::time::Instant::now();
+            let t=match request{Request::Mip(mip)=>decode_texture(&source,mip)?,Request::Side(side)=>resize(decode_texture(&source,0)?,side)?};
+            self.decode_ms+=phase.elapsed().as_millis();self.decoded+=1;
+            let phase=std::time::Instant::now();
+            if let Some((d,k))=self.dir.as_ref().zip(id.as_ref()){let _=write_slot(d,k,&t);}
+            self.disk_ms+=phase.elapsed().as_millis();t
         };
+        let elapsed=started.elapsed().as_millis();
+        if elapsed>=100&&self.slow_logs<64{
+            self.slow_logs+=1;println!("XRAY_DDS_SLOW: path={path}; request={request:?}; disk_hit={disk_hit}; source_bytes={}; rgba_bytes={}; source_ms={source_ms}; total_ms={elapsed}",source.len(),t.pixels.len());
+        }
         if t.pixels.len()<=RAM/2{
             while self.bytes+t.pixels.len()>RAM{
                 let Some((_,old))=self.ram.pop_front()else{break;};self.bytes-=old.pixels.len();
@@ -72,7 +127,7 @@ impl Cache{
         }
         Ok(t)
     }
-    pub fn report(&self){println!("XRAY_DDS_CACHE: ram_hits={}; disk_hits={}; decoded={}; ram_bytes={}; disk_enabled={}",self.ram_hits,self.disk_hits,self.decoded,self.bytes,self.dir.is_some());}
+    pub fn report(&self){println!("XRAY_DDS_CACHE: ram_hits={}; disk_hits={}; decoded={}; ram_bytes={}; disk_enabled={}",self.ram_hits,self.disk_hits,self.decoded,self.bytes,self.dir.is_some());println!("XRAY_DDS_TIMING: source_ms={}; decode_resize_ms={}; disk_hash_io_ms={}; slow_logs={}",self.source_ms,self.decode_ms,self.disk_ms,self.slow_logs); }
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -83,8 +138,19 @@ impl Cache{
         assert!(decode_record(&b,&key(b"source",1)).is_none());assert!(decode_record(&b,&key(b"changed",0)).is_none());
         b[80]=9;assert!(decode_record(&b,&id).is_none());
     }
+    #[test]fn sized_keys_and_slots_distinguish_variants(){
+        assert_ne!(sized_key(b"source",128),sized_key(b"source",256));
+        assert_ne!(sized_key(b"source",128),key(b"source",128));
+        let mut a=[0u8;32];let mut b=a;b[1]=64;a[0]=0;
+        assert_ne!(slot(Path::new("cache"),&a),slot(Path::new("cache"),&b));
+    }
+    #[test]fn resize_preserves_exact_texels_and_alpha(){
+        let t=RgbaTexture{width:4,height:2,pixels:(0..32).collect()};
+        let t=resize(t,2).unwrap();assert_eq!((t.width,t.height),(2,1));
+        assert_eq!(t.pixels,vec![0,1,2,3,8,9,10,11]);
+    }
     #[test]fn ram_hit_does_not_read_source_again(){
-        let mut c=Cache{dir:None,ram:VecDeque::from([(("test".into(),0),RgbaTexture{width:1,height:1,pixels:vec![0;4]})]),bytes:4,ram_hits:0,disk_hits:0,decoded:0};
+        let mut c=Cache{dir:None,ram:VecDeque::from([(("test".into(),Request::Mip(0)),RgbaTexture{width:1,height:1,pixels:vec![0;4]})]),bytes:4,ram_hits:0,disk_hits:0,decoded:0,slow_logs:0,source_ms:0,decode_ms:0,disk_ms:0};
         assert_eq!(c.get("test",0,||panic!("unexpected source read")).unwrap().pixels.len(),4);assert_eq!(c.ram_hits,1);
     }
 }
