@@ -220,7 +220,7 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     let scattering=atmosphere.sun.rgb*phase*lit/max(optical,0.001)*extinction*0.28*(1.0-atmosphere.distance.z*0.7);
     return mix(rgb,atmosphere.fog.rgb,fog)+scattering;
 }
-@fragment fn fs_main(v:Out)->@location(0) vec4<f32>{
+fn shade_forward(v:Out)->vec4<f32>{
     let surface=sample_surface(v);
     let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
     var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,surface.emission,v.world_pos,1.0);
@@ -246,6 +246,25 @@ fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     return vec4<f32>(rgb,alpha);
 }
 
+@fragment fn fs_main(v:Out)->@location(0) vec4<f32>{return shade_forward(v);}
+@group(3) @binding(5) var opaque_snapshot:texture_2d<f32>;
+@fragment fn fs_water_scene(v:Out)->@location(0) vec4<f32>{
+    var c=shade_forward(v);
+    if material.values.x==3.0{
+        let size=vec2<i32>(textureDimensions(opaque_snapshot,0));
+        let t=atmosphere.direction.w;
+        let wave=vec2<f32>(sin(v.world_pos.x*0.42+t*1.2),cos(v.world_pos.z*0.36-t));
+        let center=vec2<i32>(v.clip.xy*0.5);
+        let q=clamp(center+vec2<i32>(round(wave*3.0)),vec2<i32>(0),size-vec2<i32>(1));
+        let edge=min(min(v.clip.x,v.clip.y),min(f32(size.x)*2.0-v.clip.x,f32(size.y)*2.0-v.clip.y));
+        let transmission=textureLoad(opaque_snapshot,q,0).rgb*vec3<f32>(0.62,0.82,0.87);
+        let eye=atmosphere.eye.xyz-v.world_pos;
+        let facing=abs(eye.y)/max(length(eye),0.0001);
+        let factor=smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*0.55;
+        c=vec4<f32>(mix(c.rgb,transmission,factor),c.a);
+    }
+    return c;
+}
 struct GBufferOut {
     @location(0) albedo:vec4<f32>,
     @location(1) normal_gloss:vec4<f32>,

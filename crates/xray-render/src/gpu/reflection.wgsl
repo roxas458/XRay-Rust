@@ -1,0 +1,62 @@
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, }
+struct Camera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, settings:vec4<f32>, }
+@group(0) @binding(1) var<uniform> atmosphere:Atmosphere;
+@group(1) @binding(0) var depth_tex:texture_depth_2d;
+@group(1) @binding(1) var normal_tex:texture_2d<f32>;
+@group(1) @binding(2) var scene:texture_2d<f32>;
+@group(1) @binding(3) var<uniform> camera:Camera;
+@vertex fn vs_main(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{
+    let p=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));
+    return vec4<f32>(p*2.0-vec2<f32>(1.0),0.0,1.0);
+}
+
+fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
+    let ndc=vec2<f32>(p.x/size.x*2.0-1.0,1.0-p.y/size.y*2.0);
+    let h=camera.inverse_vp*vec4<f32>(ndc,z,1.0);
+    return h.xyz/max(h.w,0.000001);
+}
+@fragment fn fs_main(@builtin(position) pixel:vec4<f32>)->@location(0) vec4<f32>{
+    let coord=vec2<i32>(pixel.xy);
+    let z=textureLoad(depth_tex,coord,0);
+    if z>=1.0{discard;}
+    let size=vec2<f32>(textureDimensions(depth_tex,0));
+    let world=reconstruct(pixel.xy,size,z);
+    let packed=textureLoad(normal_tex,coord,0);
+    let n=packed.xyz*2.0-vec3<f32>(1.0);
+    let normal=n/max(length(n),0.0001);
+    let delta=world-atmosphere.eye.xyz;
+    let distance=length(delta);
+    let incoming=delta/max(distance,0.0001);
+    let oriented=select(normal,-normal,dot(normal,incoming)>0.0);
+    let wet=atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
+    let gloss=mix(packed.w,max(packed.w,0.7),wet);
+    if gloss<0.12||distance>90.0{discard;}
+    let ray=reflect(incoming,oriented);
+    let origin=world+oriented*0.10;
+    let mut previous=-1.0;
+    for(var i=0u;i<24u;i+=1u){
+        let t=0.20+0.12*f32(i)+0.045*f32(i*i);
+        let point=origin+ray*t;
+        let clip=camera.vp*vec4<f32>(point,1.0);
+        if clip.w<=0.01{break;}
+        let ndc=clip.xyz/clip.w;
+        let uv=vec2<f32>(ndc.x*0.5+0.5,0.5-ndc.y*0.5);
+        if any(uv<=vec2<f32>(0.0))||any(uv>=vec2<f32>(1.0))||ndc.z<0.0||ndc.z>1.0{break;}
+        let q=vec2<i32>(uv*size);
+        let hit_z=textureLoad(depth_tex,q,0);
+        if hit_z>=1.0||all(abs(q-coord)<=vec2<i32>(2)){previous=-1.0;continue;}
+        let hit=reconstruct(vec2<f32>(q)+vec2<f32>(0.5),size,hit_z);
+        let hit_depth=(camera.vp*vec4<f32>(hit,1.0)).w;
+        let diff=clip.w-hit_depth;
+        if previous<0.0&&diff>=0.0&&diff<0.25+t*0.045{
+            let ss=vec2<i32>(textureDimensions(scene,0));
+            let color=textureLoad(scene,clamp(vec2<i32>(uv*vec2<f32>(ss)),vec2<i32>(0),ss-vec2<i32>(1)),0).rgb;
+            let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+            let fresnel=0.04+0.96*pow(1.0-clamp(abs(dot(incoming,oriented)),0.0,1.0),5.0);
+            let alpha=gloss*(0.2+0.65*fresnel)*smoothstep(0.0,0.09,edge)*(1.0-smoothstep(15.0,28.0,t));
+            return vec4<f32>(color,clamp(alpha,0.0,0.85));
+        }
+        previous=diff;
+    }
+    discard;
+}

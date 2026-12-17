@@ -6,10 +6,11 @@ const HDR_BUDGET:u64=96*1024*1024;
 fn bytes(w:u32,h:u32)->u64{u64::from(w).saturating_mul(u64::from(h)).saturating_mul(16)}
 fn fits(w:u32,h:u32,limit:u32)->bool{w>0&&h>0&&w<=limit&&h<=limit&&bytes(w,h)<=BUDGET}
 fn fits_hdr(w:u32,h:u32)->bool{bytes(w,h).saturating_add(super::post::bytes(w,h))<=HDR_BUDGET}
+fn fits_reflection(w:u32,h:u32)->bool{bytes(w,h).saturating_add(super::post::bytes(w,h)).saturating_add(super::reflection::bytes(w,h))<=HDR_BUDGET}
 struct Targets{_textures:[wgpu::Texture;3],views:[wgpu::TextureView;3],group:wgpu::BindGroup}
 pub(super) struct Deferred{
     geometry:wgpu::RenderPipeline,resolve:wgpu::RenderPipeline,layout:wgpu::BindGroupLayout,
-    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,ssao:bool,last:std::cell::Cell<std::time::Instant>,
+    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,ssao:bool,reflection:Option<super::reflection::Reflection>,last:std::cell::Cell<std::time::Instant>,
 }
 impl Targets{
     fn new(device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView,layout:&wgpu::BindGroupLayout,uniform:&wgpu::Buffer)->Self{
@@ -26,7 +27,7 @@ impl Targets{
     }
 }
 impl Deferred{
-    pub fn new(device:&wgpu::Device,camera:&wgpu::BindGroupLayout,material:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,shader:&wgpu::ShaderModule,format:wgpu::TextureFormat,w:u32,h:u32,depth:&wgpu::TextureView)->Option<Self>{
+    pub fn new(device:&wgpu::Device,camera:&wgpu::BindGroupLayout,material:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,shader:&wgpu::ShaderModule,format:wgpu::TextureFormat,w:u32,h:u32,depth:&wgpu::TextureView,water_layout:&wgpu::BindGroupLayout)->Option<Self>{
         if !fits(w,h,device.limits().max_texture_dimension_2d){return None;}
         let geometry_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("G-buffer geometry layout"),bind_group_layouts:&[camera,material],push_constant_ranges:&[]});
         let targets=FORMATS.map(|format|Some(wgpu::ColorTargetState{format,blend:None,write_mask:wgpu::ColorWrites::ALL}));
@@ -42,22 +43,28 @@ impl Deferred{
         let empty_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:None,entries:&[]});
         let empty=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&empty_layout,entries:&[]});
         let resolve_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("deferred resolve layout"),bind_group_layouts:&[camera,&empty_layout,shadow,&layout],push_constant_ranges:&[]});
-        let post=if std::env::var("XRAY_HDR").as_deref()==Ok("1")&&fits_hdr(w,h){Some(super::post::Post::new(device,format,w,h))}else{None};
+        let post=if (std::env::var("XRAY_HDR").as_deref()==Ok("1")||super::reflection::requested())&&fits_hdr(w,h){Some(super::post::Post::new(device,format,w,h))}else{None};
         let output=if post.is_some(){wgpu::TextureFormat::Rgba16Float}else{format};
         let resolve=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("deferred light resolve"),layout:Some(&resolve_layout),
             vertex:wgpu::VertexState{module:shader,entry_point:"vs_resolve",buffers:&[]},fragment:Some(wgpu::FragmentState{module:shader,entry_point:if post.is_some(){"fs_resolve_hdr"}else{"fs_resolve"},targets:&[Some(wgpu::ColorTargetState{format:output,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
         let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
+        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,water_layout,w,h,p.view(),depth,&targets.views[1],&uniform));
+        println!("XRAY_REFLECTIONS: enabled={}",reflection.is_some());
         let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1");
         println!("XRAY_HDR: enabled={}; ssao={ssao}",post.is_some());
-        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,ssao,last:std::cell::Cell::new(std::time::Instant::now())})
+        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,ssao,reflection,last:std::cell::Cell::new(std::time::Instant::now())})
     }
-    pub fn resize(&mut self,device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView)->bool{
+    pub fn resize(&mut self,device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView,water_layout:&wgpu::BindGroupLayout)->bool{
         if !fits(w,h,device.limits().max_texture_dimension_2d){return false;}
         if self.post.is_some()&&!fits_hdr(w,h){return false;}
         self.targets=Targets::new(device,w,h,depth,&self.layout,&self.uniform);
-        if let Some(p)=self.post.as_mut(){p.resize(device,w,h);}true
+        if let Some(p)=self.post.as_mut(){
+            p.resize(device,w,h);
+            if !fits_reflection(w,h){self.reflection=None;}
+            if let Some(r)=self.reflection.as_mut(){r.resize(device,water_layout,w,h,p.view(),depth,&self.targets.views[1],&self.uniform);}
+        }true
     }
     pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4){
         let mut data=[0.0_f32;36];data[..16].copy_from_slice(&vp.inverse().to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};
@@ -78,6 +85,8 @@ impl Deferred{
         pass.set_pipeline(&self.resolve);pass.set_bind_group(0,camera,&[]);pass.set_bind_group(1,&self.empty,&[]);pass.set_bind_group(2,shadow,&[]);pass.set_bind_group(3,&self.targets.group,&[]);pass.draw(0..3,0..1);
         }
     }
+    pub fn water_group(&self)->Option<&wgpu::BindGroup>{self.reflection.as_ref().and_then(|r|r.water_group())}
+    pub fn reflect(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup){if let Some(r)=&self.reflection{r.draw(encoder,target,camera);}}
     pub fn finish_post(&self,encoder:&mut wgpu::CommandEncoder,queue:&wgpu::Queue,view:&wgpu::TextureView){
         if let Some(p)=&self.post{let now=std::time::Instant::now();let dt=now.duration_since(self.last.replace(now)).as_secs_f32();p.draw(encoder,queue,view,dt);}
     }
@@ -86,6 +95,7 @@ impl Deferred{
 mod tests{
     use super::*;
     #[test]fn combined_hdr_budget(){assert!(fits_hdr(1920,1080));assert!(fits_hdr(2560,1440));assert!(!fits_hdr(3840,2160));}
+    #[test]fn reflection_budget(){assert!(fits_reflection(1920,1080));assert!(fits_reflection(2560,1440));assert!(!fits_reflection(3840,2160));}
     #[test]fn target_budget(){assert_eq!(bytes(1920,1080),33_177_600);assert!(fits(1920,1080,8192));assert!(!fits(3840,2160,8192));assert!(!fits(0,720,8192));}
     #[test]fn inverse_lh_projection_round_trip(){
         let vp=Mat4::perspective_lh(1.,1.5,0.06,2000.)*Mat4::look_at_lh(glam::Vec3::new(1.,2.,3.),glam::Vec3::new(0.,2.,10.),glam::Vec3::Y);
