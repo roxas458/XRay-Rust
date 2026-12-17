@@ -214,7 +214,7 @@ impl Skin{
                 let area=place(canvas,l.dialog_anchor("tab_size").unwrap());
                 ui.allocate_ui_at_rect(area,|ui|{
                     ui.set_clip_rect(area);
-                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width((area.width()-16.).max(1.));let mut style=(*ui.style()).clone();style.text_styles.insert(egui::TextStyle::Body,FontId::proportional((canvas.height()/768.*16.).clamp(12.,24.)));style.visuals.override_text_color=Some(Color32::from_rgb(218,216,199));ui.set_style(style);if p.options_tab==0{self.retail_video_options(ui,p);}else{p.settings_tab(ui);}});
+                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width((area.width()-16.).max(1.));let mut style=ui.style().as_ref().clone();style.text_styles.insert(egui::TextStyle::Body,FontId::proportional((canvas.height()/768.*16.).clamp(12.,24.)));style.visuals.override_text_color=Some(Color32::from_rgb(218,216,199));ui.set_style(style);if p.options_tab==0{self.retail_video_options(ui,p);}else{p.settings_tab(ui);}});
                 });
                 if self.dialog_button(ui,l,"btn_accept",place(canvas,l.dialog_anchor("btn_accept").unwrap()),&loc("ui_mm_apply",tr("Apply","Применить")),true,false){p.accept_settings();actions.push(Action::ApplySettings);}
                 if self.dialog_button(ui,l,"btn_cancel",place(canvas,l.dialog_anchor("btn_cancel").unwrap()),&loc("ui_mm_cancel",tr("Cancel","Отмена")),true,false){p.cancel_settings();}

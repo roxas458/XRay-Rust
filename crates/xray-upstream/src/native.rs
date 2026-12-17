@@ -320,8 +320,9 @@ impl Installation{
     pub fn font_texture(&self,font:&str)->Result<String,String>{
         use xrf_ltx_project::{LtxProject,LtxProjectOptions};
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
-        let config=project.system_ltx().map_err(err)?;
-        for section in [font,&format!("ui_font_{font}"),&format!("font_{font}")]{for key in ["texture","texture1024","texture1600","texture800"]{if let Some(t)=config.ltx.get_from(section,key){return Ok(t.trim().trim_matches('"').to_owned());}}}
+        if let Ok(config)=project.system_ltx(){
+            for section in [font,&format!("ui_font_{font}"),&format!("font_{font}")]{for key in ["texture","texture1024","texture1600","texture800"]{if let Some(t)=config.ltx.get_from(section,key){return Ok(t.trim().trim_matches('"').to_owned());}}}
+        }
         let config=project.config_path("fonts.ltx").and_then(|p|project.read_resolution(&p)).map_err(err)?;
         for section in [font,&format!("ui_font_{font}"),&format!("font_{font}")]{for key in ["texture","texture1024","texture1600","texture800"]{if let Some(t)=config.ltx.get_from(section,key){return Ok(t.trim().trim_matches('"').to_owned());}}}
         Err("font texture alias not found".into())
