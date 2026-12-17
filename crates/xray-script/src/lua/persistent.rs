@@ -54,6 +54,7 @@ struct GameObject{key:ObjectKey,context:Rc<RefCell<Context>>}
 impl UserData for GameObject{
     fn add_methods<'lua,M:UserDataMethods<'lua,Self>>(methods:&mut M){
         methods.add_method("id",|_,this,()|match this.key{
+            ObjectKey::Actor=>{let c=this.context.borrow();c.catalog.unique_root_actor().and_then(|id|c.catalog.record(id)).and_then(|r|r.packet_id).filter(|&id|c.catalog.packet(id)==c.catalog.unique_root_actor()).map(u32::from).ok_or_else(||runtime("actor packet ID unavailable"))},
             ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).map(|_|id).ok_or_else(||runtime("NPC no longer registered")),
             _=>Err(runtime("native object id unavailable")),
         });
@@ -67,7 +68,7 @@ impl UserData for GameObject{
         });
         methods.add_method("canonical_id",|_,this,()|{
             let c=this.context.borrow();
-            Ok(match this.key{ObjectKey::Npc(id)=>c.catalog.npc(id).map(|v|v.encoded()),_=>None})
+            Ok(match this.key{ObjectKey::Actor=>c.catalog.unique_root_actor().map(|v|v.encoded()),ObjectKey::Npc(id)=>c.catalog.npc(id).map(|v|v.encoded()),_=>None})
         });
         methods.add_method("registered",|_,this,()|{
             let c=this.context.borrow();Ok(match this.key{ObjectKey::Actor=>true,ObjectKey::Npc(id)=>c.npcs.contains_key(&id),ObjectKey::Story(id)=>c.objects.contains_key(&id)})
@@ -76,7 +77,7 @@ impl UserData for GameObject{
             let c=this.context.borrow();match this.key{ObjectKey::Actor=>Ok(true),ObjectKey::Npc(id)=>Ok(c.npcs.get(&id).is_some_and(|n|n.online)),ObjectKey::Story(_)=>Err(runtime("story record online status unavailable"))}
         });
         methods.add_method("section",|_,this,()|match this.key{
-            ObjectKey::Actor=>Ok("actor".to_owned()),
+            ObjectKey::Actor=>{let c=this.context.borrow();Ok(c.catalog.unique_root_actor().and_then(|id|c.catalog.record(id)).map(|r|r.section.clone()).unwrap_or_else(||"actor".to_owned()))},
             ObjectKey::Npc(id)=>this.context.borrow().npcs.get(&id).filter(|n|n.online).map(|n|n.section.clone()).ok_or_else(||runtime("NPC unavailable")),
             ObjectKey::Story(id)=>this.context.borrow().objects.get(&id).map(|o|o.section.clone()).ok_or_else(||runtime("story object unavailable")),
         });
@@ -440,6 +441,13 @@ pub fn literal_dependencies(bytes:&[u8])->Vec<String>{
 mod integration_tests{
     use super::*;
     #[test]fn literal_requires(){assert_eq!(literal_dependencies(b"-- require('fake')\nlocal x=require('one'); require \"two\"; local s=\"require('bad')\""),vec!["one","two"]);}
+    #[test]fn actor_handle_uses_authored_packet_and_canonical_id(){
+        use xray_game::objects::{Catalog,SpawnRow,Class};
+        let mut r=Runtime::default();
+        r.objects=std::sync::Arc::new(Catalog::from_rows([SpawnRow{index:9,packet_id:42,spawn_id:7,parent_packet:None,story_id:None,section:"actor".into(),name:"player".into(),class:Class::Actor}]).unwrap());
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() assert(db.actor:id()==42); assert(db.actor:canonical_id()==9); assert(db.actor:section()=='actor') end".to_vec()}],entry:"intro.start".into()};
+        let mut s=Story::default();let mut v=SessionVm::new().unwrap();v.load_program(&p,&s,&r,&[],[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&[],[0.;3]).unwrap();
+    }
     #[test]fn object_methods_and_update(){
         let p=Program{modules:vec![Source{name:"intro".into(),bytes:b"function start() end; function tick(dt) assert(dt>0); local p=db.actor:position(); assert(p.x==7); local o=alife():story_object(5); assert(o:section()=='test'); db.actor:give_info_portion('tick') end".to_vec()}],entry:"intro.start".into()};
         let mut r=Runtime::default();r.story_objects.insert(5,StoryObject{spawn_id:2,name:"test".into(),section:"test".into()});

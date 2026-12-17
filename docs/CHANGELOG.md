@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.72.0 — Native CActor & Original Game Initialization (condition and identity foundation)
+
+- Import authored actor condition coefficients, integrate weight-sensitive power and hysteresis into the existing player controller, honor actor inventory capacity and expose canonical/packet actor identity in Lua. Four new regression tests; build and retail validation pending. [Migration notes](actor-0720.md).
+
 ## 0.71.0 — Native Character Catalog & Original XML Compatibility
 
 - Shared per-installation Rust catalog for identities, visuals, dialogue lists and authored supplies. Normalize complete comments before character XML includes; recover unique root actor independently of its packet ID. Four regression fixtures added; build and retail validation pending. [Migration notes](characters-0710.md).

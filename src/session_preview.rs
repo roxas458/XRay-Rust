@@ -39,6 +39,12 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.story_npcs=data.simulation.story_npcs.clone();
         campaign.npc_bindings=data.npc_bindings;
         inv.validate_object_catalog(&mut data.objects)?;
+        if let Some(actor)=data.objects.unique_root_actor().and_then(|id|data.objects.record(id)){
+            match install.actor_condition(&actor.section){
+                Ok(profile)=>{session.player.set_condition_profile(profile);println!("XRAY_ACTOR_CONDITION: section={}; jump_speed={}; authored=true",actor.section,profile.jump_speed);},
+                Err(e)=>eprintln!("XRAY_ACTOR_CONDITION_FALLBACK: {e}"),
+            }
+        }else{eprintln!("XRAY_ACTOR_CONDITION_FALLBACK: no unique root actor");}
         campaign.objects=std::sync::Arc::new(data.objects);
         campaign.npc_dialogues=install.npc_dialogue_bindings(&data.npc_profiles);
         println!("XRAY_NPC_DIALOGUES: bound_npcs={}; dialogs={}; story_objects={}",campaign.npc_dialogues.by_npc.len(),campaign.npc_dialogues.dialogs.len(),campaign.story_objects.len());

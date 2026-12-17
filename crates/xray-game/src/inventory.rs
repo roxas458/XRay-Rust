@@ -157,6 +157,8 @@ impl Vitals{
     pub fn health(&self)->f32{self.health}
     pub fn stamina(&self)->f32{self.stamina}
     pub fn set_health(&mut self,value:f32)->Result<(),String>{if !value.is_finite(){return Err("invalid health".into());}self.health=value.clamp(0.,1.);Ok(())}
+    pub fn change_power(&mut self,delta:f32){if delta.is_finite(){self.stamina=(self.stamina+delta).clamp(0.,1.);}}
+    pub fn jump_with_cost(&mut self,cost:f32)->bool{if self.health<=0.||!cost.is_finite()||cost<0.||self.stamina<cost{return false;}self.change_power(-cost);true}
     pub fn can_sprint(&self)->bool{self.health>0.&&self.stamina>0.08}
     pub fn jump(&mut self)->bool{if self.health<=0.||self.stamina<0.15{return false;}self.stamina=(self.stamina-0.15).max(0.);true}
     pub fn step(&mut self,dt:f32,sprinting:bool){

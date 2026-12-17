@@ -311,6 +311,7 @@ impl State {
             for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right)]{
                 if self.held.contains(&key){direction+=axis;}
             }
+            if let Some(i)=self.inventory.as_ref(){session.player.set_carried_weight(i.inventory.mass(xray_game::inventory::Owner::Player),i.inventory.capacity());}
             session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight),crouch:self.held.contains(&KeyCode::ControlLeft)||self.held.contains(&KeyCode::ControlRight),jump:std::mem::take(&mut self.jump)});
             self.eye=Vec3::from_array(session.player.eye());
             if let Some(e)=self.environment.as_mut(){e.advance(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded);}

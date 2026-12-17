@@ -133,10 +133,12 @@ fn pose(feet:[f32;3],height:f32)->Isometry<Real>{Isometry::translation(feet[0],f
 
 #[derive(Clone,Copy,Debug,Default)]
 pub struct Input{pub move_x:f32,pub move_z:f32,pub sprint:bool,pub crouch:bool,pub jump:bool}
-pub struct Player{pub vitals:xray_game::inventory::Vitals,pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3]}
+pub struct Player{pub vitals:xray_game::inventory::Vitals,pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3],condition:Option<xray_game::actor::ConditionProfile>,condition_flags:xray_game::actor::ConditionFlags,carried_ratio:f32}
 impl Player{
-    pub fn new(feet:[f32;3])->Self{Self{vitals:Default::default(),feet,grounded:false,crouched:false,vertical:0.,spawn:feet}}
-    pub fn reset(&mut self){let vitals=self.vitals;*self=Self::new(self.spawn);self.vitals=vitals;}
+    pub fn new(feet:[f32;3])->Self{Self{vitals:Default::default(),feet,grounded:false,crouched:false,vertical:0.,spawn:feet,condition:None,condition_flags:Default::default(),carried_ratio:0.}}
+    pub fn reset(&mut self){let vitals=self.vitals;let condition=self.condition;let flags=self.condition_flags;let carried=self.carried_ratio;*self=Self::new(self.spawn);self.vitals=vitals;self.condition=condition;self.condition_flags=flags;self.carried_ratio=carried;}
+    pub fn set_condition_profile(&mut self,p:xray_game::actor::ConditionProfile){self.condition=Some(p);self.condition_flags=Default::default();self.condition_flags.update(p,self.vitals.stamina());}
+    pub fn set_carried_weight(&mut self,grams:u64,capacity:u64){self.carried_ratio=if capacity>0{(grams as f32/capacity as f32).clamp(0.,100.)}else{0.};}
     pub fn eye(&self)->[f32;3]{[self.feet[0],self.feet[1]+if self.crouched{1.02}else{1.62},self.feet[2]]}
     pub fn step(&mut self,world:&CollisionWorld,input:Input){
         if world.below_world(self.feet){self.reset();return;}
@@ -147,10 +149,18 @@ impl Player{
         let mut horizontal=vector![input.move_x,0.,input.move_z];
         if !horizontal.iter().all(|v|v.is_finite()){horizontal=Vector::zeros();}
         if horizontal.norm_squared()>1.{horizontal=horizontal.normalize();}
-        let sprinting=!self.crouched&&self.grounded&&input.sprint&&horizontal.norm_squared()>0.01&&self.vitals.can_sprint();
-        self.vitals.step(DT,sprinting);
+        if let Some(p)=self.condition{self.condition_flags.update(p,self.vitals.stamina());if self.condition_flags.cant_walk{horizontal=Vector::zeros();}}
+        let moving=horizontal.norm_squared()>0.01&&self.vitals.health()>0.;
+        let can_sprint=if self.condition.is_some(){self.vitals.health()>0.&&!self.condition_flags.cant_sprint}else{self.vitals.can_sprint()};
+        let sprinting=!self.crouched&&self.grounded&&input.sprint&&moving&&can_sprint;
+        if let Some(p)=self.condition{
+            if self.vitals.health()>0.{self.vitals.change_power(p.delta(DT,self.carried_ratio,moving,sprinting,sprinting));}
+        }else{self.vitals.step(DT,sprinting);}
         let speed=if self.vitals.health()<=0.{0.}else if self.crouched{1.5}else if sprinting{5.5}else{3.};
-        if input.jump&&self.grounded&&!self.crouched&&self.vitals.jump(){self.vertical=4.5;self.grounded=false;}
+        if input.jump&&self.grounded&&!self.crouched{
+            let jumped=if let Some(p)=self.condition{!self.condition_flags.cant_walk&&self.vitals.jump_with_cost(p.jump_cost(self.carried_ratio))}else{self.vitals.jump()};
+            if jumped{self.vertical=self.condition.map_or(4.5,|p|p.jump_speed);self.grounded=false;}
+        }
         self.vertical=(self.vertical-9.81*DT).max(-35.);
         let desired=horizontal*(speed*DT)+vector![0.,self.vertical*DT,0.];
         let controller=KinematicCharacterController{
@@ -289,6 +299,7 @@ impl Session{
         self.validate_pose(feet,health,stamina,crouched)?;
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;
         self.player.vertical=0.;self.player.grounded=false;self.player.crouched=crouched;
+        self.player.condition_flags=Default::default();if let Some(p)=self.player.condition{self.player.condition_flags.update(p,stamina);}
         self.accumulator=0.;self.pending_jump=false;Ok(())
     }
 }

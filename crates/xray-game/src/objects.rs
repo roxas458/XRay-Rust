@@ -126,6 +126,7 @@ impl Catalog{
         }Ok(())
     }
     pub fn validate_inventory(&self,inventory:&Inventory)->Result<(),String>{
+        if let Some(actor)=inventory.actor_object(){if self.unique_root_actor()!=Some(ObjectId::Placed(actor)){return Err("inventory actor differs from spawn registry".into());}}
         for h in inventory.holders(){
             let class=match h.kind{HolderKind::Container=>Class::Container,HolderKind::Trader=>Class::Trader};
             if !self.record(ObjectId::Placed(h.id)).is_some_and(|r|r.class==class&&r.authored_parent==Parent::Root){return Err(format!("holder {} differs from spawn registry",h.id));}

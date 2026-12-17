@@ -32,20 +32,22 @@ impl Installation{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let config=project.system_ltx().map_err(err)?;
         let get=|section:&str,key:&str|config.ltx.get_from(section,key);
-        let capacity=get("inventory","max_weight").and_then(grams).filter(|&v|v>0).map(u64::from).unwrap_or(50_000);
+        let actor_key=objects.unique_root_actor();
+        let actor_section=actor_key.and_then(|id|objects.record(id)).map(|r|r.section.as_str());
+        let capacity=actor_section.and_then(|s|get(s,"inv_max_weight")).and_then(grams).filter(|&v|v>0).or_else(||get("inventory","max_weight").and_then(grams).filter(|&v|v>0)).map(u64::from).unwrap_or(50_000);
         // Import balances where the packet actually provides them; no invented trader funds.
         let mut inventory=Inventory::new(capacity,0)?;
         use xray_game::objects::{ObjectId,Parent};
         let mut owners=BTreeMap::<ObjectId,Owner>::new();
         let mut actor_position=None;
-        let actor=objects.unique_root_actor();println!("XRAY_INVENTORY_ACTOR: root={actor:?}");
+        let actor=actor_key;println!("XRAY_INVENTORY_ACTOR: root={actor:?}");
         for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;let class=o.inherited.get_class();
             let key=ObjectId::Placed(i as u32);
             if objects.parent(key)!=Some(Parent::Root){continue;}
             let pos=[h.position.x,h.position.y,h.position.z];
             if class==AlifeClass::SeActor{
-                if actor==Some(key){actor_position=Some(pos);owners.insert(key,Owner::Player);inventory.set_actor_object(i as u32);if let Some(t)=o.inherited.get_trader(){inventory.set_initial_money(u64::from(t.money).min(1_000_000_000))?;}}
+                if actor==Some(key){actor_position=Some(pos);owners.insert(key,Owner::Player);inventory.set_actor_object(i as u32);if let Some(t)=o.inherited.get_trader(){inventory.set_initial_money(u64::from(t.money).min(1_000_000_000))?;}else if let Some(money)=get(&h.section,"money").and_then(|v|v.trim().parse::<u64>().ok()){inventory.set_initial_money(money)?;}}
                 continue;
             }
             if objects.packet(h.id)!=Some(key){continue;}
@@ -140,6 +142,15 @@ mod tests{
 }
 
 impl Installation{
+    /// Read the authored condition section for the registered actor, not a guessed NPC profile.
+    pub fn actor_condition(&self,section:&str)->Result<xray_game::actor::ConditionProfile,String>{
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let config=project.system_ltx().map_err(err)?;
+        let condition=config.ltx.get_from(section,"condition_sect").map(str::trim).filter(|v|!v.is_empty()).unwrap_or(section);
+        xray_game::actor::ConditionProfile::from_config(|key|{
+            config.ltx.get_from(if key=="jump_speed"{section}else{condition},key).map(str::to_owned)
+        })
+    }
     /// Original UI atlas coordinates only; independent of gameplay definitions.
     pub fn item_icon_cells(&self,sections:&[String])->Result<BTreeMap<String,[u32;4]>,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
