@@ -3,11 +3,12 @@ use egui::{Color32,RichText};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty,Loading}
 #[derive(Clone,Debug)]
-pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
-pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>}
-pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pda_tab:u8,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,loading:(0.,String::new())}}}
+pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Unequip(u16),Exchange{item:u32,holder:u32,incoming:bool},Choose(String),StartDialogue,Quit}
+pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>,pub description:String,pub buy:Option<u64>,pub sell:Option<u64>}
+pub struct Partner{pub id:u32,pub name:String,pub trader:bool,pub money:u64,pub weight:f32,pub capacity:f32,pub rows:Vec<Row>}
+pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>,pub partners:Vec<Partner>}
+pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pda_tab:u8,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,loading:(0.,String::new())}}}
 impl Panels{
     pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
@@ -23,6 +24,7 @@ impl Panels{
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
+        if self.screen==Screen::Inventory{if let Some(actions)=retail.and_then(|r|r.inventory_dialog(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Loading{
             egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
@@ -87,6 +89,7 @@ impl Panels{
                 },
                 Screen::Inventory=>{
                     ui.heading(tr("Inventory","Инвентарь"));ui.label(format!("{:.2}/{:.2} kg · {} RU",m.weight,m.capacity,m.money));
+                    self.partner_controls(ui,m,&mut a);self.partner_list(ui,m,&mut a);
                     self.order.retain(|id|m.rows.iter().any(|r|r.id==*id));
                     for row in &m.rows{if !self.order.contains(&row.id){self.order.push(row.id);}}
                     let dimensions=self.order.iter().filter_map(|id|m.rows.iter().find(|r|r.id==*id)).map(|row|{
@@ -121,7 +124,7 @@ impl Panels{
                         });
                         ui.vertical(|ui|{
                             if let Some(row)=m.rows.iter().find(|r|Some(r.id)==self.selected){
-                                ui.heading(&row.name);ui.label(format!("{:.2} kg",row.grams as f32/1000.));
+                                ui.heading(&row.name);ui.label(format!("{:.2} kg",row.grams as f32/1000.));if !row.description.is_empty(){ui.label(&row.description);}if let Some(price)=row.buy{ui.label(format!("{} RU",price));}
                                 if let Some(skin)=retail{skin.item_icon(ui,&row.section);}
                                 if ui.button(tr("Drop","Выбросить")).clicked(){a.push(Action::Drop(row.id));self.selected=None;}
                                 ui.horizontal_wrapped(|ui|{ui.label(tr("Quick selection","Быстрый выбор"));for slot in 0..crate::hud::QUICK_SLOTS{let active=self.quick.0[slot].as_deref()==Some(row.section.as_str());if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{self.quick.clear(slot);}else{self.quick.assign(slot,&row.section);}}}});
@@ -222,4 +225,36 @@ mod settings_051_tests{
     use super::*;
     #[test]fn cancel_restores_preferences(){let mut p=Panels::default();p.open_settings();p.settings.volume=0.1;p.graphics.fullscreen=true;assert_eq!(p.effective_settings().volume,0.65);p.cancel_settings();assert_eq!(p.settings.volume,0.65);assert!(!p.graphics.fullscreen);assert_eq!(p.screen,Screen::Main);}
     #[test]fn occupied_slot_requires_confirmation(){let mut p=Panels::default();p.open_save(false);p.save_name="Zaton".into();assert!(p.request_save(true).is_none());assert!(matches!(p.request_save(true),Some(Action::SaveNamed(0,n)) if n=="Zaton"));}
+}
+
+impl Panels{
+    pub(crate) fn partner_controls(&mut self,ui:&mut egui::Ui,m:&Model,actions:&mut Vec<Action>){
+        let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        if self.partner.is_some_and(|id|!m.partners.iter().any(|v|v.id==id)){self.partner=None;self.partner_selected=None;self.drag=None;}
+        let old=self.partner;
+        egui::ComboBox::from_id_source("nearby_inventory_holder").selected_text(self.partner.and_then(|id|m.partners.iter().find(|p|p.id==id)).map(|p|p.name.as_str()).unwrap_or(tr("Inventory only","Только инвентарь"))).show_ui(ui,|ui|{
+            ui.selectable_value(&mut self.partner,None,tr("Inventory only","Только инвентарь"));
+            for p in &m.partners{ui.selectable_value(&mut self.partner,Some(p.id),format!("{} · {}",if p.trader{tr("Trade","Торговля")}else{tr("Container","Контейнер")},p.name));}
+        });
+        if old!=self.partner{self.partner_selected=None;self.drag=None;}
+        if let Some(p)=m.partners.iter().find(|p|Some(p.id)==self.partner){
+            ui.label(format!("{:.2}/{:.2} kg · {} RU",p.weight,p.capacity,p.money));
+            if let Some(row)=m.rows.iter().find(|r|Some(r.id)==self.selected){
+                let label=if p.trader{format!("{} · {} RU",tr("Sell","Продать"),row.sell.unwrap_or(0))}else{tr("Store","Переложить").into()};
+                if ui.add_enabled(!p.trader||row.sell.is_some_and(|v|v<=p.money),egui::Button::new(label)).clicked(){actions.push(Action::Exchange{item:row.id,holder:p.id,incoming:false});}
+            }
+        }
+    }
+    pub(crate) fn partner_list(&mut self,ui:&mut egui::Ui,m:&Model,actions:&mut Vec<Action>){
+        let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        if let Some(p)=m.partners.iter().find(|p|Some(p.id)==self.partner){
+            egui::ScrollArea::vertical().id_source("partner_list").max_height(160.).show(ui,|ui|{for row in &p.rows{
+                let label=if p.trader{format!("{} · {} RU",row.name,row.buy.map_or("—".into(),|v|v.to_string()))}else{row.name.clone()};
+                if ui.selectable_label(self.partner_selected==Some(row.id),label).clicked(){self.partner_selected=Some(row.id);}
+            }});
+            if let Some(row)=p.rows.iter().find(|r|Some(r.id)==self.partner_selected){
+                if ui.add_enabled(!p.trader||row.buy.is_some_and(|v|v<=m.money),egui::Button::new(if p.trader{tr("Buy","Купить")}else{tr("Take","Забрать")})).clicked(){actions.push(Action::Exchange{item:row.id,holder:p.id,incoming:true});}
+            }
+        }
+    }
 }

@@ -20,13 +20,13 @@ fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 pub fn nearby(a:[f32;3],b:[f32;3])->bool{finite(a)&&finite(b)&&a.iter().zip(b).map(|(x,y)|(x-y).powi(2)).sum::<f32>()<=9.}
 #[derive(Clone)]
 pub struct Inventory{
-    definitions:BTreeMap<String,ItemDef>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
+    definitions:BTreeMap<String,ItemDef>,descriptions:BTreeMap<String,String>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
     equipped:BTreeMap<u16,Id>,capacity:u64,money:u64,events:VecDeque<Change>,
 }
 impl Inventory{
     pub fn new(capacity:u64,money:u64)->Result<Self,String>{
         if capacity==0||capacity>10_000_000||money>1_000_000_000{return Err("invalid inventory limits".into());}
-        Ok(Self{definitions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new()})
+        Ok(Self{definitions:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new()})
     }
     pub fn define(&mut self,mut d:ItemDef)->Result<(),String>{
         if d.section.is_empty()||d.section.len()>256||d.grams>1_000_000||d.slots.len()>32||self.definitions.len()>=32768||self.definitions.contains_key(&d.section){return Err("invalid or duplicate item definition".into());}
@@ -46,6 +46,8 @@ impl Inventory{
     pub fn holders(&self)->impl Iterator<Item=&Holder>{self.holders.values()}
     pub fn item(&self,id:Id)->Option<&Item>{self.items.get(&id)}
     pub fn definition(&self,section:&str)->Option<&ItemDef>{self.definitions.get(section)}
+    pub fn set_description(&mut self,section:&str,description:&str){if self.definitions.contains_key(section)&&description.len()<=4096{self.descriptions.insert(section.to_owned(),description.to_owned());}}
+    pub fn description(&self,section:&str)->Option<&str>{self.descriptions.get(section).map(String::as_str)}
     pub fn holder(&self,id:Id)->Option<&Holder>{self.holders.get(&id)}
     pub fn equipped(&self)->impl Iterator<Item=(u16,Id)>+'_ {self.equipped.iter().map(|(s,i)|(*s,*i))}
     pub fn money(&self)->u64{self.money}
@@ -89,13 +91,13 @@ impl Inventory{
         self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
     }
     pub fn unequip(&mut self,slot:u16)->bool{self.equipped.remove(&slot).is_some()}
+    pub fn quote(&self,id:Id,buy:bool)->Option<u64>{let base=u64::from(self.definition(&self.item(id)?.section)?.price?);if base==0{return None;}Some(if buy{base}else{(base/2).max(1)})}
     /// Preview prices use authored base cost, with no retail reputation multipliers.
     pub fn trade(&mut self,id:Id,trader:Id,buy:bool,observer:[f32;3])->Result<u64,String>{
         let item=self.items.get(&id).ok_or("unknown item")?;
         let h=self.holders.get(&trader).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown trader")?;
-        let base=u64::from(self.definitions[&item.section].price.ok_or("no authored base cost")?);
-        if base==0{return Err("item has no positive trade cost".into());}
-        let price=if buy{base}else{(base/2).max(1)};
+        let _=item;
+        let price=self.quote(id,buy).ok_or("item has no positive trade cost")?;
         let (from,to,player_money,trader_money)=if buy{
             (Owner::Trader(trader),Owner::Player,self.money.checked_sub(price).ok_or("insufficient player funds")?,h.money.checked_add(price).ok_or("trader balance overflow")?)
         }else{
@@ -104,6 +106,12 @@ impl Inventory{
         if player_money>1_000_000_000||trader_money>1_000_000_000{return Err("balance exceeds preview limit".into());}
         self.move_item(id,from,to,observer)?;
         self.money=player_money;self.holders.get_mut(&trader).unwrap().money=trader_money;Ok(price)
+    }
+    pub fn exchange(&mut self,id:Id,holder:Id,incoming:bool,observer:[f32;3])->Result<Option<u64>,String>{
+        match self.holder(holder).ok_or("unknown holder")?.kind{
+            HolderKind::Container=>{if incoming{self.take(id,holder,observer)?;}else{self.store(id,holder,observer)?;}Ok(None)},
+            HolderKind::Trader=>self.trade(id,holder,incoming,observer).map(Some),
+        }
     }
     pub fn drain(&mut self)->Vec<Change>{self.events.drain(..).collect()}
 }
@@ -132,6 +140,8 @@ mod tests{
         for (id,owner) in [(1,Owner::Ground),(2,Owner::Container(10)),(3,Owner::Trader(11)),(4,Owner::Ground)]{i.insert(Item{id,section:"sample".into(),owner,position:[0.;3]}).unwrap();}
         i
     }
+    #[test]fn exchange_preserves_ownership_and_funds_on_failure(){let mut i=sample();assert!(i.exchange(3,10,true,[0.;3]).is_err());assert!(i.exchange(3,11,true,[99.,0.,0.]).is_err());assert_eq!(i.money(),100);assert_eq!(i.item(3).unwrap().owner,Owner::Trader(11));assert_eq!(i.exchange(3,11,true,[0.;3]).unwrap(),Some(40));assert!(i.exchange(3,11,true,[0.;3]).is_err());assert_eq!(i.money(),60);}
+    #[test]fn exchange_container_clears_equipment(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.equip(1,2).unwrap();i.exchange(1,10,false,[0.;3]).unwrap();assert_eq!(i.equipped().count(),0);assert_eq!(i.exchange(1,10,true,[0.;3]).unwrap(),None);assert_eq!(i.money(),100);}
     #[test]fn no_duplicate_pickup(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();assert!(i.pickup(1,[0.;3]).is_err());assert_eq!(i.count("sample"),1);}
     #[test]fn capacity_atomic(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.take(2,10,[0.;3]).unwrap();assert!(i.pickup(4,[0.;3]).is_err());assert_eq!(i.item(4).unwrap().owner,Owner::Ground);}
     #[test]fn equipment_cleared_on_drop(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.equip(1,2).unwrap();i.drop_item(1,[1.,0.,0.]).unwrap();assert_eq!(i.equipped().count(),0);assert_eq!(i.item(1).unwrap().position,[1.,0.,0.]);}

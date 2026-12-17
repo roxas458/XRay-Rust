@@ -54,6 +54,7 @@ impl Installation{
                     price:get(&h.section,"cost").and_then(|s|s.trim().parse::<u32>().ok()),slots,
                     visual:o.inherited.get_visual().filter(|s|!s.is_empty()).or_else(||get(&h.section,"visual")).map(str::to_owned)};
                 if inventory.define(d).is_err(){unresolved+=1;continue;}
+                if let Some(desc)=get(&h.section,"description"){inventory.set_description(&h.section,desc);}
             }
             let position=[h.position.x,h.position.y,h.position.z];
             if inventory.insert(Item{id:i as u32,section:h.section.clone(),owner,position}).is_err(){unresolved+=1;}

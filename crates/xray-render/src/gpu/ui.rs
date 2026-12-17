@@ -127,12 +127,16 @@ impl GameUi{
     pub(super) fn notice(&mut self,message:String){if message.is_empty(){return;}while self.notices.len()>=4{self.notices.pop_front();}self.notices.push_back((std::time::Instant::now(),message.chars().take(160).collect()));}
     fn model(&self,s:&State)->Model{
         use xray_game::inventory::Owner;
-        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![]};};
+        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
-        let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(|v|{
-            let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone()})
-        }).collect();
+        let row=|v:&xray_game::inventory::Item|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:i.inventory.quote(v.id,true),sell:i.inventory.quote(v.id,false)})};
+        let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(&row).collect();
+        let partners=if self.panels.screen==xray_ui::panels::Screen::Inventory{ i.inventory.holders().filter(|h|xray_game::inventory::nearby(h.position,p.player.feet)).take(16).map(|h|{
+            let trader=h.kind==xray_game::inventory::HolderKind::Trader;
+            let owner=if trader{Owner::Trader(h.id)}else{Owner::Container(h.id)};
+            xray_ui::panels::Partner{id:h.id,name:text(&h.name),trader,money:h.money,weight:i.inventory.mass(owner) as f32/1000.,capacity:h.capacity as f32/1000.,rows:i.inventory.items().filter(|v|v.owner==owner).take(200).filter_map(&row).collect()}
+        }).collect()}else{vec![]};
         let phrase=self.current.as_ref().and_then(|id|self.active_dialog.as_ref()?.phrases.get(id));
         let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();
         let choices=if self.finished{Vec::new()}else{phrase.into_iter().flat_map(|p|&p.next).filter_map(|id|{
@@ -145,7 +149,7 @@ impl GameUi{
         let markers=i.inventory.holders().filter(|h|xray_ui::hud::marker_offset(p.player.feet,h.position,s.yaw,65.).is_some()).take(32).map(|h|h.position).collect();
         let notices=self.notices.iter().filter(|(at,_)|at.elapsed().as_secs_f32()<5.).map(|(_,n)|n.clone()).collect();
         Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
-            money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.dialogue_candidate(s).is_some(),markers,hint,notices}
+            money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.dialogue_candidate(s).is_some(),markers,hint,notices,partners}
     }
     pub(super) fn take_start(&mut self)->Option<StartRequest>{self.startup.take()}
     pub(super) fn set_loading(&mut self,fraction:f32,label:&str){self.panels.screen=xray_ui::panels::Screen::Loading;self.panels.loading=(fraction,label.to_owned());}
@@ -204,6 +208,8 @@ impl GameUi{
                 },
                 Action::Drop(id)=>{let feet=s.player.as_ref().unwrap().player.feet;let i=s.inventory.as_mut().unwrap();let r=i.drop_id(id,feet);i.refresh(&mut s.meshes,&s.queue);r},
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
+                Action::Unequip(slot)=>{s.inventory.as_mut().ok_or("no inventory").map(|i|{i.inventory.unequip(slot);})},
+                Action::Exchange{item,holder,incoming}=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.exchange(item,holder,incoming,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},_=>Err("no inventory session".into())}},
                 Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
                 Action::Quit=>{self.quit=true;Ok(())}
             };
