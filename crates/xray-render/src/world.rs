@@ -68,7 +68,7 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
         tex_bytes+=texture.rgba.len();
         meshes.push(Mesh{vertices,indices,material:Material{name,texture,mode}});
     }
-    let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default()};scene.bounds()?;
+    let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()};scene.bounds()?;
     println!("World batches: {}; texture bytes: {tex_bytes}; fallback materials: {missing}; downscaled materials: {resized}",scene.meshes.len());
     Ok((scene,missing))
 }

@@ -50,10 +50,10 @@ pub struct SurfaceProperties{pub clamped:bool,pub shadowless:bool,pub emission:u
 impl SurfaceProperties{
     pub fn emission_factor(self)->f32{match self.emission{1=>1.,2=>2.,_=>0.}}
 }
-pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties> }
+pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties>,pub lights:Vec<lighting::LocalLight> }
 impl Scene {
     pub fn estimated_bytes(&self)->usize{
-        self.meshes.iter().fold(self.normal_bytes(),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
+        self.meshes.iter().fold(self.normal_bytes().saturating_add(self.lights.len()*std::mem::size_of::<lighting::LocalLight>()),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
     }
     fn normal_bytes(&self)->usize{
         let mut seen=std::collections::BTreeSet::new();
@@ -65,7 +65,8 @@ impl Scene {
     pub fn bounds(&self) -> Result<([f32;3],f32),String> {
         if self.meshes.is_empty() || self.meshes.len()>4096 { return Err("invalid scene mesh count".into()); }
         let mut min=[f32::INFINITY;3]; let mut max=[f32::NEG_INFINITY;3];
-        let mut total=self.normal_bytes();
+        if self.lights.len()>lighting::MAX_LEVEL_LIGHTS||self.lights.iter().any(|l|!l.valid()){return Err("invalid local light list".into());}
+        let mut total=self.normal_bytes()+self.lights.len()*std::mem::size_of::<lighting::LocalLight>();
         for t in self.normal_maps.values(){t.validate()?;}
         for m in &self.meshes {
             m.validate()?;
@@ -78,7 +79,7 @@ impl Scene {
         Ok((center,radius.max(0.01)))
     }
     pub fn demo() -> Self {
-        Self { normal_maps:Default::default(),surface_properties:Default::default(),meshes:vec![Mesh { vertices:vec![
+        Self { normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),meshes:vec![Mesh { vertices:vec![
             Vertex{position:[-1.,-1.,0.],uv:[0.,1.],light:1.},Vertex{position:[1.,-1.,0.],uv:[1.,1.],light:1.},
             Vertex{position:[0.,1.,0.],uv:[0.5,0.],light:1.},Vertex{position:[0.,0.,1.],uv:[0.5,0.5],light:1.}],
             indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
@@ -92,13 +93,14 @@ mod tests {
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
     #[test] fn bad_texture(){assert!(Texture{width:u32::MAX,height:u32::MAX,rgba:vec![]}.validate().is_err());}
-    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default()}.bounds().is_err());}
+    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()}.bounds().is_err());}
     #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
 }
 
 pub mod world;
 pub mod normal;
 pub mod mip;
+pub mod lighting;
 
 #[cfg(test)]
 mod budget_tests{

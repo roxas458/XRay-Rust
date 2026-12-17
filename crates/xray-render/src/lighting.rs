@@ -1,0 +1,74 @@
+//! Bounded authored local lights, independent of GPU backend.
+//! A forward consumer currently uses these records; they can also feed a
+//! future deferred lighting pass without reinterpreting level assets.
+pub const MAX_LEVEL_LIGHTS:usize=4096;
+pub const ACTIVE_LIGHTS:usize=8;
+#[derive(Clone,Copy,Debug)]
+pub struct LocalLight{
+    pub position:[f32;3],pub color:[f32;3],pub range:f32,
+    pub direction:[f32;3],pub cone:Option<[f32;2]>,
+    pub attenuation:[f32;3],
+}
+impl LocalLight{
+    pub fn validated(mut self)->Option<Self>{
+        if !self.valid(){return None;}
+        self.color=self.color.map(|x|x.min(4.));
+        if self.cone.is_some(){
+            let len=self.direction.iter().map(|x|x*x).sum::<f32>().sqrt();
+            self.direction=self.direction.map(|x|x/len);
+        }else{self.direction=[0.,-1.,0.];}
+        Some(self)
+    }
+    pub fn valid(&self)->bool{
+        self.position.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)&&
+        self.color.iter().all(|v|v.is_finite()&&*v>=0.)&&self.color.iter().any(|v|*v>0.)&&
+        self.range.is_finite()&&(0.1..=300.).contains(&self.range)&&
+        self.attenuation.iter().all(|v|v.is_finite()&&(0.0..=10000.).contains(v))&&
+        self.cone.is_none_or(|[inner,outer]|inner.is_finite()&&outer.is_finite()&&inner>=0.&&outer>=inner&&outer>0.001&&outer<=std::f32::consts::PI&&
+            self.direction.iter().all(|v|v.is_finite()&&v.abs()<=10.)&&self.direction.iter().map(|v|v*v).sum::<f32>()>0.0001)
+    }
+    fn score(&self,eye:[f32;3])->f32{
+        let d=self.position.iter().zip(eye).map(|(a,b)|(a-b).powi(2)).sum::<f32>().sqrt();
+        let outside=(d-self.range).max(0.);
+        if outside>35.{return -1.;}
+        self.color.iter().copied().fold(0.,f32::max)/(1.+d/self.range+outside*0.2)
+    }
+    fn packed(&self)->[[f32;4];4]{
+        let [inner,outer]=self.cone.unwrap_or([0.,0.]);
+        [[self.position[0],self.position[1],self.position[2],self.range],
+        [self.color[0],self.color[1],self.color[2],if self.cone.is_some(){1.}else{0.}],
+        [self.direction[0],self.direction[1],self.direction[2],(outer*0.5).cos()],
+        [self.attenuation[0],self.attenuation[1],self.attenuation[2],(inner*0.5).cos()]]
+    }
+}
+/// Fixed uniform layout; unused entries have zero range. Select only nearby
+/// lights, with deterministic tie-breaking in original file order.
+pub fn select(lights:&[LocalLight],eye:[f32;3])->[[[f32;4];4];ACTIVE_LIGHTS]{
+    let mut selected=[(-1.0_f32,usize::MAX);ACTIVE_LIGHTS];
+    if eye.iter().all(|v|v.is_finite()){
+        for (i,l) in lights.iter().take(MAX_LEVEL_LIGHTS).enumerate(){
+            let score=l.score(eye);if score<=selected[ACTIVE_LIGHTS-1].0{continue;}
+            if let Some(j)=selected.iter().position(|v|score>v.0){
+                for k in (j+1..ACTIVE_LIGHTS).rev(){selected[k]=selected[k-1];}
+                selected[j]=(score,i);
+            }
+        }
+    }
+    std::array::from_fn(|i|lights.get(selected[i].1).map_or([[0.;4];4],LocalLight::packed))
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn light(x:f32)->LocalLight{LocalLight{position:[x,0.,0.],color:[1.;3],range:5.,direction:[0.,0.,1.],cone:None,attenuation:[1.,0.,0.]}}
+    #[test]fn nearby_light_selection_is_bounded(){
+        let lights=(0..20).map(|i|light(i as f32*10.)).collect::<Vec<_>>();
+        let p=select(&lights,[100.,0.,0.]);assert_eq!(p[0][0][0],100.);assert_eq!(p.len(),8);
+        assert!(select(&lights,[1000.,0.,0.]).iter().all(|v|v[0][3]==0.));
+    }
+    #[test]fn invalid_lights_and_cones_rejected(){
+        let mut l=light(0.);l.range=f32::NAN;assert!(l.validated().is_none());
+        let mut l=light(0.);l.cone=Some([1.,0.5]);assert!(l.validated().is_none());
+        let mut l=light(0.);l.cone=Some([0.3,1.]);l.direction=[0.,0.,2.];
+        assert_eq!(l.validated().unwrap().direction,[0.,0.,1.]);
+    }
+}

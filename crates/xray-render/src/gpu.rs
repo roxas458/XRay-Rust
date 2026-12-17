@@ -26,7 +26,7 @@ struct GpuMesh {
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
-    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup, atmosphere:wgpu::Buffer,
+    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
     shadow:shadow::Shadow,rain:rain::Rain,submitted:(usize,u64,u64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
@@ -58,9 +58,10 @@ impl State {
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let local_lights=device.create_buffer(&wgpu::BufferDescriptor{label:Some("local light uniform"),size:512,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
-            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
-        let camera_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&camera_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:atmosphere.as_entire_binding()}]});
+            wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None}]});
+        let camera_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&camera_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:camera.as_entire_binding()},wgpu::BindGroupEntry{binding:1,resource:atmosphere.as_entire_binding()},wgpu::BindGroupEntry{binding:2,resource:local_lights.as_entire_binding()}]});
         let material_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("material layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
@@ -156,7 +157,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,shadow,rain,submitted:(0,0,0),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,local_lights,lights:scene.lights,shadow,rain,submitted:(0,0,0),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -267,6 +268,8 @@ impl State {
         }
         env[2][3]=self.wind_time;
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&env));
+        let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
+        self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
         let mut enc=self.device.create_command_encoder(&Default::default());
@@ -329,7 +332,7 @@ pub struct DeferredLoader{
 enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
-    run_mode_inner(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+    run_mode_inner(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)

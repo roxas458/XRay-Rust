@@ -21,7 +21,8 @@ pub struct Surface {
     pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
 pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>> }
-pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats }
+pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
+pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats,pub lights:Vec<RetailLight> }
 
 fn level_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 80 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -46,6 +47,7 @@ impl Installation {
         let bytes=self.level_bytes(&format!("{base}\\level"))?;
         let level=LevelFile::read_from_bytes(bytes.clone()).map_err(err)?;
         let visuals=LevelFile::read_visuals_from_bytes(bytes).map_err(err)?.ok_or("no level visuals")?;
+        let lights=level.lights.as_ref().map(|chunk|chunk.lights.iter().filter(|l|matches!(l.kind,1|2)).take(4096).map(|l|RetailLight{position:[l.position.x,l.position.y,l.position.z],color:[l.diffuse.r,l.diffuse.g,l.diffuse.b],range:l.range,direction:[l.direction.x,l.direction.y,l.direction.z],cone:(l.kind==2).then_some([l.theta,l.phi]),attenuation:[l.attenuation_0,l.attenuation_1,l.attenuation_2]}).collect::<Vec<_>>()).unwrap_or_default();
         let shaders=level.shaders.ok_or("no level shader table")?;
         let geom=LevelGeomSource::open_from_bytes(self.level_bytes(&format!("{base}\\level.geom"))?).map_err(err)?;
         let mut stats=WorldStats{visuals:visuals.visuals.len(),drawable:visuals.count_drawable(),..Default::default()};
@@ -139,7 +141,7 @@ impl Installation {
             }
         }
         if meshes.is_empty(){return Err("no supported world geometry".into());}
-        Ok(World{meshes,surfaces,stats})
+        Ok(World{meshes,surfaces,stats,lights})
     }
 }
 #[cfg(test)]

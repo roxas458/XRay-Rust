@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default()};
+            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -522,6 +522,10 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            if std::env::var("XRAY_DISABLE_LOCAL_LIGHTS").as_deref()!=Ok("1"){
+                scene.lights=world.lights.iter().filter_map(|l|xray_rust::render::lighting::LocalLight{position:l.position,color:l.color,range:l.range,direction:l.direction,cone:l.cone,attenuation:l.attenuation}.validated()).collect();
+            }
+            println!("XRAY_LEVEL_LIGHTS: authored={}; accepted={}; spot={}",world.lights.len(),scene.lights.len(),scene.lights.iter().filter(|l|l.cone.is_some()).count());
             for mesh in &scene.meshes{
                 let key=&mesh.material.name;
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key);

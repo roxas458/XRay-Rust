@@ -22,7 +22,7 @@ pub(crate) fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:
 pub fn animation_scene(install:&Installation,parts:&[PreviewMesh])->Result<Scene,String>{
     let mut cache=BTreeMap::new();let mut bytes=0;
     let meshes=parts.iter().map(|p|mesh(install,p,None,&mut cache,&mut bytes)).collect::<Result<Vec<_>,_>>()?;
-    let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default()};scene.bounds()?;Ok(scene)
+    let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()};scene.bounds()?;Ok(scene)
 }
 pub fn populate(install:&Installation,level:&str,scene:&mut Scene,session:&mut Session)->Result<Vec<DoorPreview>,String>{
     populate_mode(install,level,scene,session,false)

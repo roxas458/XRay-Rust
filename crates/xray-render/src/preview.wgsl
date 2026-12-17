@@ -3,6 +3,28 @@ struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
 struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
+struct LocalLight { position_range:vec4<f32>, color_kind:vec4<f32>, direction_outer:vec4<f32>, attenuation_inner:vec4<f32>, }
+struct LocalLights { values:array<LocalLight,8>, }
+@group(0) @binding(2) var<uniform> lights:LocalLights;
+fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
+    var result=vec3<f32>(0.0);
+    for(var i=0u;i<8u;i+=1u){
+        let l=lights.values[i];let r=l.position_range.w;
+        let delta=l.position_range.xyz-p;let d2=dot(delta,delta);
+        if r>0.0 && d2<r*r {
+            let d=sqrt(max(d2,0.000001));let incoming=delta/d;
+            var cone=1.0;
+            if l.color_kind.w>0.5 {
+                let outer=l.direction_outer.w;let inner=max(outer+0.0001,l.attenuation_inner.w);
+                cone=smoothstep(outer,inner,dot(-incoming,l.direction_outer.xyz));
+            }
+            let fall=1.0-smoothstep(0.0,r,d);
+            let denom=max(dot(l.attenuation_inner.xyz,vec3<f32>(1.0,d,d2)),1.0);
+            result+=l.color_kind.rgb*abs(dot(n,incoming))*cone*fall*fall/denom;
+        }
+    }
+    return min(result,vec3<f32>(4.0));
+}
 @group(1) @binding(0) var color_tex: texture_2d<f32>;
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var<uniform> material: MaterialParams;
@@ -86,7 +108,8 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         let half_dir=half_vector/max(length(half_vector),0.0001);
         let highlight=gloss*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
         let direct=atmosphere.sun.rgb*(sun+highlight)*ao*ao*mix(0.18,1.0,visibility);
-        rgb=texel.rgb*max(indirect+direct,vec3<f32>(0.045));
+        let local=local_illumination(v.world_pos,normal);
+        rgb=texel.rgb*max(indirect+direct+local,vec3<f32>(0.045));
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     // Authored self-lit materials retain visible color in darkness. This
