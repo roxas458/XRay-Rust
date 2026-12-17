@@ -1,69 +1,90 @@
-//! Bounded local directional shadow map, with alpha-tested casters.
+//! Bounded concentric directional cascades and two ranked spotlight maps.
 use super::{Mat4,Vec3,GpuMesh,Vertex};
 pub(super) struct Shadow{
     pub layout:wgpu::BindGroupLayout,pub group:wgpu::BindGroup,
-    light_group:wgpu::BindGroup,uniform:wgpu::Buffer,view:wgpu::TextureView,_texture:wgpu::Texture,pipeline:wgpu::RenderPipeline,
-    spot_group:wgpu::BindGroup,spot_uniform:wgpu::Buffer,spot_view:wgpu::TextureView,_spot_texture:wgpu::Texture,spot_enabled:bool,previous_spot:std::cell::Cell<Option<[[f32;4];4]>>,
+    sun:ShadowArray,spot:ShadowArray,pipeline:wgpu::RenderPipeline,
+    spot_enabled:bool,cascades:bool,previous_spot:std::cell::Cell<Option<[[f32;4];4]>>,
+}
+const SUN_EXTENTS:[f32;3]=[30.,90.,240.];
+const SUN_BUDGETS:[u64;3]=[150_000,150_000,150_000];
+const SPOT_COUNT:usize=2;
+struct Layer{uniform:wgpu::Buffer,group:wgpu::BindGroup,view:wgpu::TextureView}
+struct ShadowArray{_texture:wgpu::Texture,view:wgpu::TextureView,uniform:wgpu::Buffer,layers:Vec<Layer>}
+impl ShadowArray{
+    fn new(device:&wgpu::Device,layout:&wgpu::BindGroupLayout,size:u32,count:u32)->Self{
+        let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("shadow array"),size:wgpu::Extent3d{width:size,height:size,depth_or_array_layers:count},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]});
+        let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2Array),..Default::default()});
+        let make_uniform=|size|device.create_buffer(&wgpu::BufferDescriptor{label:Some("shadow matrices"),size,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let uniform=make_uniform(80*u64::from(count));
+        let layers=(0..count).map(|i|{
+            let uniform=make_uniform(80);
+            let group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()}]});
+            let view=texture.create_view(&wgpu::TextureViewDescriptor{dimension:Some(wgpu::TextureViewDimension::D2),base_array_layer:i,array_layer_count:Some(1),..Default::default()});
+            Layer{uniform,group,view}
+        }).collect();
+        Self{_texture:texture,view,uniform,layers}
+    }
+    fn upload(&self,queue:&wgpu::Queue,index:usize,vp:Option<Mat4>,time:f32,tag:f32){
+        let mut data=[0f32;20];data[..16].copy_from_slice(&vp.unwrap_or(Mat4::IDENTITY).to_cols_array());data[16]=if vp.is_some(){1.}else{0.};data[17]=time;data[18]=tag;
+        queue.write_buffer(&self.layers[index].uniform,0,bytemuck::cast_slice(&data));
+        queue.write_buffer(&self.uniform,(index*80) as u64,bytemuck::cast_slice(&data));
+    }
 }
 impl Shadow{
     pub fn new(device:&wgpu::Device,materials:&wgpu::BindGroupLayout)->Self{
-        let size=1024;
-        let texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("local sun shadow"),size:wgpu::Extent3d{width:size,height:size,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]});
-        let view=texture.create_view(&Default::default());
-        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("sun matrix"),size:80,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let spot_enabled=std::env::var("XRAY_LOCAL_SHADOWS").as_deref()==Ok("1");
-        let spot_size=if spot_enabled{512}else{1};
-        let spot_texture=device.create_texture(&wgpu::TextureDescriptor{label:Some("spot depth"),size:wgpu::Extent3d{width:spot_size,height:spot_size,depth_or_array_layers:1},mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]});
-        let spot_view=spot_texture.create_view(&Default::default());
-        let spot_uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("spot matrix"),size:80,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let cascades=std::env::var("XRAY_CSM").as_deref()==Ok("1");
         let uniform_entry=wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None};
         let light_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shadow caster layout"),entries:&[uniform_entry.clone()]});
+        let sun=ShadowArray::new(device,&light_layout,1024,3);
+        let spot=ShadowArray::new(device,&light_layout,if spot_enabled{512}else{1},2);
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("shadow receiver layout"),entries:&[uniform_entry,
-            wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None},
+            wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2Array,multisampled:false},count:None},
             wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),count:None},
             wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
-            wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}]});
+            wgpu::BindGroupLayoutEntry{binding:4,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Depth,view_dimension:wgpu::TextureViewDimension::D2Array,multisampled:false},count:None}]});
         let sampler=device.create_sampler(&wgpu::SamplerDescriptor{compare:Some(wgpu::CompareFunction::LessEqual),mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
         let group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&layout,entries:&[
-            wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()},
-            wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&view)},
+            wgpu::BindGroupEntry{binding:0,resource:sun.uniform.as_entire_binding()},
+            wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&sun.view)},
             wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&sampler)},
-            wgpu::BindGroupEntry{binding:3,resource:spot_uniform.as_entire_binding()},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&spot_view)}]});
-        let spot_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&light_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:spot_uniform.as_entire_binding()}]});
-        let light_group=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&light_layout,entries:&[wgpu::BindGroupEntry{binding:0,resource:uniform.as_entire_binding()}]});
+            wgpu::BindGroupEntry{binding:3,resource:spot.uniform.as_entire_binding()},
+            wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&spot.view)}]});
         let pipeline_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&light_layout,materials],push_constant_ranges:&[]});
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("sun depth"),source:wgpu::ShaderSource::Wgsl(include_str!("shadow.wgsl").into())});
         let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("local sun depth"),layout:Some(&pipeline_layout),vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32]}]},
             fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[]}),primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
             depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:wgpu::DepthBiasState{constant:2,slope_scale:1.5,clamp:0.}}),multisample:Default::default(),multiview:None});
-        Self{layout,group,light_group,uniform,view,_texture:texture,pipeline,spot_group,spot_uniform,spot_view,_spot_texture:spot_texture,spot_enabled,previous_spot:std::cell::Cell::new(None)}
+        Self{layout,group,sun,spot,pipeline,spot_enabled,cascades,previous_spot:std::cell::Cell::new(None)}
     }
-    pub fn prepare(&self,queue:&wgpu::Queue,eye:Vec3,direction:Vec3,time:f32,enabled:bool)->Option<Mat4>{
+    pub fn prepare(&self,queue:&wgpu::Queue,eye:Vec3,direction:Vec3,time:f32,enabled:bool)->[Option<Mat4>;3]{
         let dir=direction.normalize_or_zero();
-        let active=enabled&&dir.length_squared()>0.5&&dir.y< -0.02;
-        let up=if dir.dot(Vec3::Y).abs()>0.95{Vec3::Z}else{Vec3::Y};
-        let vp=if active{
-            // Snap in the light's image plane, not unrelated world axes.
-            let center=snap_center(eye,dir,up);
-            Mat4::orthographic_lh(-60.,60.,-60.,60.,0.1,220.)*Mat4::look_at_lh(center-dir*100.,center,up)
-        }else{Mat4::IDENTITY};
-        let mut data=[0f32;20];data[..16].copy_from_slice(&vp.to_cols_array());data[16]=if active{1.}else{0.};data[17]=time;
-        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));active.then_some(vp)
+        let active=enabled&&eye.is_finite()&&dir.length_squared()>0.5&&dir.y< -0.02;
+        let result=std::array::from_fn(|i|{
+            let extent=if self.cascades{SUN_EXTENTS[i]}else{60.};
+            let vp=if active&&(self.cascades||i==0){Some(sun_projection(eye,dir,extent))}else{None};
+            self.sun.upload(queue,i,vp,time,extent);vp
+        });result
     }
-    pub fn prepare_spot(&self,queue:&wgpu::Queue,lights:&[[[f32;4];4];crate::lighting::ACTIVE_LIGHTS],time:f32)->Option<(Mat4,Vec3)>{
-        let chosen=if self.spot_enabled{choose_spot(lights,self.previous_spot.get())}else{None};
-        self.previous_spot.set(chosen.map(|i|lights[i]));
-        let candidate=chosen.and_then(|i|spot_projection(&lights[i]).map(|(vp,p)|(i,vp,p)));
-        let mut data=[0f32;20];let vp=candidate.map_or(Mat4::IDENTITY,|(_,vp,_)|vp);
-        data[..16].copy_from_slice(&vp.to_cols_array());data[16]=if candidate.is_some(){1.}else{0.};data[17]=time;data[18]=candidate.map_or(-1.,|(i,_,_)|i as f32);
-        queue.write_buffer(&self.spot_uniform,0,bytemuck::cast_slice(&data));candidate.map(|(_,vp,p)|(vp,p))
+    pub fn prepare_spot(&self,queue:&wgpu::Queue,lights:&[[[f32;4];4];crate::lighting::ACTIVE_LIGHTS],time:f32)->[Option<(Mat4,Vec3)>;SPOT_COUNT]{
+        let chosen=if self.spot_enabled{choose_spots(lights,self.previous_spot.get())}else{[None;SPOT_COUNT]};
+        self.previous_spot.set(chosen[0].map(|i|lights[i]));
+        std::array::from_fn(|slot|{
+            let candidate=chosen[slot].and_then(|i|spot_projection(&lights[i]).map(|(vp,p)|(i,vp,p)));
+            self.spot.upload(queue,slot,candidate.map(|(_,vp,_)|vp),time,candidate.map_or(-1.,|(i,_,_)|i as f32));
+            candidate.map(|(_,vp,p)|(vp,p))
+        })
     }
-    pub fn draw_spot(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],spot:Option<(Mat4,Vec3)>)->u64{
-        let (vp,eye)=spot.map_or((None,Vec3::ZERO),|(vp,p)|(Some(vp),p));
-        self.draw_depth(encoder,meshes,vp,eye,&self.spot_view,&self.spot_group,120_000)
+    pub fn draw_spot(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],spots:[Option<(Mat4,Vec3)>;SPOT_COUNT])->u64{
+        spots.into_iter().enumerate().map(|(i,spot)|{
+            let (vp,eye)=spot.map_or((None,Vec3::ZERO),|(vp,p)|(Some(vp),p));
+            let layer=&self.spot.layers[i];self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,60_000)
+        }).sum()
     }
-    pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vp:Option<Mat4>,eye:Vec3)->u64{
-        self.draw_depth(encoder,meshes,vp,eye,&self.view,&self.light_group,450_000)
+    pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vps:[Option<Mat4>;3],eye:Vec3)->u64{
+        vps.into_iter().enumerate().map(|(i,vp)|{
+            let layer=&self.sun.layers[i];self.draw_depth(encoder,meshes,vp,eye,&layer.view,&layer.group,if self.cascades{SUN_BUDGETS[i]}else{450_000})
+        }).sum()
     }
     fn draw_depth(&self,encoder:&mut wgpu::CommandEncoder,meshes:&[GpuMesh],vp:Option<Mat4>,eye:Vec3,view:&wgpu::TextureView,group:&wgpu::BindGroup,budget:u64)->u64{
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("light depth"),color_attachments:&[],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
@@ -89,6 +110,17 @@ fn choose_spot(lights:&[[[f32;4];4]],previous:Option<[[f32;4];4]>)->Option<usize
     if previous==Some(lights[first]){return Some(first);}
     ranked.take(2).find(|(_,l)|Some(**l)==previous).map(|(i,_)|i).or(Some(first))
 }
+fn choose_spots(lights:&[[[f32;4];4]],previous:Option<[[f32;4];4]>)->[Option<usize>;2]{
+    let first=choose_spot(lights,previous);
+    let second=lights.iter().enumerate().find(|(i,l)|Some(*i)!=first&&spot_projection(l).is_some()).map(|(i,_)|i);
+    [first,second]
+}
+fn sun_projection(eye:Vec3,dir:Vec3,extent:f32)->Mat4{
+    let up=if dir.dot(Vec3::Y).abs()>0.95{Vec3::Z}else{Vec3::Y};
+    let center=snap_extent(eye,dir,up,extent);
+    let distance=(extent*1.5).max(100.);
+    Mat4::orthographic_lh(-extent,extent,-extent,extent,0.1,distance*2.+extent)*Mat4::look_at_lh(center-dir*distance,center,up)
+}
 fn spot_projection(l:&[[f32;4];4])->Option<(Mat4,Vec3)>{
     if l[1][3]<0.5||l[0][3]<0.5||l[0][3]>120.{return None;}
     let p=Vec3::from_array([l[0][0],l[0][1],l[0][2]]);
@@ -98,9 +130,11 @@ fn spot_projection(l:&[[f32;4];4])->Option<(Mat4,Vec3)>{
     let up=if dir.dot(Vec3::Y).abs()>0.95{Vec3::Z}else{Vec3::Y};
     Some((Mat4::perspective_lh(fov,1.,0.08,l[0][3])*Mat4::look_at_lh(p,p+dir,up),p))
 }
-fn snap_center(eye:Vec3,dir:Vec3,up:Vec3)->Vec3{
+#[cfg(test)]
+fn snap_center(eye:Vec3,dir:Vec3,up:Vec3)->Vec3{snap_extent(eye,dir,up,60.)}
+fn snap_extent(eye:Vec3,dir:Vec3,up:Vec3,extent:f32)->Vec3{
     let right=up.cross(dir).normalize_or_zero();let vertical=dir.cross(right).normalize_or_zero();
-    let step=120./1024.;
+    let step=2.*extent/1024.;
     let x=eye.dot(right);let y=eye.dot(vertical);
     eye+right*((x/step).round()*step-x)+vertical*((y/step).round()*step-y)
 }
@@ -117,6 +151,20 @@ mod tests{
         let (vp,_)=spot_projection(&l).unwrap();let center=vp.project_point3(Vec3::Z*5.);
         assert!(center.x.abs()<0.001&&center.y.abs()<0.001&&center.z>0.&&center.z<1.);
         let mut point=l;point[1][3]=0.;assert!(spot_projection(&point).is_none());
+    }
+    #[test]fn two_spots_are_distinct_and_ranked(){
+        let a=[[0.,0.,0.,10.],[1.,1.,1.,1.],[0.,0.,1.,0.5],[1.,0.,0.,0.8]];
+        let mut b=a;b[0][0]=2.;let mut c=a;c[0][0]=3.;
+        assert_eq!(choose_spots(&[a,b,c],Some(c)),[Some(2),Some(0)]);
+        assert_eq!(choose_spots(&[a],None),[Some(0),None]);
+        assert_eq!(choose_spots(&[],None),[None,None]);
+    }
+    #[test]fn cascades_extend_coverage_and_keep_budget(){
+        let dir=Vec3::new(0.,-1.,1.).normalize();
+        let p=Vec3::X*100.;
+        assert!(sun_projection(Vec3::ZERO,dir,SUN_EXTENTS[0]).project_point3(p).x.abs()>1.);
+        assert!(sun_projection(Vec3::ZERO,dir,SUN_EXTENTS[2]).project_point3(p).x.abs()<1.);
+        assert_eq!(SUN_BUDGETS.iter().sum::<u64>(),450_000);
     }
     #[test]fn shadow_center_is_stable_under_subtexel_motion(){
         let dir=Vec3::new(0.,-1.,1.).normalize();let r=Vec3::Y.cross(dir).normalize();

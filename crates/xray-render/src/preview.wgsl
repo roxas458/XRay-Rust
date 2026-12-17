@@ -33,14 +33,35 @@ fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
 @group(1) @binding(4) var detail_tex:texture_2d<f32>;
 @group(1) @binding(5) var height_tex:texture_2d<f32>;
 struct ShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
-@group(2) @binding(0) var<uniform> shadow:ShadowParams;
-@group(2) @binding(1) var shadow_depth:texture_depth_2d;
+struct SunShadows { layers:array<ShadowParams,3>, }
+struct SpotShadows { layers:array<ShadowParams,2>, }
+@group(2) @binding(0) var<uniform> shadow:SunShadows;
+@group(2) @binding(1) var shadow_depth:texture_depth_2d_array;
 @group(2) @binding(2) var shadow_sampler:sampler_comparison;
-@group(2) @binding(3) var<uniform> spot_shadow:ShadowParams;
-@group(2) @binding(4) var spot_depth:texture_depth_2d;
+@group(2) @binding(3) var<uniform> spot_shadow:SpotShadows;
+@group(2) @binding(4) var spot_depth:texture_depth_2d_array;
+fn sun_visibility(p:vec3<f32>,slope:f32)->f32{
+    var visibility=1.0;
+    for(var i=2;i>=0;i-=1){
+        let layer=shadow.layers[i];
+        if layer.settings.x<0.5 {continue;}
+        let sc=layer.matrix*vec4<f32>(p,1.0);
+        let uv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
+        if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||sc.z<0.0||sc.z>1.0{continue;}
+        let bias=0.0008+0.002*(1.0-slope);
+        let sample_visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,uv,i,sc.z-bias);
+        let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+        visibility=mix(visibility,sample_visibility,smoothstep(0.0,0.08,edge));
+    }
+    return visibility;
+}
 fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
-    if spot_shadow.settings.x<0.5 || abs(f32(i)-spot_shadow.settings.z)>0.1 {return 1.0;}
-    let h=spot_shadow.matrix*vec4<f32>(p,1.0);
+    var slot=-1;
+    for(var j=0;j<2;j+=1){
+        if spot_shadow.layers[j].settings.x>0.5&&abs(f32(i)-spot_shadow.layers[j].settings.z)<0.1{slot=j;}
+    }
+    if slot<0{return 1.0;}
+    let h=spot_shadow.layers[slot].matrix*vec4<f32>(p,1.0);
     if h.w<=0.0 {return 1.0;}
     let c=h.xyz/h.w;let uv=vec2<f32>(c.x*0.5+0.5,0.5-c.y*0.5);
     if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||c.z<0.0||c.z>1.0{return 1.0;}
@@ -49,7 +70,7 @@ fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
     var visibility=0.0;
     for(var y=0u;y<2u;y+=1u){for(var x=0u;x<2u;x+=1u){
         let offset=(vec2<f32>(f32(x),f32(y))*2.0-vec2<f32>(1.0))*texel;
-        visibility+=textureSampleCompareLevel(spot_depth,shadow_sampler,uv+offset,c.z-bias);
+        visibility+=textureSampleCompareLevel(spot_depth,shadow_sampler,uv+offset,slot,c.z-bias);
     }}
     let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
     return mix(1.0,visibility*0.25,smoothstep(0.0,0.04,edge));
@@ -135,15 +156,7 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         // the same attenuation to both. This is not a dynamic shadow map.
         
         let indirect=atmosphere.ambient.rgb*(0.30+0.70*ao)*contact_ao;
-        var visibility=1.0;
-        let sc=shadow.matrix*vec4<f32>(position,1.0);
-        let suv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
-        if shadow.settings.x>0.5 && all(suv>=vec2<f32>(0.0)) && all(suv<=vec2<f32>(1.0)) && sc.z>=0.0 && sc.z<=1.0 {
-            let bias=0.0008+0.002*(1.0-sun);
-            let sample_visibility=textureSampleCompareLevel(shadow_depth,shadow_sampler,suv,sc.z-bias);
-            let edge=min(min(suv.x,1.0-suv.x),min(suv.y,1.0-suv.y));
-            visibility=mix(1.0,sample_visibility,smoothstep(0.0,0.08,edge));
-        }
+        let visibility=sun_visibility(position,sun);
         let to_eye=atmosphere.eye.xyz-position;
         let view_dir=to_eye/max(length(to_eye),0.0001);
         let half_vector=view_dir-normalize(atmosphere.direction.xyz);
