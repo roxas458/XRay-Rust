@@ -96,7 +96,7 @@ impl Binders{
         }
         // Snapshot reconciliation: offline release precedes new admissions.
         let desired=npcs.iter().filter(|n|n.online&&campaign.objects.npc(n.id).is_some()&&campaign.npc_bindings.contains_key(&n.id)).map(|n|(n.id,n)).collect::<BTreeMap<_,_>>();
-        self.declined.retain(|id,path|desired.contains_key(id)&&campaign.npc_bindings.get(id)==Some(path));
+        self.declined.retain(|id,path|desired.contains_key(id)&&campaign.npc_bindings.get(id).map(String::as_str)==Some(path.as_str()));
         let remove=self.live.iter().filter(|(id,b)|!desired.contains_key(*id)||campaign.npc_bindings.get(*id)!=Some(&b.path)).map(|(&id,_)|id).take(8).collect::<Vec<_>>();
         for id in remove{
             let b=self.live.remove(&id).unwrap();

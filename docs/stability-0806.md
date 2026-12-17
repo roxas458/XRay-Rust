@@ -7,7 +7,7 @@ Source-only stabilization; no compilation, Naga test, GPU execution or benchmark
 - Invalid portal apertures request unrestricted traversal fallback. Invalid vertices cannot produce misleading finite mesh bounds; degenerate frustum planes cannot prove containment.
 - Rank lights by their actual packed intensity; reject non-finite spotlight inputs before projection. Bound receiver bias and avoid redundant spot comparison at the exact map edge.
 - Bound weather blending, fog path length and Fresnel input; skip rain shadow lookup on dry/ineligible surfaces and distant SSR pixels.
-- Five new Rust regression fixtures cover invalid portal windows, invalid mesh bounds, degenerate frustum containment, light ranking and non-finite spot projection. Existing Naga validation includes all eleven WGSL shaders.
+- Five new Rust regression fixtures cover invalid portal windows, invalid mesh bounds, degenerate frustum containment, light ranking and non-finite spot projection. Existing Naga validation includes all ten WGSL shaders.
 
 ## Consolidated 0.81.0 validation
 Run existing manual Windows workflow, all shader tests, compare odd/even framebuffer dimensions, inspect water silhouettes and sky transitions, portal boundaries, shadow cascades and spot lights, compare CPU/GPU timing and draw counts. These changes do not establish retail rendering parity, actual FPS gains or full dynamic shadow optimization. No material layout or graphics dependency changes.

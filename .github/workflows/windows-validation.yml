@@ -2,6 +2,10 @@ name: Windows x64 validation
 
 on:
   workflow_dispatch:
+  # Release-specific trigger: ordinary source pushes still do not start builds.
+  push:
+    branches: [main]
+    paths: ['docs/stability-0810.md']
 
 permissions:
   contents: read

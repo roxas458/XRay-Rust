@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.0 — Full Engine Stability & Native Build Validation
+
+- Consolidated source review, consistent release metadata, cross-subsystem save-file round trip in the runtime smoke gate, and a release-specific Windows CI trigger. Windows build and retail test results are not established by this source commit. [Notes](stability-0810.md).
+
 ## 0.80.9 — Advanced Original UI, Save System & Runtime Stability
 
 - Validate saved story and NPC cross-references, preflight actor zone restoration, share animation restore rules, invalidate overwritten slot metadata, repair menu focus, PDA filtering and live HUD holder positions. Six new regression fixtures; consolidated validation pending. [Notes](stability-0809.md).

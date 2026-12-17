@@ -28,14 +28,32 @@ pub fn check()->Result<(),String>{
     campaign.grant_task(&mut story,"sample_task")?;
     let transitions=campaign.tick_tasks_with(&mut story,&mut inventory,|path,id,st|vm.task_status(path,id,st,&campaign,&[],[0.;3]))?;
     if transitions!=1||story.task("sample_task")!=Some(TaskState::Completed)||inventory.money()!=35{return Err("task status/reward integration mismatch".into());}
-    let saved_story=story.snapshot();let saved_inventory=inventory.snapshot();
+    // Exercise the same native format and validation path as the session UI.
+    // No original game data or user save is touched.
+    let save=xray_rust::ui::Save{
+        format:xray_rust::ui::FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,
+        health:1.,stamina:1.,time:0.,inventory:inventory.snapshot(),story:story.snapshot(),
+        campaign_timers:campaign.timer_snapshot(&story),npc_nodes:vec![],npc_logic:vec![],npc_game_timers:vec![],
+        npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],
+        settings:Default::default(),crouched:false,doors:vec![],
+    };
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+    let dir=std::env::temp_dir().join(format!("xray-runtime-{}-{nonce}",std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e|e.to_string())?;
+    let path=dir.join("integration.xrsave");
+    let result=save.write(&path).and_then(|_|xray_rust::ui::Save::read(&path));
+    let cleanup=std::fs::remove_dir_all(&dir);
+    let restored=result?;
+    cleanup.map_err(|e|e.to_string())?;
+    let saved_story=restored.story;let saved_inventory=restored.inventory;
     inventory.drop_item(item,[0.;3])?;
     if campaign.objects.inventory_parent(&inventory,item)?!=Parent::Root{return Err("runtime owner mismatch".into());}
     inventory.restore(&saved_inventory)?;story.restore(&saved_story)?;
     campaign.objects.validate_inventory(&inventory)?;
+    if !story.has("ready")||story.has("waiting")||!story.has("xrr.lua.started.intro.start"){return Err("saved story marker mismatch".into());}
     if campaign.objects.inventory_parent(&inventory,item)?!=Parent::Attached(ObjectId::Placed(3)){return Err("restored owner mismatch".into());}
     if campaign.tick_tasks(&mut story,&mut inventory)?!=0||inventory.money()!=35{return Err("reward replay on restore".into());}
-    println!("XRAY_INTEGRATION: canonical actor, inventory, Lua namespaces, info exclusions, task status, rewards and state restore passed");
+    println!("XRAY_INTEGRATION: canonical actor, inventory, Lua namespaces, info exclusions, task status, rewards and native save round trip passed");
     Ok(())
 }
 #[cfg(test)]
