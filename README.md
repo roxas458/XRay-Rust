@@ -326,3 +326,5 @@ Original material bump pairs resolved by XRF, linear normal/gloss decoding and d
 ## 0.43.0 — Native Dynamic Lighting & Advanced Material Runtime (experimental)
 
 Import authored point and spot lights from the compiled level; bounded local-light forward accumulation. See [runtime notes](docs/render-0430.md). Windows workflow remains dispatch-only.
+
+0.43.0 also adds bounded authored detail textures and shared model THM normal maps. Deferred shading and parallax remain pending.

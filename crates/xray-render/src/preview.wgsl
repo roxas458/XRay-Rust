@@ -29,6 +29,7 @@ fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
 @group(1) @binding(1) var color_sampler: sampler;
 @group(1) @binding(2) var<uniform> material: MaterialParams;
 @group(1) @binding(3) var normal_tex:texture_2d<f32>;
+@group(1) @binding(4) var detail_tex:texture_2d<f32>;
 struct ShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
 @group(2) @binding(0) var<uniform> shadow:ShadowParams;
 @group(2) @binding(1) var shadow_depth:texture_depth_2d;
@@ -62,7 +63,13 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     let uy=dpdy(v.uv);
     let n=cross(dx,dy);
     var normal=n/max(length(n),0.000001);
-    let texel=textureSample(color_tex,color_sampler,v.uv);
+    var texel=textureSample(color_tex,color_sampler,v.uv);
+    let scale=material.surface.z;
+    if scale>0.0 && v.depth<55.0 {
+        let detail=textureSampleGrad(detail_tex,color_sampler,v.uv*scale,ux*scale,uy*scale).rgb;
+        let fade=(1.0-smoothstep(15.0,55.0,v.depth))*0.65;
+        texel=vec4<f32>(texel.rgb*mix(vec3<f32>(1.0),clamp(detail*2.0,vec3<f32>(0.3),vec3<f32>(1.8)),fade),texel.a);
+    }
     var gloss=0.0;
     let det=ux.x*uy.y-ux.y*uy.x;
     if material.surface.x>0.5 && v.depth<90.0 && abs(det)>0.00000001 && length(n)>0.000001 {

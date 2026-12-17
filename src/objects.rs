@@ -22,12 +22,13 @@ pub(crate) fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:
 pub fn animation_scene(install:&Installation,parts:&[PreviewMesh])->Result<Scene,String>{
     let mut cache=BTreeMap::new();let mut bytes=0;
     let meshes=parts.iter().map(|p|mesh(install,p,None,&mut cache,&mut bytes)).collect::<Result<Vec<_>,_>>()?;
-    let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()};scene.bounds()?;Ok(scene)
+    let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default()};scene.bounds()?;Ok(scene)
 }
 pub fn populate(install:&Installation,level:&str,scene:&mut Scene,session:&mut Session)->Result<Vec<DoorPreview>,String>{
     populate_mode(install,level,scene,session,false)
 }
 pub fn populate_mode(install:&Installation,level:&str,scene:&mut Scene,session:&mut Session,unified:bool)->Result<Vec<DoorPreview>,String>{
+    let first_model=scene.meshes.len();
     let budget=scene.remaining_bytes().min(32*1024*1024);
     let mut report=install.load_entities(level)?;
     let center=session.player.feet;
@@ -67,7 +68,28 @@ pub fn populate_mode(install:&Installation,level:&str,scene:&mut Scene,session:&
         added_bytes+=cost;scene.meshes.extend(ms);added+=1;
         if e.kind==Kind::Npc{npcs+=1;}
     }
+    attach_model_normals(install,scene,first_model);
     scene.bounds()?;
     println!("XRAY_OBJECTS: loaded={added}; explicit_npcs={npcs}; proxies={proxies}; doors={}; skipped={failed}; global_spawn_count={}; unreadable_global={}; invalid={}",doors.len(),report.total,report.skipped,report.invalid);
     Ok(doors)
+}
+
+/// Share resolved model bump maps by normalized diffuse path. The small
+/// optional budget is separate from world materials and leaves mesh layout intact.
+pub(crate) fn attach_model_normals(install:&Installation,scene:&mut Scene,first:usize){
+    if std::env::var("XRAY_DISABLE_BUMP").as_deref()==Ok("1"){return;}
+    let limit=scene.remaining_bytes().min(4*1024*1024);let mut used=0usize;
+    let keys=scene.meshes.iter().skip(first).filter(|m|!m.material.mode.transparent()).map(|m|m.material.name.clone()).filter(|n|n.starts_with("textures/")).collect::<std::collections::BTreeSet<_>>();
+    let mut pairs=BTreeMap::<(String,String),Option<Arc<Texture>>>::new();let mut count=0;
+    let read=|p:&str|install.read(p,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)).map(|t|Texture{width:t.width,height:t.height,rgba:t.pixels});
+    for key in keys{
+        if scene.normal_maps.contains_key(&key)||used>=limit{continue;}
+        let Some(pair)=install.model_bump_pair(&key)else{continue;};
+        if !pairs.contains_key(&pair){
+            let t=read(&pair.0).and_then(|n|read(&pair.1).and_then(|e|xray_rust::render::normal::decode_pair(&n,&e))).and_then(|t|shrink(t,128)).ok().filter(|t|used+t.rgba.len()<=limit).map(Arc::new);
+            if let Some(t)=&t{used+=t.rgba.len();}pairs.insert(pair.clone(),t);
+        }
+        if let Some(t)=pairs.get(&pair).and_then(Option::as_ref){scene.normal_maps.insert(key,t.clone());count+=1;}
+    }
+    println!("XRAY_MODEL_NORMALS: surfaces={count}; bytes={used}; budget={limit}");
 }

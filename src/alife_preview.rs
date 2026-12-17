@@ -2,6 +2,7 @@ use xray_rust::{alife::{Simulation,distance},game::Motion,render::{Scene,Vertex,
 use std::{collections::BTreeMap,sync::Arc};
 
 pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
+    let first_model=scene.meshes.len();
     let budget=scene.remaining_bytes().min(24*1024*1024);
     let mut authored=std::collections::BTreeSet::new();
     for file in ["scripts\\state_mgr_animation_list.script","scripts\\state_mgr_animation_list_animpoint.script"]{
@@ -90,6 +91,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
         let first=scene.meshes.len();scene.meshes.extend(meshes);geometry_bytes+=cost;
         visuals.push(ActorVisual{agent:index,actor_id:a.seed.id,first,model:Arc::clone(model),key:path,elapsed:0.,motion:Motion::Idle,blend:Default::default()});
     }
+    crate::objects::attach_model_normals(install,scene,first_model);
     scene.bounds()?;
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);

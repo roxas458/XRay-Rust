@@ -50,14 +50,19 @@ pub struct SurfaceProperties{pub clamped:bool,pub shadowless:bool,pub emission:u
 impl SurfaceProperties{
     pub fn emission_factor(self)->f32{match self.emission{1=>1.,2=>2.,_=>0.}}
 }
-pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties>,pub lights:Vec<lighting::LocalLight> }
+pub struct DetailTexture{pub texture:std::sync::Arc<Texture>,pub scale:f32}
+pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties>,pub lights:Vec<lighting::LocalLight>,pub detail_maps:std::collections::BTreeMap<String,DetailTexture> }
 impl Scene {
     pub fn estimated_bytes(&self)->usize{
-        self.meshes.iter().fold(self.normal_bytes().saturating_add(self.lights.len()*std::mem::size_of::<lighting::LocalLight>()),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
+        self.meshes.iter().fold(self.normal_bytes().saturating_add(self.detail_bytes()).saturating_add(self.lights.len()*std::mem::size_of::<lighting::LocalLight>()),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
     }
     fn normal_bytes(&self)->usize{
         let mut seen=std::collections::BTreeSet::new();
         self.normal_maps.values().filter(|t|seen.insert(std::sync::Arc::as_ptr(t))).map(|t|t.rgba.len()).sum()
+    }
+    fn detail_bytes(&self)->usize{
+        let mut seen=std::collections::BTreeSet::new();
+        self.detail_maps.values().filter(|d|seen.insert(std::sync::Arc::as_ptr(&d.texture))).map(|d|d.texture.rgba.len()).sum()
     }
     pub fn remaining_bytes(&self)->usize{SCENE_BUDGET.saturating_sub(self.estimated_bytes())}
 }
@@ -66,8 +71,9 @@ impl Scene {
         if self.meshes.is_empty() || self.meshes.len()>4096 { return Err("invalid scene mesh count".into()); }
         let mut min=[f32::INFINITY;3]; let mut max=[f32::NEG_INFINITY;3];
         if self.lights.len()>lighting::MAX_LEVEL_LIGHTS||self.lights.iter().any(|l|!l.valid()){return Err("invalid local light list".into());}
-        let mut total=self.normal_bytes()+self.lights.len()*std::mem::size_of::<lighting::LocalLight>();
+        let mut total=self.normal_bytes()+self.detail_bytes()+self.lights.len()*std::mem::size_of::<lighting::LocalLight>();
         for t in self.normal_maps.values(){t.validate()?;}
+        for d in self.detail_maps.values(){d.texture.validate()?;if !d.scale.is_finite()||!(0.1..=128.).contains(&d.scale){return Err("invalid detail scale".into());}}
         for m in &self.meshes {
             m.validate()?;
             total=total.checked_add(m.vertices.len()*std::mem::size_of::<Vertex>()+m.indices.len()*4+m.material.texture.rgba.len()).ok_or("scene overflow")?;
@@ -79,7 +85,7 @@ impl Scene {
         Ok((center,radius.max(0.01)))
     }
     pub fn demo() -> Self {
-        Self { normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),meshes:vec![Mesh { vertices:vec![
+        Self { normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),meshes:vec![Mesh { vertices:vec![
             Vertex{position:[-1.,-1.,0.],uv:[0.,1.],light:1.},Vertex{position:[1.,-1.,0.],uv:[1.,1.],light:1.},
             Vertex{position:[0.,1.,0.],uv:[0.5,0.],light:1.},Vertex{position:[0.,0.,1.],uv:[0.5,0.5],light:1.}],
             indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
@@ -93,7 +99,7 @@ mod tests {
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
     #[test] fn bad_texture(){assert!(Texture{width:u32::MAX,height:u32::MAX,rgba:vec![]}.validate().is_err());}
-    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()}.bounds().is_err());}
+    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default()}.bounds().is_err());}
     #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
 }
 
@@ -106,6 +112,7 @@ pub mod lighting;
 mod budget_tests{
     use super::*;
     #[test]fn emission_factor_is_bounded(){for (mode,value) in [(0,0.),(1,1.),(2,2.),(255,0.)]{assert_eq!(SurfaceProperties{emission:mode,..Default::default()}.emission_factor(),value);}}
+    #[test]fn detail_budget_counts_shared_texture_once(){let mut s=Scene::demo();let t=std::sync::Arc::new(Texture::white());let before=s.estimated_bytes();for name in ["a","b"]{s.detail_maps.insert(name.into(),DetailTexture{texture:t.clone(),scale:4.});}assert_eq!(s.estimated_bytes(),before+4);s.detail_maps.get_mut("a").unwrap().scale=f32::NAN;assert!(s.bounds().is_err());}
     #[test]fn shared_normals_count_once(){let mut s=Scene::demo();let n=std::sync::Arc::new(crate::normal::flat());let b=s.estimated_bytes();s.normal_maps.insert("a".into(),n.clone());s.normal_maps.insert("b".into(),n);assert_eq!(s.estimated_bytes(),b+4);}
     #[test]fn remaining_scene_budget(){let s=Scene::demo();assert_eq!(s.estimated_bytes()+s.remaining_bytes(),SCENE_BUDGET);}
 }

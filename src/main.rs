@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new()};
+            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -554,6 +554,21 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_BUMP: surfaces={}; unique_pairs={}; bytes={used}; budget={normal_cap}",scene.normal_maps.len(),pairs.values().filter(|p|p.is_some()).count());
+            let detail_cap=scene.remaining_bytes().min(match quality{ xray_rust::render::world::Quality::Low=>4,xray_rust::render::world::Quality::Medium=>8,xray_rust::render::world::Quality::High=>12}*1024*1024);
+            let mut detail_used=0usize;let mut detail_cache=BTreeMap::<String,Option<std::sync::Arc<Texture>>>::new();
+            if std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){
+                for mesh in &scene.meshes{
+                    let key=&mesh.material.name;
+                    if mesh.material.mode.transparent(){continue;}
+                    let Some((path,scale))=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).and_then(|s|s.detail.as_ref())else{continue;};
+                    if !detail_cache.contains_key(path){
+                        let t=read(path).and_then(|t|shrink(t,quality.normal_side())).ok().filter(|t|detail_used+t.rgba.len()<=detail_cap).map(std::sync::Arc::new);
+                        if let Some(t)=&t{detail_used+=t.rgba.len();}detail_cache.insert(path.clone(),t);
+                    }
+                    if let Some(t)=detail_cache.get(path).and_then(Option::as_ref){scene.detail_maps.insert(key.clone(),xray_rust::render::DetailTexture{texture:t.clone(),scale:*scale});}
+                }
+            }
+            println!("XRAY_DETAIL_MAPS: surfaces={}; bytes={detail_used}; budget={detail_cap}",scene.detail_maps.len());
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
 
