@@ -12,7 +12,7 @@ pub struct UiConfig{
 }
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
-    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,
+    retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,dialogue_history:Vec<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,
 }
 pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>}
@@ -41,7 +41,7 @@ impl GameUi{
         let mut panels=Panels::default();panels.graphics=xray_ui::preferences::Graphics::from_environment();
         if let Ok(p)=xray_ui::preferences::read(&config.path){panels.settings=p.settings;panels.graphics=p.graphics;}
         for slot in 0..xray_ui::slots::SLOTS{if save_labels[slot].is_some(){if let Some(b)=xray_ui::slots::thumbnail(&config.path,slot){panels.thumbnails.insert(slot,context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],&b),egui::TextureOptions::LINEAR));}}}
-        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default()}
+        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default()}
     }
     pub(super) fn has_preferences(&self)->bool{xray_ui::preferences::read(&self.config.path).is_ok()}
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
@@ -84,7 +84,7 @@ impl GameUi{
         if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
-        self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
+        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
     }
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
         let (speaker,d)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;
@@ -95,7 +95,7 @@ impl GameUi{
         let npcs=s.live.as_ref().map(|l|xray_script::lua::snapshot(&l.sim)).unwrap_or_default();
         s.inventory.as_mut().ok_or("no story")?.dialogue_apply(&[&d.gate,&p.gate],&p.effects,speaker,&npcs,feet)?;
         self.current=Some(p.id.clone());self.finished=p.final_line||p.next.is_empty();
-        self.active_dialog=Some(d);self.speaker=Some(speaker);Ok(())
+        self.active_dialog=Some(d);self.speaker=Some(speaker);self.dialogue_history.clear();self.record_phrase();Ok(())
     }
     fn choose(&mut self,s:&mut State,id:&str)->Result<(),String>{
         if self.finished{return Err("dialogue finished".into());}
@@ -107,8 +107,9 @@ impl GameUi{
         let feet=s.player.as_ref().ok_or("no player")?.player.feet;
         let npcs=s.live.as_ref().map(|l|xray_script::lua::snapshot(&l.sim)).unwrap_or_default();
         s.inventory.as_mut().ok_or("no story")?.dialogue_apply(&[&next.gate],&next.effects,speaker,&npcs,feet)?;
-        self.current=Some(id.into());self.finished=next.final_line||next.next.is_empty();Ok(())
+        self.current=Some(id.into());self.finished=next.final_line||next.next.is_empty();self.record_phrase();Ok(())
     }
+    fn record_phrase(&mut self){if let Some(text)=self.current.as_ref().and_then(|id|self.active_dialog.as_ref()?.phrases.get(id)) .and_then(|p|p.text.as_ref()){if self.dialogue_history.len()>=64{self.dialogue_history.remove(0);}self.dialogue_history.push(text.clone());}}
     fn dialogue_candidate<'a>(&'a self,s:&'a State)->Option<(u32,&'a Dialog)>{
         let i=s.inventory.as_ref()?;
         let near=nearby_npcs(s);
@@ -127,7 +128,7 @@ impl GameUi{
     pub(super) fn notice(&mut self,message:String){if message.is_empty(){return;}while self.notices.len()>=4{self.notices.pop_front();}self.notices.push_back((std::time::Instant::now(),message.chars().take(160).collect()));}
     fn model(&self,s:&State)->Model{
         use xray_game::inventory::Owner;
-        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
+        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),speaker:String::new(),dialogue_history:vec![],choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
         let row=|v:&xray_game::inventory::Item|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:i.inventory.quote(v.id,true),sell:i.inventory.quote(v.id,false)})};
@@ -143,13 +144,19 @@ impl GameUi{
             let p=self.active_dialog.as_ref()?.phrases.get(id)?;
             i.gate_candidate(&p.gate).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
         }).collect()};
-        let tasks=i.story.tasks().take(256).map(|(key,state)|(text(i.campaign.tasks.get(key).map(|t|t.title.as_str()).unwrap_or(key)),match (self.panels.settings.language,state){(xray_ui::Language::Russian,xray_script::TaskState::Active)=>"Активно",(xray_ui::Language::Russian,xray_script::TaskState::Completed)=>"Выполнено",(xray_ui::Language::Russian,xray_script::TaskState::Failed)=>"Провалено",(_,xray_script::TaskState::Active)=>"Active",(_,xray_script::TaskState::Completed)=>"Completed",(_,xray_script::TaskState::Failed)=>"Failed"}.to_owned())).collect();
+        let tasks=i.story.tasks().take(256).map(|(key,state)|{
+            let meta=i.campaign.tasks.get(key);
+            let target=meta.and_then(|t|i.campaign.task_zone_target(&t.target));
+            xray_ui::pda::Task{id:key.to_owned(),title:text(meta.map(|t|t.title.as_str()).unwrap_or(key)),description:meta.filter(|t|!t.description.is_empty()).map(|t|text(&t.description)).unwrap_or_default(),state:match state{xray_script::TaskState::Active=>xray_ui::pda::TaskState::Active,xray_script::TaskState::Completed=>xray_ui::pda::TaskState::Completed,xray_script::TaskState::Failed=>xray_ui::pda::TaskState::Failed},target}
+        }).collect();
+        let speaker=self.speaker.map(|id|format!("NPC {id}")).unwrap_or_default();
+        let dialogue_history=self.dialogue_history.iter().map(|key|text(key)).collect();
         let lang=self.panels.settings.language;
         let hint=if let Some(item)=i.pick_candidate(p.player.feet){let name=i.inventory.definition(&item.section).map(|d|text(&d.name)).unwrap_or_else(||item.section.clone());format!("[F] {} {name}",lang.text("Pick up","Подобрать"))}else if s.doors.iter().any(|d|super::Vec3::from_array(p.player.feet).distance_squared(super::Vec3::from_array(d.center()))<=6.25){format!("[E] {}",lang.text("Door","Дверь"))}else{String::new()};
         let markers=i.inventory.holders().filter(|h|xray_ui::hud::marker_offset(p.player.feet,h.position,s.yaw,65.).is_some()).take(32).map(|h|h.position).collect();
         let notices=self.notices.iter().filter(|(at,_)|at.elapsed().as_secs_f32()<5.).map(|(_,n)|n.clone()).collect();
         Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
-            money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,choices,can_talk:self.dialogue_candidate(s).is_some(),markers,hint,notices,partners}
+            money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,speaker,dialogue_history,choices,can_talk:self.dialogue_candidate(s).is_some(),markers,hint,notices,partners}
     }
     pub(super) fn take_start(&mut self)->Option<StartRequest>{self.startup.take()}
     pub(super) fn set_loading(&mut self,fraction:f32,label:&str){self.panels.screen=xray_ui::panels::Screen::Loading;self.panels.loading=(fraction,label.to_owned());}
@@ -210,7 +217,7 @@ impl GameUi{
                 Action::Equip(id,slot)=>s.inventory.as_mut().unwrap().inventory.equip(id,slot),
                 Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
                 Action::Exchange{item,holder,incoming}=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.exchange(item,holder,incoming,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},_=>Err("no inventory session".into())}},
-                Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
+                Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
                 Action::Quit=>{self.quit=true;Ok(())}
             };
             self.panels.status=match result{Ok(())=>self.panels.settings.language.text("Done","Готово").into(),Err(e)=>e};

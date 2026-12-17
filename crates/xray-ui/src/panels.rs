@@ -6,9 +6,9 @@ pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Diffic
 pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Unequip(u16),Exchange{item:u32,holder:u32,incoming:bool},Choose(String),StartDialogue,Quit}
 pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>,pub description:String,pub buy:Option<u64>,pub sell:Option<u64>}
 pub struct Partner{pub id:u32,pub name:String,pub trader:bool,pub money:u64,pub weight:f32,pub capacity:f32,pub rows:Vec<Row>}
-pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>,pub partners:Vec<Partner>}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pda_tab:u8,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,loading:(0.,String::new())}}}
+pub struct Model{pub tasks:Vec<crate::pda::Task>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub speaker:String,pub dialogue_history:Vec<String>,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>,pub partners:Vec<Partner>}
+pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:0,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
 impl Panels{
     pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
@@ -25,6 +25,7 @@ impl Panels{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
         if self.screen==Screen::Inventory{if let Some(actions)=retail.and_then(|r|r.inventory_dialog(ctx,self,m,strings)){return actions;}}
+        if matches!(self.screen,Screen::Pda|Screen::Dialogue){if let Some(actions)=retail.and_then(|r|r.story_dialog(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Loading{
             egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
@@ -158,17 +159,17 @@ impl Panels{
                     if ui.button(tr("Back to game","Вернуться в игру")).clicked(){self.screen=Screen::Game;}
                 },
                 Screen::Dialogue=>{
-                    ui.heading(tr("Dialogue","Диалог"));egui::Frame::group(ui.style()).show(ui,|ui|{ui.label(&m.line);});
+                    ui.heading(tr("Dialogue","Диалог"));self.dialogue_log(ui,m,260.);
                     for (id,line) in &m.choices{if ui.button(line).clicked(){a.push(Action::Choose(id.clone()));}}
                     if m.choices.is_empty(){ui.label(tr("No supported choices","Нет доступных поддерживаемых реплик"));}
                     if ui.button(tr("Close","Закрыть")).clicked(){self.screen=Screen::Game;}
                 },
                 Screen::Pda=>{
-                    ui.heading("PDA");ui.horizontal(|ui|{ui.selectable_value(&mut self.pda_tab,0,tr("Tasks","Задания"));ui.selectable_value(&mut self.pda_tab,1,tr("Map","Карта"));});if self.pda_tab==1{if let Some(skin)=retail{skin.map(ui,m,egui::vec2(520.,380.));}}ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
+                    ui.heading("PDA");ui.horizontal(|ui|{ui.selectable_value(&mut self.pda_tab,0,tr("Tasks","Задания"));ui.selectable_value(&mut self.pda_tab,1,tr("Map","Карта"));});if self.pda_tab==1{if let Some(skin)=retail{skin.pda_map(ui,m,self,egui::vec2(520.,380.));}}ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
                     if self.pda_tab==0{ui.separator();ui.heading(tr("Task journal","Журнал заданий"));
                     egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{
                         if m.tasks.is_empty(){ui.label(tr("No active or recorded tasks","Нет зарегистрированных заданий"));}
-                        for (name,state) in &m.tasks{ui.horizontal_wrapped(|ui|{ui.label(name);ui.label(state);});ui.separator();}
+                        self.task_journal(ui,m);
                     });}
                     if ui.button(tr("Back to game","Вернуться в игру")).clicked(){self.screen=Screen::Game;}
                 },
@@ -256,5 +257,26 @@ impl Panels{
                 if ui.add_enabled(!p.trader||row.buy.is_some_and(|v|v<=m.money),egui::Button::new(if p.trader{tr("Buy","Купить")}else{tr("Take","Забрать")})).clicked(){actions.push(Action::Exchange{item:row.id,holder:p.id,incoming:true});}
             }
         }
+    }
+}
+
+impl Panels{
+    pub(crate) fn task_journal(&mut self,ui:&mut egui::Ui,m:&Model){
+        let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        ui.horizontal_wrapped(|ui|{for (id,en,ru) in [(0,"All","Все"),(1,"Active","Активные"),(2,"Completed","Выполненные"),(3,"Failed","Проваленные")]{ui.selectable_value(&mut self.task_filter,id,tr(en,ru));}});
+        for task in m.tasks.iter().filter(|t|self.task_filter==0||self.task_filter==t.state as u8+1){
+            if ui.selectable_label(self.task_selected.as_deref()==Some(task.id.as_str()),format!("{} · {}",task.title,task.state.label(lang))).clicked(){self.task_selected=Some(task.id.clone());}
+        }
+        if let Some(task)=m.tasks.iter().find(|t|self.task_selected.as_deref()==Some(t.id.as_str())){
+            ui.separator();ui.heading(&task.title);ui.label(&task.description);
+            if task.target.is_some()&&ui.button(tr("Show on map","Показать на карте")).clicked(){self.pda_tab=1;self.global_map=false;self.map_view.pending=task.target;}
+        }
+    }
+    pub(crate) fn dialogue_log(&self,ui:&mut egui::Ui,m:&Model,height:f32){
+        egui::ScrollArea::vertical().id_source("dialogue_history").max_height(height.max(1.)).stick_to_bottom(true).show(ui,|ui|{
+            if !m.speaker.is_empty(){ui.heading(&m.speaker);}
+            for line in &m.dialogue_history{ui.label(line);ui.separator();}
+            if m.dialogue_history.is_empty(){ui.label(&m.line);}
+        });
     }
 }

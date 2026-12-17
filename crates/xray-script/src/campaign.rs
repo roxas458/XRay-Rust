@@ -356,3 +356,17 @@ mod timer_save_tests{
         bad.states[0].2=0.25;bad.states[0].1="unknown".into();assert!(r.restore_timers(&s,&bad).is_err());
     }
 }
+
+impl Runtime{
+    /// Resolve only exact, valid local zone targets. Never guess coordinates.
+    pub fn task_zone_target(&self,target:&str)->Option<[f32;3]>{
+        let zone=self.zones.get(target)?;
+        if !zone.valid(){return None;}
+        match zone.volumes.first()?{Volume::Sphere{center,..}|Volume::Box{center,..}=>Some(*center)}
+    }
+}
+#[cfg(test)]
+mod task_target_tests{
+    use super::*;
+    #[test]fn target_requires_known_valid_zone(){let mut r=Runtime::default();assert_eq!(r.task_zone_target("missing"),None);r.zones.insert("target".into(),Zone{volumes:vec![Volume::Sphere{center:[1.,2.,3.],radius:2.}]});assert_eq!(r.task_zone_target("target"),Some([1.,2.,3.]));assert_eq!(r.task_zone_target("other"),None);}
+}
