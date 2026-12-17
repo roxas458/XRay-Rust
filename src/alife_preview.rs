@@ -38,7 +38,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     let mut motion_cache=xray_rust::upstream::native::entities::MotionBankCache::default();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
     let mut missing_visual=0;let mut missing_model=0;let mut missing_idle=0usize;let mut baked_clips=0;let mut skeletal_models=0;let mut skeletal_clips=0;let mut legacy_models=0;let mut rig_bytes=0usize;
-    let total=preferred.len().max(1);let mut model_count=0usize;
+    let total=preferred.len().min(24).max(1);let mut model_count=0usize;
     for (ordinal,index) in preferred.into_iter().enumerate(){if visuals.len()>=24{break;}
         let a=&sim.agents[index];
         let reference=a.seed.visual.as_deref().or(fallback);
@@ -46,11 +46,18 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
         let Some(path)=agent_models[index].clone() else{missing_model+=1;continue;};
         if !models.contains_key(&path){
             model_count+=1;let started=std::time::Instant::now();
-            let label=format!("NPC model {model_count}: {path}");progress(0.66+0.019*(ordinal as f32/total as f32),&label);
+            let label=format!("NPC model {model_count}: {path}");progress(0.66+0.019*((ordinal.min(total) as f32)/total as f32),&label);
+            let model_budget=npc_model_budget(frame_bytes,visuals.len());
             let value=(||{
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();
                 let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
-                let mut named_requests=names.iter().take(16).cloned().collect::<Vec<_>>();
+                let active=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).filter_map(|(i,_)|{
+                    let id=sim.agents[i].seed.id;
+                    let state=sim.active_scheme(id)?;
+                    sim.animation_for_state(id,state).map(|(n,_)|n.to_owned())
+                }).collect::<std::collections::BTreeSet<_>>();
+                let mut named_requests=active.iter().take(16).cloned().collect::<Vec<_>>();
+                for name in &names{if named_requests.len()<16&&!named_requests.contains(name){named_requests.push(name.clone());}}
                 for name in &names{
                     let mut exits=xray_rust::alife::animation::exit_candidates(name);
                     exits.sort_by_key(|n|!authored.contains(n));
@@ -66,8 +73,17 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
                     }
                 }
                 let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(named_requests.iter().cloned()).collect::<Vec<_>>();
-                let (parts,asset)=match install.skeletal_model_with_meshes_cached(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes),&mut motion_cache){
-                    Ok((parts,asset))=>(parts,Some(asset)),Err(_)=>(install.object_meshes(&path).ok()?,None),
+                let (parts,asset,legacy)=match install.skeletal_model_with_meshes_cached(&path,&requested,model_budget,&mut motion_cache){
+                    Ok((parts,asset))=>(parts,Some(asset),Vec::new()),
+                    Err(e)=>{
+                        println!("XRAY_NPC_SKELETAL_FALLBACK: model={path}; reason={e}; budget={model_budget}");
+                        let primary=requested.iter().take(3).cloned().chain(active.iter().take(5).cloned()).collect::<Vec<_>>();
+                        println!("XRAY_NPC_LEGACY_DEFERRED: model={path}; secondary={}",requested.len().saturating_sub(primary.len()));
+                        match install.npc_legacy_batch(&path,&primary,model_budget,&mut motion_cache){
+                            Ok((parts,clips))=>(parts,None,clips),
+                            Err(e)=>{println!("XRAY_NPC_LEGACY_SKIP: model={path}; reason={e}");(install.object_meshes(&path).ok()?,None,Vec::new())}
+                        }
+                    },
                 };
                 let count:usize=parts.iter().map(|p|p.positions.len()).sum();
                 if count==0||count>100_000{return None;}
@@ -77,22 +93,12 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
                     for (key,(bones,seconds)) in asset.clips{baked_clips+=1;let clip=Clip{frames:Vec::new(),bones:Some(bones),seconds};match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}}
                     return Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:Some(asset.rig),masks:asset.masks,metadata:asset.metadata})));
                 }
-                for (i,name) in ["auto-idle","auto-walk","auto-run"].iter().enumerate(){
-                    if frame_bytes>=32*1024*1024{break;}
-                    let Ok(animation)=install.animate_budgeted(&path,name,(32usize*1024*1024).saturating_sub(frame_bytes),&mut motion_cache) else{continue;};
-                    if animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
+                for (key,animation) in legacy{
                     let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
-                    if frame_bytes+bytes>32*1024*1024{continue;}
+                    if frame_bytes.saturating_add(bytes)>32*1024*1024{continue;}
                     frame_bytes+=bytes;baked_clips+=1;
-                    clips[i]=Some(Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
-                }
-                for name in named_requests{
-                    if frame_bytes>=32*1024*1024{break;}
-                    let Ok(animation)=install.animate_budgeted(&path,&name,(32usize*1024*1024).saturating_sub(frame_bytes),&mut motion_cache)else{continue;};
-                    if animation.name!=name||animation.meshes.len()!=parts.len()||animation.meshes.iter().zip(&parts).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){continue;}
-                    let bytes=animation.frames.len().saturating_mul(count).saturating_mul(12);
-                    if frame_bytes+bytes>32*1024*1024{continue;}
-                    frame_bytes+=bytes;baked_clips+=1;named.insert(name,Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
+                    let clip=Clip{frames:animation.frames,bones:None,seconds:animation.seconds};
+                    match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}
                 }
                 legacy_models+=1;
                 Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:None,masks:Default::default(),metadata:Default::default()})))
@@ -147,4 +153,18 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     println!("XRAY_NPC_VISUAL_COVERAGE: agents_without_loaded_model_slot={unresolved_slots}");
     let agent_models=sim.agents.iter().zip(agent_models).filter_map(|(a,key)|key.map(|k|(a.seed.id,k))).collect();
     Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default(),pending_channels:Default::default()})
+}
+
+fn npc_model_budget(used:usize,slots:usize)->usize{
+    (32usize*1024*1024).saturating_sub(used)/24usize.saturating_sub(slots).max(1)
+}
+#[cfg(test)]mod npc_loading_tests{
+    use super::*;
+    #[test]fn per_model_budget_preserves_remaining_slots(){
+        let total=32*1024*1024;let first=npc_model_budget(0,0);
+        assert!(first>0&&first<2*1024*1024);
+        assert_eq!(npc_model_budget(first,1),(total-first)/23);
+        assert_eq!(npc_model_budget(total,23),0);
+        assert_eq!(npc_model_budget(total-1024,23),1024);
+    }
 }

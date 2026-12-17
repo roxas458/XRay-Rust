@@ -18,13 +18,15 @@ impl MotionBankCache{
         if let Some(i)=self.rows.iter().position(|(key,_,_)|key==asset){
             let row=self.rows.remove(i)?;let result=(row.1,row.2.clone());self.rows.push_back(row);self.hits+=1;return Some(result);
         }
+        let start=std::time::Instant::now();
         let raw=install.search.read_asset(asset).ok()?;let size=raw.len();
         if size>MAX_RESOURCE{return None;}
         self.reads+=1;
         let bank=std::sync::Arc::new(xrf_omf::OmfFile::read_from_bytes(raw).ok()?);
-        const LIMIT:usize=32*1024*1024;
+        println!("XRAY_OMF_READ: bytes={size}; ms={}",start.elapsed().as_millis());
+        const LIMIT:usize=64*1024*1024;
         if size<=LIMIT{
-            while self.rows.len()>=8||self.bytes.saturating_add(size)>LIMIT{
+            while self.rows.len()>=16||self.bytes.saturating_add(size)>LIMIT{
                 let Some((_,n,_))=self.rows.pop_front()else{break;};self.bytes-=n;
             }
             self.rows.push_back((asset.clone(),size,bank.clone()));self.bytes+=size;
@@ -104,48 +106,88 @@ impl Installation{
         self.animate_budgeted(path,name,MAX_RESOURCE,&mut MotionBankCache::default())
     }
     pub fn animate_budgeted(&self,path:&str,name:&str,budget:usize,cache:&mut MotionBankCache)->Result<AnimatedModel,String>{
+        let (meshes,mut rows)=self.legacy_batch(path,&[name.to_owned()],budget,cache,false)?;
+        let (_,clip)=rows.pop().ok_or("no supported motion")?;
+        let clip=clip?;
+        Ok(AnimatedModel{meshes,frames:clip.frames,seconds:clip.seconds,name:clip.name})
+    }
+    /// Prepare all startup fallback clips from one OGF and one resolved bank set.
+    /// Secondary authored variants are not baked here; a runtime loader is future work.
+    pub fn npc_legacy_batch(&self,path:&str,requested:&[String],budget:usize,cache:&mut MotionBankCache)->Result<(Vec<PreviewMesh>,Vec<(String,LegacyClip)>),String>{
+        let (meshes,rows)=self.legacy_batch(path,requested,budget.min(768*1024),cache,true)?;
+        Ok((meshes,rows.into_iter().filter_map(|(key,clip)|clip.ok().map(|c|(key,c))).collect()))
+    }
+    fn legacy_batch(&self,path:&str,requested:&[String],budget:usize,cache:&mut MotionBankCache,npc:bool)->Result<(Vec<PreviewMesh>,Vec<(String,Result<LegacyClip,String>)>),String>{
+        let start=std::time::Instant::now();
         let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
         let package=VisualPacker::pack(&ogf);
-        let motions=VisualMotions::of(&ogf).ok_or("model has no complete skeleton")?;
-        let deps=VisualDependencies::resolve(&package.description,&self.search);
         let meshes=packed_meshes(&package)?;
         let vertices:usize=meshes.iter().map(|m|m.positions.len()).sum();
-        if legacy_sample_count(1,vertices,budget)==0{return Err("animation frame budget exceeded".into());}
+        if npc&&legacy_sample_count(2,vertices,budget)<2{return Ok((meshes,vec![]));}
+        let motions=VisualMotions::of(&ogf).ok_or("model has no complete skeleton")?;
+        let deps=VisualDependencies::resolve(&package.description,&self.search);
         let referenced=cache.referenced(self,&deps);
         let banks=motions.embedded.iter().chain(referenced.iter().map(|f|&f.bank)).collect::<Vec<_>>();
-        let name=match name{
-            "auto-idle"|"auto-walk"|"auto-run"=>{
-                let names=banks.iter().flat_map(|b|b.list_motion_names()).map(str::to_owned).collect::<Vec<_>>();
-                let mode=match name{"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
-                xray_game::select_clip(&names,mode).ok_or("no matching motion")?.to_owned()
-            },_=>name.to_owned()
-        };
-        let (bank,motion)=banks.iter().find_map(|bank|bank.find_motion(&name).map(|m|(*bank,m))).ok_or("motion not found")?;
-        let desc=xrf_visual::VisualMotionBaker::describe(&motions.bones,&motions.binds,&bank.parts,motion).map_err(err)?;
-        let bone_count=desc.bone_count as usize;let count=desc.frame_count as usize;
-        if bone_count==0||bone_count>256||count==0||count>3600||!desc.duration.is_finite()||desc.duration<=0.||count.saturating_mul(bone_count)>500_000{return Err("motion exceeds pose budget".into());}
-        if !package.description.submeshes.iter().any(|s|s.geometry().is_some_and(|g|g.skin.is_some())){return Err("model has no supported skin".into());}
+        let available=banks.iter().flat_map(|b|b.list_motion_names()).map(str::to_owned).collect::<Vec<_>>();
         let names=motions.bones.iter().map(|b|b.name.clone()).collect::<Vec<_>>();
-        let bind_ok=package.description.bones.len()==bone_count&&package.description.bones.iter().all(|b|b.bind_transform.is_some());
-        if !bind_ok{return Err("incomplete model bind transforms".into());}
-        let samples=legacy_sample_count(count,vertices,budget.min(MAX_RESOURCE));
-        if samples==0{return Err("animation frame budget exceeded".into());}
-        let baked=xrf_visual::VisualMotionBaker::bake(&motions.bones,&motions.binds,&bank.parts,motion).map_err(err)?;
-        let stride=bone_count*VisualTransform::FLOATS;
-        if baked.transforms.len()!=count*stride{return Err("motion transform count mismatch".into());}
-        let mut frames=Vec::with_capacity(samples);
-        for i in 0..samples{
-            let frame=i*count/samples;
-            let floats=&baked.transforms[frame*stride..(frame+1)*stride];
-            if floats.iter().any(|v|!v.is_finite()){return Err("nonfinite bone transform".into());}
-            let pose=VisualRestPose::of_floats(names.clone(),floats).ok_or("invalid motion pose")?;
-            let posed=VisualPoser::pose(&package,Some(&pose));
-            let parts=packed_meshes(&posed)?;
-            if parts.len()!=meshes.len()||parts.iter().zip(&meshes).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){return Err("animated topology changed".into());}
-            frames.push(parts.into_iter().map(|p|p.positions).collect());
+        let mut rows=Vec::new();let mut remaining=budget.min(MAX_RESOURCE);
+        // Account for attempted work too, including a clip that fails during posing.
+        let mut pose_work=300_000usize;let mut bone_work=500_000usize;
+        let mut seen=std::collections::BTreeSet::new();
+        println!("XRAY_NPC_LEGACY_PREP: model={path}; npc={npc}; banks={}; vertices={vertices}; ms={}",banks.len(),start.elapsed().as_millis());
+        for key in requested.iter().filter(|k|seen.insert(k.as_str())).take(if npc{8}else{35}){
+            let started=std::time::Instant::now();
+            let result=(||->Result<LegacyClip,String>{
+                let name=match key.as_str(){
+                    "auto-idle"|"auto-walk"|"auto-run"=>{
+                        let mode=match key.as_str(){"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
+                        xray_game::select_clip(&available,mode).ok_or("no matching motion")?.to_owned()
+                    },_=>key.clone()
+                };
+                let (bank,motion)=banks.iter().find_map(|bank|bank.find_motion(&name).map(|m|(*bank,m))).ok_or("motion not found")?;
+                let desc=xrf_visual::VisualMotionBaker::describe(&motions.bones,&motions.binds,&bank.parts,motion).map_err(err)?;
+                let bone_count=desc.bone_count as usize;let count=desc.frame_count as usize;
+                if bone_count==0||bone_count>256||count==0||count>3600||!desc.duration.is_finite()||desc.duration<=0.||count.saturating_mul(bone_count)>500_000{return Err("motion exceeds pose budget".into());}
+                if !package.description.submeshes.iter().any(|s|s.geometry().is_some_and(|g|g.skin.is_some())){return Err("model has no supported skin".into());}
+                if package.description.bones.len()!=bone_count||!package.description.bones.iter().all(|b|b.bind_transform.is_some()){return Err("incomplete model bind transforms".into());}
+                let samples=if npc{npc_legacy_samples(count,vertices,remaining,pose_work)}else{legacy_sample_count(count,vertices,remaining)};
+                if samples==0{return Err("animation frame budget exceeded".into());}
+                if npc{
+                    let work=count.saturating_mul(bone_count);
+                    if work>bone_work{return Err("NPC legacy bone work budget exceeded".into());}
+                    bone_work-=work;pose_work=pose_work.saturating_sub(samples.saturating_mul(vertices));
+                }
+                let baked=xrf_visual::VisualMotionBaker::bake(&motions.bones,&motions.binds,&bank.parts,motion).map_err(err)?;
+                let stride=bone_count*VisualTransform::FLOATS;
+                if baked.transforms.len()!=count*stride{return Err("motion transform count mismatch".into());}
+                let mut frames=Vec::with_capacity(samples);
+                for i in 0..samples{
+                    let frame=i*count/samples;
+                    let floats=&baked.transforms[frame*stride..(frame+1)*stride];
+                    if floats.iter().any(|v|!v.is_finite()){return Err("nonfinite bone transform".into());}
+                    let pose=VisualRestPose::of_floats(names.clone(),floats).ok_or("invalid motion pose")?;
+                    let posed=VisualPoser::pose(&package,Some(&pose));
+                    let parts=packed_meshes(&posed)?;
+                    if parts.len()!=meshes.len()||parts.iter().zip(&meshes).any(|(a,b)|a.positions.len()!=b.positions.len()||a.indices!=b.indices){return Err("animated topology changed".into());}
+                    frames.push(parts.into_iter().map(|p|p.positions).collect());
+                }
+                remaining=remaining.saturating_sub(samples.saturating_mul(vertices).saturating_mul(12));
+                Ok(LegacyClip{frames,seconds:desc.duration,name})
+            })();
+            match &result{
+                Ok(c)=>println!("XRAY_NPC_CLIP_LOAD: model={path}; key={key}; motion={}; path=legacy; frames={}; ms={}; status=ready",c.name,c.frames.len(),started.elapsed().as_millis()),
+                Err(e)=>println!("XRAY_NPC_CLIP_LOAD: model={path}; key={key}; path=legacy; ms={}; status=rejected; reason={e}",started.elapsed().as_millis())
+            }
+            rows.push((key.clone(),result));
         }
-        Ok(AnimatedModel{meshes,frames,seconds:desc.duration,name})
+        Ok((meshes,rows))
     }
+}
+pub struct LegacyClip{pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32,pub name:String}
+fn npc_legacy_samples(frames:usize,vertices:usize,budget:usize,work:usize)->usize{
+    if vertices==0{return 0;}
+    let n=legacy_sample_count(frames,vertices,budget/3).min(12).min(work/vertices);
+    if n<2&&frames>1{0}else{n}
 }
 pub struct AnimatedModel{pub meshes:Vec<PreviewMesh>,pub frames:Vec<Vec<Vec<[f32;3]>>>,pub seconds:f32,pub name:String}
 fn section(p:&VisualPackage,s:VisualSection)->Result<&[u8],String>{
@@ -251,6 +293,7 @@ impl Installation{
         println!("XRAY_OMF_BANKS: model={path}; referenced={}; unique_names={}",referenced.len(),available.len());
         let mut clips=std::collections::BTreeMap::new();let mut sources=std::collections::BTreeMap::<String,String>::new();
         for key in requested.iter().take(35){
+            let mut timing=ClipTiming{model:path,key,started:std::time::Instant::now(),samples:0};
             let name=match key.as_str(){
                 "auto-idle"|"auto-walk"|"auto-run"=>{
                     let mode=match key.as_str(){"auto-walk"=>xray_game::Motion::Walk,"auto-run"=>xray_game::Motion::Run,_=>xray_game::Motion::Idle};
@@ -273,7 +316,7 @@ impl Installation{
                 let Some(local)=rig.local_pose(&world)else{break;};frames.push(local);
             }
             if frames.len()!=samples{continue;}
-            let clip=BoneClip{frames};bytes+=clip.bytes();clips.insert(key.clone(),(clip,desc.duration));sources.insert(key.clone(),name.to_owned());
+            timing.samples=frames.len();let clip=BoneClip{frames};bytes+=clip.bytes();clips.insert(key.clone(),(clip,desc.duration));sources.insert(key.clone(),name.to_owned());
         }
         if clips.is_empty(){return Err("no supported skeletal clip".into());}
         // Match the source precedence of VisualMotions::bake_named:
@@ -341,9 +384,20 @@ impl Installation{
     }
 }
 
+struct ClipTiming<'a>{model:&'a str,key:&'a str,started:std::time::Instant,samples:usize}
+impl Drop for ClipTiming<'_>{fn drop(&mut self){
+    println!("XRAY_NPC_CLIP_LOAD: model={}; key={}; path=skeletal; frames={}; ms={}; status={}",self.model,self.key,self.samples,self.started.elapsed().as_millis(),if self.samples>0{"ready"}else{"skipped"});
+}}
 #[cfg(test)]
 mod loading_budget_tests{
     use super::*;
+    #[test]fn npc_fallback_samples_are_bounded_and_reserve_budget(){
+        assert_eq!(npc_legacy_samples(90,1000,768*1024,300_000),12);
+        assert_eq!(npc_legacy_samples(90,1000,36000,300_000),0);
+        assert_eq!(npc_legacy_samples(90,1000,768*1024,2000),2);
+        assert_eq!(npc_legacy_samples(90,1000,768*1024,999),0);
+        assert_eq!(npc_legacy_samples(1,1000,768*1024,1000),1);
+    }
     #[test]fn legacy_frames_respect_remaining_budget(){
         assert_eq!(legacy_sample_count(90,1000,12000),1);
         assert_eq!(legacy_sample_count(90,1000,11999),0);

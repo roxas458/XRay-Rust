@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.1 — Critical NPC Loading & Animation Performance
+
+- Batch fallback clips per OGF and bank set, bound attempted vertex/bone work and per-model allocation, prioritize active authored states, expand OMF cache and add clip/fallback diagnostics. Two regression fixtures; build and retail timing pending. [Notes](stability-0811.md).
+
 ## 0.81.0 — Full Engine Stability & Native Build Validation
 
 - Consolidated source review, consistent release metadata, cross-subsystem save-file round trip in the runtime smoke gate, and a release-specific Windows CI trigger. Windows build and retail test results are not established by this source commit. [Notes](stability-0810.md).
