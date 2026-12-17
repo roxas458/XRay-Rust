@@ -34,7 +34,9 @@ impl BoneClip{
     }
 }
 pub fn blend(a:&[Joint],b:&[Joint],t:f32)->Option<Vec<Joint>>{
-    if a.len()!=b.len()||!t.is_finite(){return None;}Some(a.iter().zip(b).map(|(a,b)|a.mix(*b,t.clamp(0.,1.))).collect())
+    if a.len()!=b.len()||!t.is_finite(){return None;}
+    if t<=0.{return Some(a.to_vec());}if t>=1.{return Some(b.to_vec());}
+    Some(a.iter().zip(b).map(|(a,b)|a.mix(*b,t)).collect())
 }
 /// Ordered override layers in local joint space. Missing masks affect all
 /// joints; a zero mask preserves the underlying pose.
@@ -110,6 +112,20 @@ impl MotionMeta{
         if r.is_finite()&&r>0.{r.clamp(1.,25.)}else{5.}
     }
     pub fn weight(&self)->f32{if self.power.is_finite(){self.power.clamp(0.,1.)}else{1.}}
+    /// Marker boundaries in chronological order across a single cycle wrap.
+    /// true = entering, false = leaving the authored interval.
+    pub fn mark_boundaries(&self,previous:f32,next:f32,wrapped:bool)->Vec<(&str,bool)>{
+        if !previous.is_finite()||!next.is_finite()||previous<0.||next<0.||(!wrapped&&next<previous){return Vec::new();}
+        let mut hits=Vec::new();
+        for m in &self.marks{
+            for (time,enter) in [(m.start,true),(m.end,false)]{
+                let crossed=if wrapped{time>previous||time<=next}else{time>previous&&time<=next};
+                if crossed{hits.push((u8::from(wrapped&&time<=next),time,m.name.as_str(),enter));}
+            }
+        }
+        hits.sort_by(|a,b|a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(b.3.cmp(&a.3)).then(a.2.cmp(b.2)));
+        hits.into_iter().map(|(_,_,name,enter)|(name,enter)).collect()
+    }
     /// Marker entry boundaries in seconds; same-clip forward playback only.
     pub fn crossed_marks(&self,previous:f32,next:f32,wrapped:bool)->Vec<&str>{
         if !previous.is_finite()||!next.is_finite()||previous<0.||next<0.||(!wrapped&&next<previous){return Vec::new();}
@@ -122,7 +138,7 @@ pub fn apply_additive(base:&[Joint],reference:&[Joint],pose:&[Joint],mask:&[f32]
     if base.is_empty()||base.len()>256||reference.len()!=base.len()||pose.len()!=base.len()||mask.len()!=base.len()||
         !weight.is_finite()||!(0.0..=1.0).contains(&weight)||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
     Some(base.iter().zip(reference).zip(pose).zip(mask).map(|(((b,r),p),m)|{
-        let w=weight* *m;let delta=(r.rotation.inverse()*p.rotation).normalize();
+        let w=weight* *m;if w==0.{return *b;}let delta=(r.rotation.inverse()*p.rotation).normalize();
         Joint{rotation:(b.rotation*Quat::IDENTITY.slerp(delta,w)).normalize(),translation:b.translation+(p.translation-r.translation)*w}
     }).collect())
 }
@@ -334,6 +350,11 @@ mod tests{
         let clip=BoneClip{frames:vec![base,end.clone()]};
         assert_eq!(r.root_speed(&clip,1.),Some(2.));assert!(r.strip_root_drift(&mut end,&clip));
         assert_eq!(end[0].translation,Vec3::Y*0.2);
+    }
+    #[test]fn marker_boundaries_follow_time_across_wrap(){
+        let m=MotionMeta{marks:vec![MotionMark{name:"early".into(),start:0.1,end:0.2},MotionMark{name:"late".into(),start:0.9,end:0.99}],..Default::default()};
+        assert_eq!(m.mark_boundaries(0.8,0.15,true),vec![("late",true),("late",false),("early",true)]);
+        assert_eq!(m.mark_boundaries(0.15,0.3,false),vec![("early",false)]);
     }
     #[test]fn marker_entries_include_wrap_without_repeating(){
         let m=MotionMeta{marks:vec![MotionMark{name:"early".into(),start:0.1,end:0.2},MotionMark{name:"late".into(),start:0.9,end:1.}],..Default::default()};

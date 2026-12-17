@@ -367,6 +367,13 @@ mod tests{
     use super::*;
     fn nav()->Navigation{Navigation::new(vec![Node{position:[0.,0.,0.],links:[1,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap()}
     fn seed()->Seed{Seed{id:1,squad:None,section:"npc".into(),visual:None,position:[0.;3],node:0}}
+    #[test]fn blocked_agent_takes_alternate_route(){
+        let n=Navigation::new(vec![Node{position:[0.;3],links:[1,2,NONE,NONE]},Node{position:[1.,0.,0.],links:[3,NONE,NONE,NONE]},Node{position:[0.,0.,1.],links:[3,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap();
+        let mut s=Simulation::new(n,vec![],vec![Patrol{name:"p".into(),nodes:vec![0,3],links:vec![(0,1)]}],vec![seed()]);
+        for _ in 0..15{s.advance_checked(0.1,[0.;3],|from,to|if from[2]<0.001&&to[2]<0.001{0.}else{1.});}
+        assert!(s.agents[0].position[2]>0.);
+        assert!(s.agents[0].route.contains(&2));
+    }
     #[test]fn temporary_edge_exclusion_preserves_directed_graph(){
         let n=Navigation::new(vec![Node{position:[0.;3],links:[1,2,NONE,NONE]},Node{position:[1.,0.,0.],links:[3,NONE,NONE,NONE]},Node{position:[0.,0.,1.],links:[3,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap();
         assert_eq!(n.route(0,3,20),Some(vec![0,1,3]));

@@ -117,6 +117,12 @@ impl Simulation{
         if !valid_signal(mark)||mark.len()>80{return false;}
         self.queue_signal(id,&format!("anim_mark_{mark}"))
     }
+    /// Explicit projected event rules only; reject events from an old
+    /// state epoch or a pending animpoint exit.
+    pub fn queue_animation_boundary(&mut self,id:u32,epoch:u64,mark:&str,enter:bool)->bool{
+        if !valid_signal(mark)||mark.len()>80||self.active_animation(id).is_none_or(|(_,current,_)|current!=epoch){return false;}
+        if enter{self.queue_animation_mark(id,mark)}else{self.queue_signal(id,&format!("anim_mark_end_{mark}"))}
+    }
     pub fn queue_signal(&mut self,id:u32,signal:&str)->bool{
         if !valid_signal(signal)||self.exits.contains_key(&id){return false;}
         let Some(job)=self.job(id)else{return false;};
@@ -204,6 +210,16 @@ mod tests{
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
     }
     #[test]fn conditional_transition_and_save(){let mut s=sim();s.update_logic(0.25,|_|true);let save=s.logic_snapshot();let mut t=sim();t.restore_logic(&save).unwrap();t.update_logic(0.25,|_|false);assert_eq!(t.active_scheme(1),Some("walker@start"));t.update_logic(0.25,|_|true);assert_eq!(t.active_scheme(1),Some("remark@wait"));for _ in 0..30{t.advance(0.1,[0.;3]);}assert_eq!(t.agents[0].position,[0.;3]);}
+    #[test]fn boundary_dispatch_rejects_stale_epoch(){
+        let mut s=sim();
+        let state=s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap();
+        state.animation=Some("idle_0_idle_1".into());
+        state.rules[0].signal=Some("anim_mark_end_Left".into());state.rules[0].after=0.;
+        let epoch=s.active_animation(1).unwrap().1;
+        assert!(!s.queue_animation_boundary(1,epoch.wrapping_add(1),"Left",false));
+        assert!(!s.queue_animation_boundary(1,epoch,"Left",true));
+        assert!(s.queue_animation_boundary(1,epoch,"Left",false));
+    }
     #[test]fn mark_dispatch_requires_explicit_rule(){
         let mut s=sim();
         let rule=&mut s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap().rules[0];

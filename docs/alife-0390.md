@@ -6,3 +6,6 @@
 
 - Sampled monotonic root displacement curves (up to 90 retained pose samples) drive online route travel and render phase via accepted distance. Nonmonotonic/sideways clips retain mean-speed fallback. No root rotation or exact raw-key playback. Shared Arc curves avoid per-NPC sample duplication; rotating movement order and throttled reroutes reduce fixed ordering bias.
 - Two additional tests authored for sampled curves and collision-limited phase.
+
+- Marker entry/exit boundaries sorted in temporal order with single-wrap support; explicit native anim_mark_end_<name> rules supported and stale state epochs rejected. Existing entry rules remain supported. FX fading uses the falloff rate when the selected effect envelope decreases. Neither change implements the full retail callback/channel semantics.
+- Root-curve pose sampling uses the same retained frame span as displacement interpolation. Zero-weight additive corrections and endpoint interpolation skip unnecessary quaternion work. Three additional tests authored; seven total new tests, none executed.

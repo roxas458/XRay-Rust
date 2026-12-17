@@ -50,8 +50,9 @@ impl Mixer{
         for c in &mut self.channels{
             let incoming=desired.is_some_and(|s|s.key==c.sample.key);
             let meta=model.meta(&c.sample);
-            let rate=meta.map_or(5.,|m|m.fade_rate(incoming));
             let target=desired.filter(|s|s.key==c.sample.key).map_or(0.,|s|desired_weight(model,s));
+            // FX can already be in its falling envelope while still selected.
+            let rate=meta.map_or(5.,|m|m.fade_rate(incoming&&target>=c.weight));
             c.weight=approach(c.weight,target,rate,dt);
             if let Some(s)=desired.filter(|s|s.key==c.sample.key){c.sample=s.clone();}
             else if let ClipKey::Named(n,_)=&c.sample.key{

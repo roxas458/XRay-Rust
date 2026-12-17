@@ -215,16 +215,20 @@ impl LivePreview{
                 (distance/speed).min(elapsed*3.)
             }else{elapsed};
             visual.blend.base_clock+=step;
+            let mut curve_phase=None;
             if let (Some(i),Some(p))=(fallback,a.root_phase){
                 let expected=match a.motion{Motion::Walk=>Some(1),Motion::Run=>Some(2),Motion::Idle=>None};
                 if expected==Some(i)&&visual.model.metadata.get(["auto-idle","auto-walk","auto-run"][i]).is_some_and(|m|m.root_curve.is_some()){
-                    if let Some(c)=visual.model.clips[i].as_ref(){visual.blend.base_clock=p*c.seconds;}
+                    if let Some(c)=visual.model.clips[i].as_ref(){visual.blend.base_clock=p*c.seconds;curve_phase=Some(p);}
                 }
             }
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
             let sample=clip.filter(|c|c.valid()).map(|c|{
-                let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
-                Sample{key:named_key.unwrap_or_else(||fallback.map(ClipKey::Motion).unwrap_or(ClipKey::Rest)),frame,wrap:phase.is_none()||looped}
+                let curve=if phase.is_none(){curve_phase}else{None};
+                let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32)
+                    .or_else(||curve.map(|p|p*c.len().saturating_sub(1) as f32))
+                    .unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
+                Sample{key:named_key.unwrap_or_else(||fallback.map(ClipKey::Motion).unwrap_or(ClipKey::Rest)),frame,wrap:curve.is_none()&&(phase.is_none()||looped)}
             }).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
             // Markers are observational until retail script semantics are known.
             // Compare only successive samples of the same clip and epoch.
@@ -233,9 +237,10 @@ impl LivePreview{
                 if let Some((previous,t))=&visual.blend.marker{
                     if previous.key==sample.key{
                         if let Some(meta)=visual.model.meta(&sample){
-                            for mark in meta.crossed_marks(*t,seconds,sample.wrap&&seconds<*t){
-                                if std::env::var("XRAY_ANIMATION_MARKS").ok().as_deref()==Some("1"){println!("XRAY_ANIMATION_MARK: npc={}; name={mark}",a.seed.id);}
-                                if exiting.is_none()&&matches!(&sample.key,ClipKey::Named(_, _)){marked.push((a.seed.id,mark.to_owned()));}
+                            let wrapped=(sample.wrap||matches!(&sample.key,ClipKey::Motion(_)))&&seconds<*t;
+                            for (mark,enter) in meta.mark_boundaries(*t,seconds,wrapped){
+                                if std::env::var("XRAY_ANIMATION_MARKS").ok().as_deref()==Some("1"){println!("XRAY_ANIMATION_MARK: npc={}; name={mark}; enter={enter}",a.seed.id);}
+                                if exiting.is_none(){if let ClipKey::Named(_,epoch)=&sample.key{marked.push((a.seed.id,*epoch,mark.to_owned(),enter));}}
                             }
                         }
                     }
@@ -249,7 +254,7 @@ impl LivePreview{
             let channel_transition=visual.blend.channels.active()||matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
             if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.&&!channel_transition,visual.elapsed,elapsed){continue;}
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
-                key:ClipKey::Motion(i),frame:(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32,wrap:true
+                key:ClipKey::Motion(i),frame:curve_phase.map(|p|p*c.len().saturating_sub(1) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32),wrap:curve_phase.is_none()
             })).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
             let palette=visual.model.rig.as_ref().and_then(|rig|{
                 let partial=exiting.is_none()&&matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
@@ -302,7 +307,7 @@ impl LivePreview{
             }
         }
         if dispatched{if let Some(encoder)=encoder{queue.submit(std::iter::once(encoder.finish()));}}
-        for (id,mark) in marked{let _=self.sim.queue_animation_mark(id,&mark);}
+        for (id,epoch,mark,enter) in marked{let _=self.sim.queue_animation_boundary(id,epoch,&mark,enter);}
         for id in completed{let _=self.sim.queue_signal(id,"anim_end");}
     }
 }
