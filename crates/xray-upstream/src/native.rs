@@ -31,7 +31,7 @@ impl Archives {
     }
 }
 
-pub struct Installation { search: XraySearch, root:std::path::PathBuf, characters:std::sync::OnceLock<retail_compat::CharacterCatalog>, placed:std::sync::OnceLock<(String,std::sync::Arc<xrf_spawn::SpawnLevelObjects>)> }
+pub struct Installation { search: XraySearch, root:std::path::PathBuf, characters:std::sync::OnceLock<retail_compat::CharacterCatalog>, placed:std::sync::OnceLock<(String,std::sync::Arc<xrf_spawn::SpawnLevelObjects>)>, textures:std::sync::Mutex<texture_cache::Cache> }
 impl Installation {
     pub fn model_paths(&self) -> Vec<String> {
         let mut paths: Vec<String> = self.search.list_assets(xrf_vfs::XrayAssetType::Ogf).iter().map(|a| a.get_logical_path().as_str().to_owned()).collect();
@@ -44,9 +44,18 @@ impl Installation {
         if search.is_empty() || !search.list_skipped_sources().is_empty() {
             return Err("installation mounts missing or unreadable".into());
         }
-        Ok(Self { search,root:root.to_path_buf(),characters:std::sync::OnceLock::new(),placed:std::sync::OnceLock::new() })
+        Ok(Self { search,root:root.to_path_buf(),characters:std::sync::OnceLock::new(),placed:std::sync::OnceLock::new(),textures:std::sync::Mutex::new(texture_cache::Cache::new()) })
     }
     pub fn root(&self)->&Path{&self.root}
+    /// The mounted installation is treated as immutable during one session.
+    /// Persistent cache keys are derived from the actual source bytes.
+    pub fn decoded_texture(&self,path:&str,mip:u32)->Result<RgbaTexture,String>{
+        match self.textures.lock(){
+            Ok(mut cache)=>cache.get(path,mip,||self.read(path,MAX_RESOURCE)),
+            Err(_)=>decode_texture(&self.read(path,MAX_RESOURCE)?,mip),
+        }
+    }
+    pub fn texture_cache_report(&self){if let Ok(c)=self.textures.lock(){c.report();}}
     pub fn read(&self, logical: &str, limit: usize) -> Result<Vec<u8>, String> {
         let limit = limit.min(MAX_RESOURCE);
         let size = self.search.read_size(logical).ok_or("resource missing or size unavailable")?;
@@ -57,7 +66,7 @@ impl Installation {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug,Clone)]
 pub struct RgbaTexture { pub width: u32, pub height: u32, pub pixels: Vec<u8> }
 pub fn decode_texture(bytes: &[u8], mip: u32) -> Result<RgbaTexture, String> {
     if bytes.len() > MAX_RESOURCE { return Err("DDS too large".into()); }
@@ -172,6 +181,7 @@ mod validation_tests {
 pub mod world;
 
 pub mod entities;
+mod texture_cache;
 
 /// Common decoded server-class dispatch for inventory and A-Life imports.
 fn server_class(class:xrf_spawn::AlifeClass)->xray_game::objects::Class{

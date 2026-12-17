@@ -1,7 +1,10 @@
 use xray_rust::{alife::{Simulation,distance},game::Motion,render::{Scene,Vertex,gpu::live::{LivePreview,ActorVisual,Model,Clip}},upstream::native::{Installation,PreviewMesh}};
 use std::{collections::BTreeMap,sync::Arc};
 
-pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
+pub fn attach(install:&Installation,sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
+    attach_with_progress(install,sim,scene,observer,fallback,&mut |_,_|{})
+}
+pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>,progress:&mut dyn FnMut(f32,&str))->Result<LivePreview,String>{
     let first_model=scene.meshes.len();
     let budget=scene.remaining_bytes().min(24*1024*1024);
     let mut authored=std::collections::BTreeSet::new();
@@ -34,17 +37,16 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
     let mut missing_visual=0;let mut missing_model=0;let mut missing_idle=0usize;let mut baked_clips=0;let mut skeletal_models=0;let mut skeletal_clips=0;let mut legacy_models=0;let mut rig_bytes=0usize;
-    for index in preferred{if visuals.len()>=24{break;}
+    let total=preferred.len().max(1);let mut model_count=0usize;
+    for (ordinal,index) in preferred.into_iter().enumerate(){if visuals.len()>=24{break;}
         let a=&sim.agents[index];
         let reference=a.seed.visual.as_deref().or(fallback);
         let Some(reference)=reference else{missing_visual+=1;continue;};
         let Some(path)=agent_models[index].clone() else{missing_model+=1;continue;};
         if !models.contains_key(&path){
+            model_count+=1;let started=std::time::Instant::now();
+            let label=format!("NPC model {model_count}: {path}");progress(0.66+0.019*(ordinal as f32/total as f32),&label);
             let value=(||{
-                let parts=install.object_meshes(&path).ok()?;
-                let count:usize=parts.iter().map(|p|p.positions.len()).sum();
-                if count==0||count>100_000{return None;}
-                let rest=parts.iter().map(|p|p.positions.clone()).collect();
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();
                 let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
                 let mut named_requests=names.iter().take(16).cloned().collect::<Vec<_>>();
@@ -63,7 +65,13 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     }
                 }
                 let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(named_requests.iter().cloned()).collect::<Vec<_>>();
-                if let Ok(asset)=install.skeletal_model(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
+                let (parts,asset)=match install.skeletal_model_with_meshes(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
+                    Ok((parts,asset))=>(parts,Some(asset)),Err(_)=>(install.object_meshes(&path).ok()?,None),
+                };
+                let count:usize=parts.iter().map(|p|p.positions.len()).sum();
+                if count==0||count>100_000{return None;}
+                let rest=parts.iter().map(|p|p.positions.clone()).collect();
+                if let Some(asset)=asset{
                     frame_bytes+=asset.bytes;rig_bytes+=asset.rig.bytes();skeletal_models+=1;skeletal_clips+=asset.clips.len();
                     for (key,(bones,seconds)) in asset.clips{baked_clips+=1;let clip=Clip{frames:Vec::new(),bones:Some(bones),seconds};match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}}
                     return Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:Some(asset.rig),masks:asset.masks,metadata:asset.metadata})));
@@ -88,6 +96,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 legacy_models+=1;
                 Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:None,masks:Default::default(),metadata:Default::default()})))
             })();
+            println!("XRAY_NPC_MODEL_LOAD: model={path}; success={}; ms={}",value.is_some(),started.elapsed().as_millis());
             models.insert(path.clone(),value);
         }
         let Some((parts,model))=models.get(&path).and_then(Option::as_ref) else{continue;};

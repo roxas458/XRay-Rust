@@ -100,6 +100,10 @@ mod tests{
     #[test]fn bad_index(){let mut p=part();p.indices[1]=5;assert!(batch(vec![p],|_|Ok(Texture::white())).is_err());}
     #[test]fn borrowed_shrink_preserves_source(){let t=Texture{width:128,height:64,rgba:vec![7;128*64*4]};let low=shrink_ref(&t,64).unwrap();assert_eq!((low.width,low.height),(64,32));assert_eq!(t.rgba.len(),128*64*4);assert!(low.rgba.iter().all(|&b|b==7));}
     #[test]fn shrink_preserves_aspect(){let t=shrink(Texture{width:8,height:4,rgba:vec![1;128]},4).unwrap();assert_eq!((t.width,t.height,t.rgba.len()),(4,2,32));}
+    #[test]fn paired_light_channels_match_scalar(){
+        let t=Texture{width:2,height:2,rgba:(0..16).map(|n|n*13).collect()};
+        for uv in [[0.,0.],[0.33,0.73],[1.,1.],[-1.,2.]]{assert_eq!(light_channels(&t,uv,[3,1]),[light_channel(&t,uv,3),light_channel(&t,uv,1)]);}
+    }
     #[test]fn path_normalization(){assert_eq!(texture_path("Textures\\A.DDS"),"textures/a.dds");}
 }
 
@@ -214,6 +218,14 @@ pub fn light_channel(t:&Texture,uv:[f32;2],channel:usize)->f32{
     let i=x.floor() as i32;let j=y.floor() as i32;let a=x-x.floor();let b=y-y.floor();
     let at=|xx:i32,yy:i32|f32::from(t.rgba[((yy.clamp(0,t.height as i32-1) as u32*t.width+xx.clamp(0,t.width as i32-1) as u32)*4+channel.min(3) as u32) as usize])/255.;
     (at(i,j)*(1.-a)+at(i+1,j)*a)*(1.-b)+(at(i,j+1)*(1.-a)+at(i+1,j+1)*a)*b
+}
+/// Share bilinear coordinates for two authored lightmap channels.
+pub fn light_channels(t:&Texture,uv:[f32;2],channels:[usize;2])->[f32;2]{
+    let x=uv[0].clamp(0.,1.)*t.width as f32-0.5;let y=uv[1].clamp(0.,1.)*t.height as f32-0.5;
+    let i=x.floor() as i32;let j=y.floor() as i32;let a=x-x.floor();let b=y-y.floor();
+    let offset=|xx:i32,yy:i32|((yy.clamp(0,t.height as i32-1) as u32*t.width+xx.clamp(0,t.width as i32-1) as u32)*4) as usize;
+    let offsets=[offset(i,j),offset(i+1,j),offset(i,j+1),offset(i+1,j+1)];
+    channels.map(|c|{let v=offsets.map(|i|f32::from(t.rgba[i+c.min(3)])/255.);(v[0]*(1.-a)+v[1]*a)*(1.-b)+(v[2]*(1.-a)+v[3]*a)*b})
 }
 /// Vertex-only packing. Decode before interpolation in the vertex shader.
 /// Values in [0,1] remain the existing dynamic-mesh light convention.

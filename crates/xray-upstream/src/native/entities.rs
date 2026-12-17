@@ -141,6 +141,12 @@ pub struct SkeletalModel{
 }
 impl Installation{
     pub fn skeletal_model(&self,path:&str,requested:&[String],budget:usize)->Result<SkeletalModel,String>{
+        self.skeletal_model_inner(path,requested,budget,false).map(|(_,model)|model)
+    }
+    pub fn skeletal_model_with_meshes(&self,path:&str,requested:&[String],budget:usize)->Result<(Vec<PreviewMesh>,SkeletalModel),String>{
+        self.skeletal_model_inner(path,requested,budget,true)
+    }
+    fn skeletal_model_inner(&self,path:&str,requested:&[String],budget:usize,with_meshes:bool)->Result<(Vec<PreviewMesh>,SkeletalModel),String>{
         use xray_game::skeleton::{Rig,Influence,BoneClip};
         let ogf=read_ogf(self.read(path,MAX_RESOURCE)?)?;
         let package=VisualPacker::pack(&ogf);
@@ -184,7 +190,19 @@ impl Installation{
         }
         let rig=rig.with_physics(shapes);
         let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
-        let available=motions.list_names(&self.search,&deps);
+        // Resolve each OMF once per model, instead of re-reading it for
+        // every list/describe/bake/metadata request. Keep embedded precedence.
+        let mut raw_bytes=0usize;let mut referenced=Vec::new();
+        for asset in deps.motions.iter().flat_map(|d|d.resolution.get_assets()).take(16){
+            let Ok(raw)=self.search.read_asset(asset)else{continue;};
+            if raw.len()>MAX_RESOURCE||raw_bytes.saturating_add(raw.len())>MAX_RESOURCE{continue;}
+            raw_bytes+=raw.len();
+            if let Ok(omf)=xrf_omf::OmfFile::read_from_bytes(raw){referenced.push(omf.bank);}
+        }
+        let banks=motions.embedded.iter().chain(referenced.iter()).collect::<Vec<_>>();
+        let mut names_seen=std::collections::BTreeSet::new();
+        let available=banks.iter().flat_map(|bank|bank.list_motion_names()).filter(|n|names_seen.insert(n.to_string())).map(str::to_owned).collect::<Vec<_>>();
+        println!("XRAY_OMF_BANKS: model={path}; referenced={}; source_bytes={raw_bytes}; unique_names={}",referenced.len(),available.len());
         let mut clips=std::collections::BTreeMap::new();let mut sources=std::collections::BTreeMap::<String,String>::new();
         for key in requested.iter().take(35){
             let name=match key.as_str(){
@@ -193,12 +211,13 @@ impl Installation{
                     let Some(n)=xray_game::select_clip(&available,mode)else{continue;};n
                 },n=>{if !available.iter().any(|a|a==n){continue;}n}
             };
-            let Ok(desc)=motions.describe_named(&self.search,&deps,name)else{continue;};
+            let Some((bank,motion))=banks.iter().find_map(|bank|bank.find_motion(name).map(|m|(*bank,m)))else{continue;};
+            let Ok(desc)=xrf_visual::VisualMotionBaker::describe(&motions.bones,&motions.binds,&bank.parts,motion)else{continue;};
             let count=desc.frame_count as usize;let n=bones.len();
             if desc.bone_count as usize!=n||count==0||count>3600||count.saturating_mul(n)>500_000||!desc.duration.is_finite()||desc.duration<=0.{continue;}
             let samples=count.min(90);let cost=samples*n*std::mem::size_of::<xray_game::skeleton::Joint>();
             if bytes.saturating_add(cost)>budget{continue;}
-            let Ok(baked)=motions.bake_named(&self.search,&deps,name)else{continue;};
+            let Ok(baked)=xrf_visual::VisualMotionBaker::bake(&motions.bones,&motions.binds,&bank.parts,motion)else{continue;};
             let stride=n*VisualTransform::FLOATS;
             if baked.transforms.len()!=count*stride{continue;}
             let mut frames=Vec::with_capacity(samples);
@@ -215,12 +234,6 @@ impl Installation{
         // embedded first, then each resolved OMF. Retain only validated masks.
         let mut masks=std::collections::BTreeMap::new();let mut metadata=std::collections::BTreeMap::new();
         let mut seen=std::collections::BTreeSet::new();
-        let banks=motions.embedded.iter().map(std::borrow::Cow::Borrowed).chain(
-            deps.motions.iter().flat_map(|d|d.resolution.get_assets()).take(16).filter_map(|asset|{
-                let raw=self.search.read_asset(asset).ok()?;
-                if raw.len()>MAX_RESOURCE{return None;}
-                Some(std::borrow::Cow::Owned(xrf_omf::OmfFile::read_from_bytes(raw).ok()?.bank))
-            }));
         for bank in banks{
             for (key,name) in &sources{
                 if seen.contains(key){continue;}
@@ -277,6 +290,7 @@ impl Installation{
             if !clips.contains_key(key){println!("XRAY_ROOT_CLIP: model={path}; slot={key}; status=clip_missing_or_rejected");}
             else if !metadata.contains_key(key){println!("XRAY_ROOT_CLIP: model={path}; slot={key}; status=definition_unresolved");}
         }
-        Ok(SkeletalModel{rig,clips,bytes,masks,metadata})
+        let parts=if with_meshes{packed_meshes(&package)?}else{Vec::new()};
+        Ok((parts,SkeletalModel{rig,clips,bytes,masks,metadata}))
     }
 }

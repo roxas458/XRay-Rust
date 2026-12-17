@@ -9,7 +9,7 @@ pub struct ConditionProfile{
 impl ConditionProfile{
     pub fn from_config(mut read:impl FnMut(&str)->Option<String>)->Result<Self,String>{
         let mut number=|key:&str,min:f32,max:f32|{
-            read(key).and_then(|s|s.trim().parse::<f32>().ok()).filter(|v|v.is_finite()&&(min..=max).contains(v)).ok_or_else(||format!("missing or invalid actor coefficient {key}"))
+            read(key).and_then(|s|s.split(';').next()?.trim().parse::<f32>().ok()).filter(|v|v.is_finite()&&(min..=max).contains(v)).ok_or_else(||format!("missing or invalid actor coefficient {key}"))
         };
         let p=Self{
             jump_speed:number("jump_speed",0.1,30.)?,jump_power:number("jump_power",0.,10.)?,

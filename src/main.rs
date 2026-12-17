@@ -479,15 +479,16 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let world=install.load_world(level)?;
             println!("World {level}: {:?}",world.stats);
             let read=|path:&str|->Result<Texture,String>{
-                let raw=install.read(path,MAX_RESOURCE)?;
-                let t=decode_texture(&raw,0)?;
+                let t=install.decoded_texture(path,0)?;
                 Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
             };
             let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
             let mut light_bytes=0usize;
             let mut parts=Vec::new();let mut terrain_uv=BTreeMap::<usize,([f32;2],[f32;2])>::new();
             let impostor_children=world.impostors.iter().flat_map(|g|g.children.iter().map(move |&id|(id,g.id))).collect::<BTreeMap<_,_>>();
-            for entry in world.meshes{
+            let mesh_count=world.meshes.len().max(1);
+            for (ordinal,entry) in world.meshes.into_iter().enumerate(){
+                if ordinal%2048==0{let label=format!("world mesh {ordinal}/{mesh_count}");report(0.22+0.17*(ordinal as f32/mesh_count as f32),&label);}
                 let s=&world.surfaces[entry.surface];
                 let light=if let Some(path)=&s.lightmap {
                     if !lightmaps.contains_key(path){
@@ -500,11 +501,10 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }else{None};
                 let m=entry.mesh;
                 if s.terrain{let bounds=terrain_uv.entry(entry.surface).or_insert(([f32::INFINITY;2],[f32::NEG_INFINITY;2]));for uv in &m.uv{for axis in 0..2{bounds.0[axis]=bounds.0[axis].min(uv[axis]);bounds.1[axis]=bounds.1[axis].max(uv[axis]);}}}
-                let min_y=m.positions.iter().map(|p|p[1]).fold(f32::INFINITY,f32::min);
-                let max_y=m.positions.iter().map(|p|p[1]).fold(f32::NEG_INFINITY,f32::max);
+                let (min_y,max_y)=if s.foliage{m.positions.iter().fold((f32::INFINITY,f32::NEG_INFINITY),|(lo,hi),p|(lo.min(p[1]),hi.max(p[1])))}else{(0.,1.)};
                 let vertices=m.positions.into_iter().zip(m.uv).zip(entry.light_uv).zip(entry.vertex_light).map(|(((position,uv),lm),(vertex_hemi,vertex_sun))|{
                     let mut hemi=f32::from(vertex_hemi)/255.;let mut sun=vertex_sun.map(|v|f32::from(v)/255.).unwrap_or(1.);
-                    if let Some(t)=light{if s.terrain{sun=light_channel(t,uv,3);}else if let Some(lm)=lm{hemi=light_channel(t,lm,3);sun=light_channel(t,lm,1);}}
+                    if let Some(t)=light{if s.terrain{sun=light_channel(t,uv,3);}else if let Some(lm)=lm{[hemi,sun]=xray_rust::render::world::light_channels(t,lm,[3,1]);}}
                     let ao=0.15+0.85*hemi;
                     let light=if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{pack_baked_light(ao,sun)};
                     Vertex{position,uv,light}
@@ -520,7 +520,9 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let mut terrain_fallback=0usize;
             let mut terrain_gpu=BTreeMap::<String,(Texture,Texture,f32)>::new();let mut terrain_bytes=0usize;
             let terrain_budget=match quality{xray_rust::render::world::Quality::Low=>9,xray_rust::render::world::Quality::Medium=>15,xray_rust::render::world::Quality::High=>24}*1024*1024;
+            let mut material_count=0usize;
             let (mut scene,missing)=batch_quality(parts,quality,|key|{
+                material_count+=1;if material_count%64==0{let label=format!("material batch {material_count}");report(0.40+0.06*(material_count as f32/(material_count+64) as f32),&label);}
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
                 let base=s.base.as_deref().and_then(|p|read(p).ok());
@@ -580,7 +582,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                         let install=xray_rust::upstream::native::Installation::open(&root);
                         move |path:&str,side:u32|->Result<Texture,String>{
                             let install=install.as_ref().map_err(|e|e.clone())?;
-                            let t=decode_texture(&install.read(path,MAX_RESOURCE)?,0)?;
+                            let t=install.decoded_texture(path,0)?;
                             shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},side)
                         }
                     }));
@@ -677,6 +679,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_TERRAIN_BUMP: surfaces={terrain_bump_count}; layers={terrain_bump_layers}; bytes={terrain_bump_bytes}; budget={bump_budget}");
+            install.texture_cache_report();
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
 

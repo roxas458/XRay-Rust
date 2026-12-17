@@ -75,7 +75,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
             _=>eprintln!("XRAY_LUA_PROGRAM_SKIP: both XRAY_CAMPAIGN_MODULES and XRAY_CAMPAIGN_ENTRY are required"),
         }
         report(0.66,"NPC models and animations");
-        let live=crate::alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,None)?;
+        let live=crate::alife_preview::attach_with_progress(&install,data.simulation,&mut scene,session.player.feet,None,report)?;
         report(0.68,"placed objects and grass");
         let doors=crate::objects::populate_mode(&install,&level,&mut scene,&mut session,true)?;
         println!("XRAY_SESSION: scene_meshes={}; estimated_scene_bytes={}; remaining_scene_bytes={}; doors={}",scene.meshes.len(),scene.estimated_bytes(),scene.remaining_bytes(),doors.len());
@@ -87,6 +87,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         report(0.88,"game interface");
         let mut config=ui(&install,&level,save.clone(),background.clone(),dialog.clone(),&inv.item_sections(),false)?;
         config.grass=grass;
+        install.texture_cache_report();
         Ok(PreparedSession{scene,session,doors,live,inventory:inv.into_prepared()?,environment:environment.into_prepared()?,config})
     });
     xray_rust::render::gpu::play_deferred(config,DeferredLoader{prepare})

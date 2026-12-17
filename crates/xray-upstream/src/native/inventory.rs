@@ -164,9 +164,15 @@ impl Installation{
     pub fn actor_condition(&self,section:&str)->Result<xray_game::actor::ConditionProfile,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let config=project.system_ltx().map_err(err)?;
-        let condition=config.ltx.get_from(section,"condition_sect").map(str::trim).filter(|v|!v.is_empty()).unwrap_or(section);
+        let condition=config.ltx.get_from(section,"condition_sect").map(|v|v.split(';').next().unwrap_or("").trim().trim_matches('"')).filter(|v|!v.is_empty()).unwrap_or(section);
         xray_game::actor::ConditionProfile::from_config(|key|{
-            config.ltx.get_from(if key=="jump_speed"{section}else{condition},key).map(str::to_owned)
+            let value=config.ltx.get_from(if key=="jump_speed"{section}else{condition},key);
+            if value.is_none()&&key=="stand_power"{
+                // CActorCondition initializes stand power to zero; do not
+                // fabricate regeneration when the mounted field is absent.
+                eprintln!("XRAY_ACTOR_CONDITION_DEFAULT: section={condition}; stand_power=0 (missing)");return Some("0".into());
+            }
+            value.map(str::to_owned)
         })
     }
     /// Original UI atlas coordinates only; independent of gameplay definitions.

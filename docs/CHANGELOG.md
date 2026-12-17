@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.2 — Critical Loading Optimization & Animation Cache
+
+- Bounded content-keyed DDS disk/RAM cache, shared OGF geometry and skeletal import, OMF banks parsed once per model, per-model loading progress, paired lightmap sampling and actor config parsing. Three regression fixtures; compilation and retail performance measurement pending. [Validation notes](loading-0802.md).
+
 ## 0.80.1 — Loading Performance & Runtime Stability
 
 - One session worker for CPU preparation, one installation mount per new-game load, reusable decoded level roster, explicit Send handoff of startup data, audio/GPU activation on window thread, stage and total timing. Compilation and retail verification pending. [Validation notes](loading-0801.md).

@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.80.1-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.80.2-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.80.1:** Session CPU preparation moved to one worker; decoded local spawn roster reuse and stage timing. GPU/audio device activation remains on the window thread. Compilation and retail loading validation pending. [Validation notes](docs/loading-0801.md).
+> **Development status — 0.80.2:** Bounded DDS decode cache, single-pass OMF banks per skeletal model, shared geometry/rig import, detailed loading progress and lightmap sampling optimization. Compilation and measured retail improvement pending. [Validation notes](docs/loading-0802.md).
 
 ## Features
 
@@ -138,7 +138,7 @@ Built with Rust, wgpu/WGSL, Rapier, Lua bindings, Kira and egui. The optional na
 | Core resource and gameplay architecture | Experimental implementation |
 | Modern rendering & lighting (0.42–0.49) | Experimental implementation |
 | Retail UI reconstruction (0.50–0.55) | Integrated in source |
-| Windows 0.80.1 compilation & retail testing | Next priority |
+| Windows 0.80.2 compilation & retail testing | Next priority |
 | Full campaign compatibility and remaining gameplay mechanics | In development |
 | Additional games and platforms | Planned |
 

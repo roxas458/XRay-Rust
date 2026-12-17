@@ -6,7 +6,7 @@ pub(crate) fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:
     let path=p.texture.as_deref().map(xray_rust::render::world::texture_path).unwrap_or_default();
     let texture=if path.is_empty(){Texture::white()}else{
         if !cache.contains_key(&path){
-            let t=install.read(&path,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)).and_then(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},256));
+            let t=install.decoded_texture(&path,0).and_then(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},256));
             let t=match t{Ok(t) if *used+t.rgba.len()<=16*1024*1024=>t,_=>Texture::white()};
             *used+=t.rgba.len();cache.insert(path.clone(),Arc::new(t));
         }
@@ -81,7 +81,7 @@ pub(crate) fn attach_model_normals(install:&Installation,scene:&mut Scene,first:
     let limit=scene.remaining_bytes().min(4*1024*1024);let mut used=0usize;
     let keys=scene.meshes.iter().skip(first).filter(|m|!m.material.mode.transparent()).map(|m|m.material.name.clone()).filter(|n|n.starts_with("textures/")).collect::<std::collections::BTreeSet<_>>();
     let mut pairs=BTreeMap::<(String,String),Option<Arc<Texture>>>::new();let mut count=0;
-    let read=|p:&str|install.read(p,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)).map(|t|Texture{width:t.width,height:t.height,rgba:t.pixels});
+    let read=|p:&str|install.decoded_texture(p,0).map(|t|Texture{width:t.width,height:t.height,rgba:t.pixels});
     for key in keys{
         if scene.normal_maps.contains_key(&key)||used>=limit{continue;}
         let Some(pair)=install.model_bump_pair(&key)else{continue;};
