@@ -450,7 +450,7 @@ fn main() -> ExitCode {
 
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,quality:xray_rust::render::world::Quality,physics:bool,authored:bool,report:&mut dyn FnMut(f32,&str))->Result<(xray_rust::render::Scene,Option<xray_rust::physics::Session>),String>{
-    use xray_rust::{render::{world::{Part,batch_quality,light_channel,pack_baked_light,terrain,terrain_atlas,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
+    use xray_rust::{render::{world::{Part,batch_quality,light_channel,pack_baked_light,terrain_with_scale,terrain_atlas,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
     use std::collections::BTreeMap;
             report(0.08,"collision");
     let session=if physics{
@@ -533,7 +533,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                                 }
                             }
                         }
-                        if let Ok(t)=terrain(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.terrain_side()){terrain_baked+=1;return Ok(t);}
+                        if let Ok(t)=terrain_with_scale(base.as_ref(),mask,std::array::from_fn(|i|layers[i].as_ref()),quality.terrain_side(),s.terrain_scale){terrain_baked+=1;return Ok(t);}
                     }
                     if base.is_none(){terrain_fallback+=1;eprintln!("terrain {}: original texture unresolved, using neutral placeholder",s.name);return Ok(terrain_placeholder());}
                 }

@@ -105,15 +105,16 @@ pub fn hemi(t:&Texture,uv:[f32;2])->f32{
 }
 /// Bake an RGBA terrain mask and up to four original diffuse layers into one texture.
 /// Tiling is a preview approximation; no normal maps or retail shader evaluation.
-pub fn terrain(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],side:u32)->Result<Texture,String>{
+pub fn terrain(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],side:u32)->Result<Texture,String>{terrain_with_scale(base,mask,layers,side,16.)}
+pub fn terrain_with_scale(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],side:u32,scale:f32)->Result<Texture,String>{
     mask.validate()?;if let Some(t)=base{t.validate()?;}
     for t in layers.iter().flatten(){t.validate()?;}
-    if side==0||side>1024{return Err("invalid terrain bake size".into());}
+    if side==0||side>1024||!scale.is_finite()||!(0.1..=128.).contains(&scale){return Err("invalid terrain bake size or scale".into());}
     if layers.iter().all(Option::is_none){return Err("no terrain layers".into());}
     let mut rgba=Vec::with_capacity((side*side*4) as usize);
     for y in 0..side{for x in 0..side{
         let uv=[(x as f32+0.5)/side as f32,(y as f32+0.5)/side as f32];
-        let weights=pixel(mask,uv,false);
+        let weights: [f32;4]=std::array::from_fn(|i|light_channel(mask,uv,i));
         let sample_detail=|t:&Texture,uv:[f32;2]|-> [f32;4]{
             let x=uv[0].rem_euclid(1.)*t.width as f32-0.5;
             let y=uv[1].rem_euclid(1.)*t.height as f32-0.5;
@@ -124,11 +125,11 @@ pub fn terrain(base:Option<&Texture>,mask:&Texture,layers:[Option<&Texture>;4],s
         };
         let mut sum=0.;let mut rgb=[0.;3];
         for i in 0..4{if let Some(t)=layers[i]{
-            let c=sample_detail(t,[uv[0]*16.,uv[1]*16.]);let w=f32::from(weights[i]);sum+=w;
+            let c=sample_detail(t,[uv[0]*scale,uv[1]*scale]);let w=weights[i];sum+=w;
             for k in 0..3{rgb[k]+=w*c[k];}
         }}
         let b=base.map(|t|pixel(t,uv,false)).unwrap_or([100,108,76,255]);
-        for k in 0..3{rgba.push(if sum>0.{let detail=rgb[k]/sum;if base.is_some(){(detail*0.65+f32::from(b[k])*0.35) as u8}else{detail as u8}}else{b[k]});}
+        for k in 0..3{rgba.push(if sum>0.{let detail=rgb[k]/sum;if base.is_some(){(f32::from(b[k])*detail/127.5).clamp(0.,255.).round() as u8}else{detail.clamp(0.,255.).round() as u8}}else{b[k]});}
         rgba.push(255);
     }}
     Ok(Texture{width:side,height:side,rgba})
@@ -174,14 +175,17 @@ mod terrain_budget_tests{use super::*;#[test]fn low_terrain_priority(){assert_eq
 pub fn terrain_atlas(layers:[Option<&Texture>;4],side:u32)->Result<Texture,String>{
     if !(16..=512).contains(&side)||layers.iter().all(Option::is_none){return Err("invalid terrain atlas inputs".into());}
     for t in layers.iter().flatten(){t.validate()?;}
-    let stride=side+2;let width=stride*2;let mut rgba=vec![0u8;(width*width*4) as usize];
-    for (i,t) in layers.into_iter().enumerate(){for y in 0..stride{for x in 0..stride{
+    let stride=side+2;let width=stride*2;let height=width+1;let mut rgba=vec![0u8;(width*height*4) as usize];
+    let decode=|v:u8|{let v=f32::from(v)/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
+    let encode=|v:f32|{let s=if v<=0.0031308{12.92*v}else{1.055*v.powf(1./2.4)-0.055};(s.clamp(0.,1.)*255.).round() as u8};
+    for (i,t) in layers.into_iter().enumerate(){let mut average=[0.;3];for y in 0..stride{for x in 0..stride{
         let px=(x as i32-1).rem_euclid(side as i32) as f32;
         let py=(y as i32-1).rem_euclid(side as i32) as f32;
         let p=t.map(|t|pixel(t,[(px+0.5)/side as f32,(py+0.5)/side as f32],true)).unwrap_or([128,128,128,255]);
         let dx=(i as u32%2)*stride+x;let dy=(i as u32/2)*stride+y;let at=((dy*width+dx)*4) as usize;rgba[at..at+4].copy_from_slice(&p);
-    }}}
-    Ok(Texture{width,height:width,rgba})
+        if x>0&&x<=side&&y>0&&y<=side{for k in 0..3{average[k]+=decode(p[k]);}}
+    }}let at=((width*width+i as u32)*4) as usize;for k in 0..3{rgba[at+k]=encode(average[k]/(side*side) as f32);}rgba[at+3]=255;}
+    Ok(Texture{width,height,rgba})
 }
 /// Sample a linear lightmap channel, with clamped bilinear texel centers.
 pub fn light_channel(t:&Texture,uv:[f32;2],channel:usize)->f32{
@@ -199,7 +203,9 @@ pub fn pack_baked_light(hemi:f32,sun:f32)->f32{
 #[cfg(test)]
 mod terrain_0553_tests{
     use super::*;
-    #[test]fn atlas_has_periodic_gutters(){let t=Texture{width:2,height:1,rgba:vec![255,0,0,255,0,255,0,255]};let a=terrain_atlas([Some(&t),None,None,None],16).unwrap();assert_eq!((a.width,a.height),(36,36));let at=|x:usize,y:usize|&a.rgba[(y*36+x)*4..(y*36+x)*4+4];assert_eq!(at(0,1),at(16,1));assert_eq!(at(17,1),at(1,1));assert_eq!(at(19,1),[128,128,128,255]);}
+    #[test]fn atlas_has_periodic_gutters(){let t=Texture{width:2,height:1,rgba:vec![255,0,0,255,0,255,0,255]};let a=terrain_atlas([Some(&t),None,None,None],16).unwrap();assert_eq!((a.width,a.height),(36,37));let at=|x:usize,y:usize|&a.rgba[(y*36+x)*4..(y*36+x)*4+4];assert_eq!(at(0,1),at(16,1));assert_eq!(at(17,1),at(1,1));assert_eq!(at(19,1),[128,128,128,255]);}
+    #[test]fn atlas_average_is_linear_light(){let t=Texture{width:2,height:1,rgba:vec![0,0,0,255,255,255,255,255]};let a=terrain_atlas([Some(&t),None,None,None],16).unwrap();let at=(a.width*a.width*4) as usize;assert!((i32::from(a.rgba[at])-188).abs()<=1);}
+    #[test]fn neutral_detail_keeps_base(){let base=Texture{width:1,height:1,rgba:vec![80,100,120,255]};let mask=Texture{width:1,height:1,rgba:vec![255,0,0,0]};let detail=Texture{width:1,height:1,rgba:vec![128,128,128,255]};let t=terrain(Some(&base),&mask,[Some(&detail),None,None,None],1).unwrap();assert!(t.rgba[..3].iter().zip(&base.rgba[..3]).all(|(a,b)|a.abs_diff(*b)<=1));}
     #[test]fn linear_light_channels_independent(){let t=Texture{width:2,height:1,rgba:vec![0,255,0,0,0,0,0,255]};assert_eq!(light_channel(&t,[0.25,0.5],1),1.);assert_eq!(light_channel(&t,[0.25,0.5],3),0.);assert!((light_channel(&t,[0.5,0.5],3)-0.5).abs()<0.0001);}
     #[test]fn vertex_packing_exact(){assert_eq!(pack_baked_light(0.,0.),2.);assert_eq!(pack_baked_light(1.,1.),65537.);assert_eq!(pack_baked_light(1.,0.),65282.);}
 }

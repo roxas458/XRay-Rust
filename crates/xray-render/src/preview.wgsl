@@ -152,7 +152,7 @@ struct SurfaceSample { albedo:vec4<f32>, normal:vec3<f32>, gloss:f32, ao:f32, em
 // Sample only mip zero and fade to the base at unresolved frequencies.
 fn terrain_detail(uv:vec2<f32>,ux:vec2<f32>,uy:vec2<f32>,scale:f32)->vec3<f32>{
     let dimensions=vec2<f32>(textureDimensions(detail_tex,0));
-    let stride=dimensions*0.5;let inner=stride-vec2<f32>(2.0);
+    let stride=vec2<f32>(dimensions.x,dimensions.y-1.0)*0.5;let inner=stride-vec2<f32>(2.0);
     let tile_uv=vec2<f32>(1.0)+fract(uv*scale)*inner;
     let mask_size=vec2<f32>(textureDimensions(height_tex,0));
     let mask_uv=clamp(uv,vec2<f32>(0.5)/mask_size,vec2<f32>(1.0)-vec2<f32>(0.5)/mask_size);
@@ -161,16 +161,18 @@ fn terrain_detail(uv:vec2<f32>,ux:vec2<f32>,uy:vec2<f32>,scale:f32)->vec3<f32>{
     if sum<0.0001{return vec3<f32>(1.0);}
     let footprint=max(length(ux*scale*inner),length(uy*scale*inner));
     let fade=1.0-smoothstep(0.65,2.5,footprint);
-    if fade<=0.0{return vec3<f32>(1.0);}
     var rgb=vec3<f32>(0.0);
     for(var i=0u;i<4u;i+=1u){
         if weights[i]>0.0001{
             let offset=vec2<f32>(f32(i%2u),f32(i/2u))*stride;
-            rgb+=textureSampleLevel(detail_tex,color_sampler,(tile_uv+offset)/dimensions,0.0).rgb*(weights[i]/sum);
+            let mean=textureLoad(detail_tex,vec2<i32>(i32(i),i32(dimensions.y)-1),0).rgb;
+            var color=mean;
+            if fade>0.0{color=mix(mean,textureSampleLevel(detail_tex,color_sampler,(tile_uv+offset)/dimensions,0.0).rgb,fade);}
+            rgb+=color*(weights[i]/sum);
         }
     }
     // A detail of sRGB 0.5 is neutral in the legacy multiply-by-two rule.
-    return mix(vec3<f32>(1.0),clamp(rgb/0.21404114,vec3<f32>(0.0),vec3<f32>(4.0)),fade);
+    return clamp(rgb/0.21404114,vec3<f32>(0.0),vec3<f32>(4.0));
 }
 fn sample_surface(v:Out)->SurfaceSample {
     let dx=dpdx(v.world_pos);

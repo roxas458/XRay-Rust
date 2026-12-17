@@ -64,6 +64,6 @@ fn oriented_normal(q:vec2<i32>,p:vec3<f32>)->vec3<f32>{
     let a=textureLoad(albedo_tex,q,0);
     let props=textureLoad(properties_tex,q,0);
     let metallic=props.z*atmosphere.controls.x;
-    let bounce=min(sum/12.0*0.85,vec3<f32>(0.45))*a.rgb*(1.0-metallic)*mix(0.3,1.0,a.a)*(1.0-smoothstep(30.0,50.0,distance));
+    let bounce=min(sum/12.0*0.85,vec3<f32>(0.45))*a.rgb*(1.0-metallic)*mix(0.3,1.0,floor(a.a/32.0)/31.0)*(1.0-smoothstep(30.0,50.0,distance));
     return vec4<f32>(bounce,0.0);
 }
