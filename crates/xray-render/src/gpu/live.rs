@@ -1,4 +1,4 @@
-//! Bounded preview animation bridge. Physics for NPCs is not implemented.
+//! Bounded preview animation bridge with graph-constrained collision sweeps.
 use super::{GpuMesh,Vec3};
 use std::sync::Arc;
 use xray_alife::Simulation;
@@ -46,7 +46,7 @@ impl Model{
 /// Freeze the last sampled source pose, then blend in model space.
 /// No extra baked frames or GPU resources are allocated.
 #[derive(Default)]
-pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32}
+pub struct Crossfade{last:Option<Sample>,source:Option<Sample>,age:f32,ik:ik::IkState,channels:channels::Mixer,marker:Option<(Sample,f32)>,base_clock:f32,last_distance:Option<f32>}
 impl Crossfade{
     fn reset(&mut self){*self=Self::default();}
     fn update(&mut self,next:&Sample,dt:f32)->f32{
@@ -120,7 +120,7 @@ impl LivePreview{
     }
     pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
     pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>,world:&xray_physics::CollisionWorld){
-        self.sim.advance(dt,observer);
+        self.sim.advance_checked(dt,observer,|from,to|world.npc_edge_fraction(from,to));
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
         let elapsed=self.upload_clock;self.upload_clock=0.;
@@ -156,7 +156,7 @@ impl LivePreview{
                 targets[slot]=Some(i);chosen.remove(&i);
             }
         }
-        let mut completed=Vec::new();
+        let mut completed=Vec::new();let mut marked=Vec::new();
         for (visual,target) in self.visuals.iter_mut().zip(targets){
             let Some(target)=target else{
                 visual.blend.reset();
@@ -187,11 +187,12 @@ impl LivePreview{
                 }
             })};
             let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
-            let base_rate=fallback.and_then(|i|visual.model.metadata.get(["auto-idle","auto-walk","auto-run"][i])).and_then(|m|m.root_speed).map(|speed|{
-                let desired=match a.motion{Motion::Idle=>0.,Motion::Walk=>1.5,Motion::Run=>4.};
-                if desired>0.{(desired/speed).clamp(0.65,1.5)}else{1.}
-            }).unwrap_or(1.);
-            visual.blend.base_clock+=elapsed*base_rate;
+            let distance=visual.blend.last_distance.replace(a.distance_travelled).map(|last|(a.distance_travelled-last).max(0.)).unwrap_or(0.);
+            let root_speed=fallback.and_then(|i|visual.model.metadata.get(["auto-idle","auto-walk","auto-run"][i])).and_then(|m|m.root_speed);
+            let step=if a.motion==Motion::Idle{elapsed}else if let Some(speed)=root_speed{
+                (distance/speed).min(elapsed*3.)
+            }else{elapsed};
+            visual.blend.base_clock+=step;
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
             let sample=clip.filter(|c|c.valid()).map(|c|{
                 let frame=phase.map(|p|p*(if looped{c.len()}else{c.len()-1}) as f32).unwrap_or_else(||(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32);
@@ -206,6 +207,7 @@ impl LivePreview{
                         if let Some(meta)=visual.model.meta(&sample){
                             for mark in meta.crossed_marks(*t,seconds,sample.wrap&&seconds<*t){
                                 if std::env::var("XRAY_ANIMATION_MARKS").ok().as_deref()==Some("1"){println!("XRAY_ANIMATION_MARK: npc={}; name={mark}",a.seed.id);}
+                                if exiting.is_none()&&matches!(&sample.key,ClipKey::Named(_, _)){marked.push((a.seed.id,mark.to_owned()));}
                             }
                         }
                     }
@@ -272,6 +274,7 @@ impl LivePreview{
             }
         }
         if dispatched{if let Some(encoder)=encoder{queue.submit(std::iter::once(encoder.finish()));}}
+        for (id,mark) in marked{let _=self.sim.queue_animation_mark(id,&mark);}
         for id in completed{let _=self.sim.queue_signal(id,"anim_end");}
     }
 }

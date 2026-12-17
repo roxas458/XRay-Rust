@@ -52,6 +52,22 @@ impl CollisionWorld {
         let feet=[origin[0],origin[1]-hit.time_of_impact+GAP*2.,origin[2]];
         self.clear(feet,STAND).then_some(feet)
     }
+    /// Limit a graph edge by a capsule sweep. Keep navigation on the edge:
+    /// no lateral sliding, no root-motion teleport or off-graph correction.
+    pub fn npc_edge_fraction(&self,from:[f32;3],to:[f32;3])->f32{
+        if !finite(from)||!finite(to){return 0.;}
+        let delta=vector![to[0]-from[0],to[1]-from[1],to[2]-from[2]];
+        let len2=delta.norm_squared();
+        if len2<=1.0e-8{return 1.;}if len2>36.{return 0.;}
+        let mut feet=from;feet[1]+=GAP*2.;
+        let controller=KinematicCharacterController{offset:CharacterLength::Absolute(GAP),slide:false,autostep:None,snap_to_ground:None,..Default::default()};
+        let moved=controller.move_shape(0.1,&self.bodies,&self.colliders,&self.queries,&capsule(STAND),&pose(feet,STAND),delta,QueryFilter::default(),|_|{}).translation;
+        let fraction=moved.dot(&delta)/len2;
+        if !fraction.is_finite(){return 0.;}
+        let fraction=fraction.clamp(0.,1.);
+        if (moved-delta*fraction).norm()>0.05{return 0.;}
+        if fraction>0.999{1.}else{fraction}
+    }
     /// Local foot contact ray without player capsule-clearance requirement.
     /// No long-range floor snapping or steep surface contacts.
     pub fn npc_foot_ground(&self,point:[f32;3])->Option<[f32;3]>{self.npc_foot_contact(point).map(|p|p.0)}
@@ -151,6 +167,12 @@ mod tests{
     #[test]fn rejects_bad_index(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,1,0]]).is_err());}
     #[test]fn rejects_degenerate(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,0,0]]).is_err());}
     #[test]fn rejects_nan(){assert!(CollisionWorld::new(vec![[f32::NAN,0.,0.]],vec![[0,0,0]]).is_err());}
+    #[test]fn npc_edge_sweep_limits_wall(){
+        let w=CollisionWorld::new(vec![[-20.,0.,-20.],[-20.,0.,20.],[20.,0.,20.],[20.,0.,-20.],[2.,0.,-5.],[2.,5.,-5.],[2.,5.,5.],[2.,0.,5.]],vec![[0,1,2],[0,2,3],[4,5,6],[4,6,7]]).unwrap();
+        assert!(w.npc_edge_fraction([0.;3],[0.2,0.,0.])>0.99);
+        assert!(w.npc_edge_fraction([1.5,0.,0.],[2.5,0.,0.])<0.5);
+        assert_eq!(w.npc_edge_fraction([f32::NAN,0.,0.],[0.;3]),0.);
+    }
     #[test]fn local_foot_contact_rejects_distant_and_invalid(){
         let w=floor();
         let (p,n)=w.npc_foot_contact([1.,0.08,1.]).unwrap();assert!(p[1].abs()<0.0001);assert!(n[1]>0.99);

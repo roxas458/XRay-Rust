@@ -108,6 +108,12 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     }).collect::<Vec<_>>();
     let registered=exits.into_iter().filter(|(id,base,clip,seconds)|sim.register_exit(*id,base,clip,*seconds)).count();
     println!("XRAY_ANIMATION_EXITS: registered={registered}");
+    let paces=sim.agents.iter().enumerate().filter_map(|(i,a)|{
+        let model=&models.get(agent_models[i].as_ref()?)?.as_ref()?.1;
+        Some((a.seed.id,model.metadata.get("auto-walk").and_then(|m|m.root_speed),model.metadata.get("auto-run").and_then(|m|m.root_speed)))
+    }).collect::<Vec<_>>();
+    let paced=paces.into_iter().filter(|(id,w,r)|sim.register_root_speeds(*id,*w,*r)).count();
+    println!("XRAY_ROOT_NAVIGATION: models_resolved={paced}");
     let agent_models=sim.agents.iter().zip(agent_models).filter_map(|(a,key)|key.map(|k|(a.seed.id,k))).collect();
     Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default()})
 }

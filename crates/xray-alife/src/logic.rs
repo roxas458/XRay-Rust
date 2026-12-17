@@ -111,6 +111,12 @@ impl Simulation{
     }
     /// Queue a signal only for an active state's authored signal rule.
     /// No animation or patrol completion signals are fabricated.
+    /// Only explicit native projection rules named anim_mark_<name> receive
+    /// a mark. Never turn an arbitrary OMF label into anim_end or a Lua call.
+    pub fn queue_animation_mark(&mut self,id:u32,mark:&str)->bool{
+        if !valid_signal(mark)||mark.len()>80{return false;}
+        self.queue_signal(id,&format!("anim_mark_{mark}"))
+    }
     pub fn queue_signal(&mut self,id:u32,signal:&str)->bool{
         if !valid_signal(signal)||self.exits.contains_key(&id){return false;}
         let Some(job)=self.job(id)else{return false;};
@@ -198,6 +204,15 @@ mod tests{
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
     }
     #[test]fn conditional_transition_and_save(){let mut s=sim();s.update_logic(0.25,|_|true);let save=s.logic_snapshot();let mut t=sim();t.restore_logic(&save).unwrap();t.update_logic(0.25,|_|false);assert_eq!(t.active_scheme(1),Some("walker@start"));t.update_logic(0.25,|_|true);assert_eq!(t.active_scheme(1),Some("remark@wait"));for _ in 0..30{t.advance(0.1,[0.;3]);}assert_eq!(t.agents[0].position,[0.;3]);}
+    #[test]fn mark_dispatch_requires_explicit_rule(){
+        let mut s=sim();
+        let rule=&mut s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap().rules[0];
+        rule.signal=Some("anim_mark_Left".into());rule.after=0.;
+        assert!(!s.queue_animation_mark(1,"unknown"));
+        assert!(!s.queue_animation_mark(1,"bad name"));
+        assert!(s.queue_animation_mark(1,"Left"));s.update_logic(0.25,|_|true);
+        assert_eq!(s.active_scheme(1),Some("remark@wait"));
+    }
     #[test]fn scoped_signal_and_consumption(){
         let mut s=sim();let scheme=s.logic.get_mut(&(0,"j".into())).unwrap();
         let rule=&mut scheme.states.get_mut("walker@start").unwrap().rules[0];rule.signal=Some("start".into());rule.after=0.;

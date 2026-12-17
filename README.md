@@ -298,3 +298,7 @@ Resolved animpoint exit clips defer authored state transitions and cover release
 ## 0.37.0 — Native Animation Channels & Advanced Character Simulation (experimental)
 
 Independent partial-pose fade channels, imported OMF blend parameters and marker intervals, additive procedural pose correction, conservative running IK and initial RootMover extraction/cadence adjustment. See [runtime notes](docs/alife-0370.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
+
+## 0.38.0 — Native Root Motion & Full Character Animation Runtime (experimental)
+
+RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, distance-driven visual cadence and explicit OMF marker signal dispatch. See [runtime notes](docs/alife-0380.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
