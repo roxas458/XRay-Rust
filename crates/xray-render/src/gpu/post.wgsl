@@ -9,12 +9,17 @@ struct Out{@builtin(position) position:vec4<f32>,@location(0) uv:vec2<f32>,}
 }
 @fragment fn fs_bloom(v:Out)->@location(0) vec4<f32>{
     let step=3.0/vec2<f32>(textureDimensions(hdr,0));
-    var sum=vec3<f32>(0.0);
+    var sum=vec3<f32>(0.0);var total=0.0;
     for(var y=-1;y<=1;y+=1){for(var x=-1;x<=1;x+=1){
         let s=textureSampleLevel(hdr,samp,v.uv+vec2<f32>(f32(x),f32(y))*step,0.0);
-        sum+=max(s.rgb*exposure.x-vec3<f32>(1.0),vec3<f32>(0.0));
+        let rgb=max(s.rgb*exposure.x,vec3<f32>(0.0));
+        let brightness=max(rgb.r,max(rgb.g,rgb.b));
+        let knee=clamp(brightness-0.5,0.0,1.0);
+        let contribution=max(brightness-1.0,knee*knee*0.5)/max(brightness,0.0001);
+        let weight=f32((2-abs(x))*(2-abs(y)));
+        sum+=rgb*contribution*weight;total+=weight;
     }}
-    return vec4<f32>(sum/9.0,1.0);
+    return vec4<f32>(sum/total,1.0);
 }
 @fragment fn fs_tone(v:Out)->@location(0) vec4<f32>{
     let c=textureLoad(hdr,vec2<i32>(v.position.xy),0);

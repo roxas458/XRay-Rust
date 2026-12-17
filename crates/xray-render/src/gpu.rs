@@ -46,6 +46,15 @@ struct State {
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{upload_aux(device,queue,t,wgpu::TextureFormat::Rgba8Unorm)}
+fn upload_normal_mips(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture,budget:usize)->(wgpu::Texture,usize){
+    let mips=crate::normal::mip_chain(t,budget).unwrap_or_default();
+    let size=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
+    let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("normalized bump mip chain"),size,mip_level_count:1+mips.len() as u32,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8Unorm,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
+    for (i,p) in std::iter::once(t).chain(mips.iter()).enumerate(){
+        queue.write_texture(wgpu::ImageCopyTexture{texture:&tex,mip_level:i as u32,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&p.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(p.width*4),rows_per_image:Some(p.height)},wgpu::Extent3d{width:p.width,height:p.height,depth_or_array_layers:1});
+    }
+    (tex,mips.iter().map(|p|p.rgba.len()).sum())
+}
 fn upload_aux(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture,format:wgpu::TextureFormat)->wgpu::Texture{
     let size=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
     let tex=device.create_texture(&wgpu::TextureDescriptor{label:Some("linear tangent normal"),size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]});
@@ -135,6 +144,8 @@ impl State {
         let mut meshes=Vec::new();
         let mut texture_cache=std::collections::HashMap::<(u32,u32,u64,bool),Arc<wgpu::Texture>>::new();
         let mip_budget=scene.remaining_bytes().min(16*1024*1024);let mut mip_bytes=0usize;
+        // Only use unused scene headroom; do not steal the existing diffuse mip cap.
+        let normal_mip_budget=scene.remaining_bytes().saturating_sub(mip_budget).min(8*1024*1024);let mut normal_mip_bytes=0usize;
         let flat=Arc::new(upload_normal(&device,&queue,&crate::normal::flat()));
         let mut normal_cache=std::collections::HashMap::<*const crate::Texture,Arc<wgpu::Texture>>::new();
         let neutral_detail=Arc::new(upload_aux(&device,&queue,&crate::Texture::white(),wgpu::TextureFormat::Rgba8UnormSrgb));
@@ -151,7 +162,10 @@ impl State {
             let n=scene.normal_maps.get(&m.material.name);
             let normal=if let Some(n)=n{
                 let key=Arc::as_ptr(n);
-                normal_cache.entry(key).or_insert_with(||{payload.textures+=n.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,n))}).clone()
+                normal_cache.entry(key).or_insert_with(||{
+                    let (texture,extra)=upload_normal_mips(&device,&queue,n,normal_mip_budget.saturating_sub(normal_mip_bytes));
+                    normal_mip_bytes+=extra;payload.textures+=(n.rgba.len()+extra) as u64;Arc::new(texture)
+                }).clone()
             }else{flat.clone()};
             let properties=scene.surface_properties.get(&m.material.name).copied().unwrap_or_default();
             let d=scene.detail_maps.get(&m.material.name);
@@ -213,7 +227,7 @@ impl State {
         println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
-        println!("XRAY_GPU_NORMALS: unique={}",normal_cache.len());
+        println!("XRAY_GPU_NORMALS: unique={}; mip_bytes={normal_mip_bytes}; mip_budget={normal_mip_budget}",normal_cache.len());
         println!("XRAY_STREAM_INIT: enabled={stream_enabled}; staged_bytes={staging_bytes}; staged_meshes={}",meshes.iter().filter(|m|m.stream.is_some()).count());
         println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}");
         println!("XRAY_GPU_DETAIL: unique={}",detail_cache.len());
