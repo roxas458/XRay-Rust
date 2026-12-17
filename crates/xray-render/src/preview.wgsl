@@ -134,6 +134,15 @@ fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
 }
 struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) light: f32, }
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world_pos: vec3<f32>, @location(2) light: f32, @location(3) depth: f32, @location(4) sun_access:f32, }
+fn vegetation_offset(p:vec3<f32>,bend:f32,kind:f32,time:f32)->vec3<f32>{
+    let amplitude=select(1.0,2.0,kind>1.5);
+    let wave=sin(time*1.8+p.x*0.12+p.z*0.09);
+    let gust=0.82+0.18*sin(time*0.43+p.x*0.035+p.z*0.025);
+    let secondary=cos(time*1.2+p.z*0.14);
+    let flutter=sin(time*3.1+p.x*0.41+p.z*0.27);
+    let flex=bend*bend*amplitude;
+    return vec3<f32>((wave*0.12*gust+flutter*0.018)*flex,-abs(wave)*0.014*flex,(secondary*0.07*gust+flutter*0.012)*flex);
+}
 @vertex fn vs_main(v: In) -> Out {
     var o: Out;
     var pos=v.position;
@@ -142,10 +151,7 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         let packed=max(-v.light-1.0,0.0);
         let bend=floor(packed)/255.0;
         light=fract(packed)*2.0;
-        let wave=sin(atmosphere.direction.w*1.8+pos.x*0.12+pos.z*0.09);
-        let amplitude=select(1.0,2.0,material.values.w>1.5);
-        pos.x += wave*bend*bend*0.12*amplitude;
-        pos.z += cos(atmosphere.direction.w*1.2+pos.z*0.14)*bend*bend*0.07*amplitude;
+        pos+=vegetation_offset(pos,bend,material.values.w,atmosphere.direction.w);
         sun_access=light;
     }else if v.light>=2.0{
         let packed=u32(v.light-2.0);light=f32(packed>>8u)/255.0;sun_access=f32(packed&255u)/255.0;
@@ -278,14 +284,13 @@ fn puddle_factor(p:vec3<f32>,n:vec3<f32>,wet:f32,eligible:f32)->f32{
     let puddle_pattern=sin(p.x*0.47+sin(p.z*0.27))*cos(p.z*0.39)+0.3*sin(p.x*1.1+p.z*0.8);
     return atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(n.y))*smoothstep(0.1,0.65,puddle_pattern);
 }
-fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f32,emission:f32,position:vec3<f32>,contact_ao:f32,profile:vec3<f32>)->vec3<f32>{
+fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f32,emission:f32,position:vec3<f32>,contact_ao:f32,profile:vec3<f32>,foliage:bool)->vec3<f32>{
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(ao,0.0,1.0);
     var rgb = albedo * light;
     if atmosphere.distance.w > 0.5 {
         // Two-sided preview surfaces need consistent diffuse shading.
         let sun_direction=-normalize(atmosphere.direction.xyz);
         let ndl=dot(normal,sun_direction);
-        let foliage=profile.y>0.95;
         let sun=select(max(ndl,0.0),clamp(abs(ndl)*0.7+0.15,0.0,1.0),foliage);
         // Authored lightmap hemisphere values act as baked occlusion.
         // Separate diffuse ambient and direct sunlight rather than applying
@@ -304,6 +309,10 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
         let shine=mix(gloss,max(gloss,0.7),wet);
         let highlight=shine*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
         let direct=atmosphere.sun.rgb*(sun+highlight)*sun_access*mix(0.18,1.0,visibility);
+        // Two-sided leaf transmission approximation: light behind the
+        // visible leaf, bounded by the authored sunlight and shadow map.
+        let leaf_transmission=select(0.0,0.24*max(-ndl,0.0)*max(dot(-view_dir,sun_direction),0.0),foliage);
+        let transmitted=albedo*atmosphere.sun.rgb*leaf_transmission*sun_access*mix(0.18,1.0,visibility)*vec3<f32>(0.95,1.0,0.70);
         let local=local_illumination(position,normal);
         rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045));
         // Low-cost analytic sky response, not a reflected scene or cubemap.
@@ -335,6 +344,7 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
             }
             rgb=indirect_diffuse+sun_term+pbr_local(base,n,view_dir,position,rough,metal)+indirect_spec;
         }
+        rgb+=transmitted;
         if puddle>0.0{rgb=mix(rgb,environment_color(sky_reflection)*0.55+rgb*0.35,puddle*0.6);}
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
@@ -384,7 +394,7 @@ fn water_normal_at(v:Out)->vec3<f32>{
 fn shade_forward(v:Out)->vec4<f32>{
     let surface=sample_surface(v);
     let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
-    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,v.sun_access,surface.emission,v.world_pos,1.0,material.pbr.xyz);
+    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,v.sun_access,surface.emission,v.world_pos,1.0,material.pbr.xyz,material.values.w>0.5);
     var alpha = 1.0;
     if mode == 2.0 {
         alpha=texel.a;
@@ -493,9 +503,12 @@ struct GBufferOut {
     let s=sample_surface(v);
     // 5 bits each, stored as an exact integer in the existing RGBA16Float alpha.
     let packed=round(clamp(s.ao,0.0,1.0)*31.0)*32.0+round(clamp(v.sun_access,0.0,1.0)*31.0);
+    // Store exact byte flags in the existing UNORM channel, not an extra
+    // G-buffer target: fog=1, vegetation=2, wet-material eligibility=4.
+    let bits=select(0u,1u,material.values.z>0.5)|select(0u,2u,material.values.w>0.5)|select(0u,4u,material.pbr.z>0.5);
     return GBufferOut(vec4<f32>(s.albedo.rgb,packed),
         vec4<f32>(s.normal*0.5+vec3<f32>(0.5),s.gloss),
-        vec4<f32>(s.emission*0.5,material.values.z,material.pbr.x,material.pbr.y));
+        vec4<f32>(s.emission*0.5,f32(bits)/255.0,material.pbr.x,material.pbr.y));
 }
 struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, settings:vec4<f32>, }
 @group(3) @binding(0) var g_albedo:texture_2d<f32>;
@@ -552,11 +565,12 @@ fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     let v=n.xyz*2.0-vec3<f32>(1.0);
     let normal=v/max(length(v),0.000001);
     let contact_ao=screen_ao(coord,size,world,normal);
-    var rgb=shade_surface(a.rgb,normal,n.w,floor(a.a/32.0)/31.0,(a.a-floor(a.a/32.0)*32.0)/31.0,flags.x*2.0,world,contact_ao,vec3<f32>(flags.z,flags.w,select(1.0,0.0,flags.w>0.95)));
+    let bits=u32(round(flags.y*255.0));
+    var rgb=shade_surface(a.rgb,normal,n.w,floor(a.a/32.0)/31.0,(a.a-floor(a.a/32.0)*32.0)/31.0,flags.x*2.0,world,contact_ao,vec3<f32>(flags.z,flags.w,select(0.0,1.0,(bits&4u)!=0u)),(bits&2u)!=0u);
     // Initial bounded highlight shoulder on opaque geometry only. This is
     // not a full scene HDR target, exposure or post-processing chain.
     if !hdr {rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));}
-    if flags.y>0.5 {
+    if (bits&1u)!=0u {
         let depth=(resolve_camera.vp*vec4<f32>(world,1.0)).w;
         rgb=apply_fog(rgb,world,depth);
     }

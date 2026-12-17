@@ -15,6 +15,13 @@ pub fn legacy_profile(name:&str,mode:DrawMode)->[f32;4]{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn wind_deformation_matches_shadow_shader(){
+        fn wind(s:&str)->&str{let start=s.find("fn vegetation_offset(").unwrap();let end=s[start..].find("\n}").unwrap()+2; &s[start..start+end]}
+        assert_eq!(wind(include_str!("preview.wgsl")),wind(include_str!("gpu/shadow.wgsl")));
+    }
+    #[test]fn gbuffer_material_flag_bytes_roundtrip(){
+        for bits in 0u32..8{let unorm=(bits as f32/255.*255.).round() as u32;assert_eq!(unorm,bits);}
+    }
     #[test]fn conservative_legacy_defaults(){
         assert_eq!(legacy_profile("brick_wall",DrawMode::Opaque)[0],0.);
         assert_eq!(legacy_profile("textures/metal/steel",DrawMode::Opaque)[0],0.75);

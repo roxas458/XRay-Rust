@@ -44,7 +44,8 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
     let incoming=delta/max(distance,0.0001);
     let oriented=select(normal,-normal,dot(normal,incoming)>0.0);
     let props=textureLoad(properties_tex,coord,0);
-    let eligible=select(1.0,0.0,props.w>0.95||props.x>0.25);
+    let bits=u32(round(props.y*255.0));
+    let eligible=select(0.0,1.0,(bits&4u)!=0u&&props.x<=0.25);
     let wet=eligible*rain_exposure(world)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
     let puddle_pattern=sin(world.x*0.47+sin(world.z*0.27))*cos(world.z*0.39)+0.3*sin(world.x*1.1+world.z*0.8);
     let puddle=atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(normal.y))*smoothstep(0.1,0.65,puddle_pattern);
