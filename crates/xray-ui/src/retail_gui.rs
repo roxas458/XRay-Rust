@@ -397,7 +397,8 @@ impl Skin{
                 let rect=responses[i].0;
                 let anchor=layout.pictures.iter().find(|pic|pic.name.eq_ignore_ascii_case("magnifire")||pic.name.eq_ignore_ascii_case("magnifier")).or_else(||layout.pictures.iter().find(|pic|layout.moving_art(pic)));
                 if let Some(anchor)=anchor{
-                    let dy=rect.center().y-place(canvas,anchor.rect).center().y;
+                    let target=rect.center().y-place(canvas,anchor.rect).center().y;
+                    let dy=ctx.animate_value_with_time(egui::Id::new(("retail_selector",page)),target,0.16);
                     for pic in layout.pictures.iter().filter(|pic|layout.moving_art(pic)){
                         if let Some((tex,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){
                             ui.painter().image(tex.id(),place(canvas,pic.rect).translate(Vec2::new(0.,dy)),uv,Color32::from_white_alpha(pic.opacity));
@@ -434,7 +435,7 @@ impl Skin{
     }
     fn hud_text(&self,painter:&egui::Painter,rect:egui::Rect,text:&str,color:Color32,font:&str){
         let size=(rect.height()*0.72).clamp(10.,28.);
-        if !self.bitmap_caption_for(painter,rect.center(),text,size,color,Some(font)){painter.text(rect.center(),Align2::CENTER_CENTER,text,FontId::proportional(size),color);}
+        let style=crate::retail_draw::TextStyle{font:Some(font.to_owned()),color:None,align:crate::retail_draw::TextAlign::Center,caption:None};self.text_box(painter,rect,text,Some(&style),color,crate::retail_draw::TextAlign::Center,size);
     }
     fn hud_radar(&self,painter:&egui::Painter,rect:egui::Rect,m:&Model,language:crate::Language)->bool{
         let Some(map)=&self.catalog.map else{return false;};
@@ -494,12 +495,12 @@ impl Skin{
         let radar_rect=radar.map(|r|place(canvas,r)).unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
         let radar_size=radar_rect.width().min(radar_rect.height());
         let radar_rect=egui::Rect::from_center_size(radar_rect.center(),Vec2::splat(radar_size));
+        // Some authored map frames are opaque. Paint the frame first so the
+        // actual map cannot disappear underneath its background.
+        if let Some(z)=zone{if let Some(pic)=z.hud_picture(&["background"]){if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}}}
         let radar_ready=self.hud_radar(&painter,radar_rect,m,language);
         if radar_ready{
             if let Some(z)=zone{
-                if let Some(pic)=z.hud_picture(&["background"]).filter(|p|p.rect.w>=16.&&p.rect.h>=16.){
-                    if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
-                }
                 if let Some(pic)=z.hud_picture(&["compass"]).filter(|p|p.rect.w>=8.&&p.rect.h>=8.){
                     if let Some((t,uv))=self.picture(pic){
                         let r=place(canvas,pic.rect);let center=r.center();let (s,c)=(-m.yaw).sin_cos();
@@ -587,28 +588,29 @@ impl Skin{
         ui.allocate_ui_at_rect(area,|ui|{
             ui.set_clip_rect(area);
             egui::ScrollArea::vertical().id_source(("retail_inventory",side)).max_height(area.height()).show(ui,|ui|{
-                let cell=((area.width()-15.)/spec.cols as f32).max(4.);
-                let cell_h=(area.height()/spec.rows as f32).max(4.);
+                let max_cell=((area.width()-15.)/spec.cols as f32).max(4.);
+                let cell=spec.cell.map(|[w,_]|w*area.width()/spec.rect.w.max(1.)).unwrap_or(max_cell).clamp(4.,max_cell);
+                let cell_h=spec.cell.map(|[_,h]|h*area.height()/spec.rect.h.max(1.)).unwrap_or(area.height()/spec.rows as f32).max(4.);
                 let (grid,_)=ui.allocate_exact_size(Vec2::new(cell*spec.cols as f32,cell_h*height as f32),Sense::hover());
                 let painter=ui.painter();
                 let first=((area.top()-grid.top())/cell_h).floor().max(0.) as usize;
                 let end=(((area.bottom()-grid.top())/cell_h).ceil().max(0.) as usize).min(height);
                 for y in first.min(height)..end{for x in 0..spec.cols{
                     let r=egui::Rect::from_min_size(grid.min+Vec2::new(x as f32*cell,y as f32*cell_h),Vec2::new(cell,cell_h));
-                    if painter.clip_rect().intersects(r){painter.rect_filled(r.shrink(1.),0.,Color32::from_rgba_unmultiplied(35,38,32,220));painter.rect_stroke(r,0.,egui::Stroke::new(1.,Color32::from_gray(75)));}
+                    if painter.clip_rect().intersects(r)&&!self.draw_sprite(painter,"ui_grid_blank",r){painter.rect_filled(r.shrink(1.),0.,Color32::from_rgba_unmultiplied(35,38,32,220));painter.rect_stroke(r,0.,egui::Stroke::new(1.,Color32::from_gray(75)));}
                 }}
                 for c in &cells{
                     let Some(row)=rows.iter().find(|r|r.id==c.id)else{continue;};
                     let rect=egui::Rect::from_min_size(grid.min+Vec2::new(c.x as f32*cell,c.y as f32*cell_h),Vec2::new(c.w as f32*cell,c.h as f32*cell_h)).shrink(1.);
                     if !area.intersects(rect){continue;}
                     let response=ui.interact(rect,ui.id().with((side,c.id)),Sense::click_and_drag());
-                    ui.painter().rect_filled(rect,1.,Color32::from_rgb(58,62,47));
+                    if *selected==Some(row.id)||response.hovered(){if !self.draw_sprite(ui.painter(),"ui_grid_selected",rect){ui.painter().rect_filled(rect,1.,Color32::from_rgb(58,62,47));}}
                     if !self.paint_item(ui,&row.section,rect){ui.painter().text(rect.center(),Align2::CENTER_CENTER,"?",FontId::proportional(14.),Color32::LIGHT_GRAY);}
                     if *selected==Some(row.id)||response.hovered(){ui.painter().rect_stroke(rect,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
                     if response.clicked()||response.drag_started(){*selected=Some(row.id);}
                     if response.drag_started(){*drag=Some(row.id);}
                     if released&&ui.input(|i|i.pointer.interact_pos().is_some_and(|v|rect.contains(v))){*selected=Some(row.id);}
-                    response.on_hover_text(format!("{}\n{:.2} kg{}",row.name,row.grams as f32/1000.,if row.description.is_empty(){String::new()}else{format!("\n{}",row.description.chars().take(240).collect::<String>())}));
+                    response.on_hover_ui(|ui|{ui.set_max_width(320.);let (title,_)=ui.allocate_exact_size(Vec2::new(280.,26.),Sense::hover());self.draw_strip(ui.painter(),"ui_ingame2_servers_list_button",title);self.text_box(ui.painter(),title.shrink(3.),&row.name,None,Color32::LIGHT_GRAY,crate::retail_draw::TextAlign::Center,18.);ui.label(format!("{:.2} kg",row.grams as f32/1000.));if !row.description.is_empty(){ui.label(row.description.chars().take(240).collect::<String>());}});
                 }
             });
         });released
@@ -633,7 +635,7 @@ impl Skin{
             let player_area=place(canvas,player_spec.rect);
             let released_player=self.inventory_cells(ui,player_area,player_spec,&m.rows,&p.order,&mut p.selected,&mut p.drag,"player");
             if let Some(other)=partner{
-                let spec=l.inventory_grid(if other.trader{&["dragdrop_partner_bag","dragdrop_deadbody_bag"]}else{&["dragdrop_deadbody_bag","dragdrop_partner_bag"]}).unwrap_or(crate::retail::GridSpec{rect:Rect{x:12.,y:140.,w:310.,h:560.},cols:7,rows:14});
+                let spec=l.inventory_grid(if other.trader{&["dragdrop_partner_bag","dragdrop_deadbody_bag"]}else{&["dragdrop_deadbody_bag","dragdrop_partner_bag"]}).unwrap_or(crate::retail::GridSpec{rect:Rect{x:12.,y:140.,w:310.,h:560.},cols:7,rows:14,cell:None});
                 let ids=other.rows.iter().map(|r|r.id).collect::<Vec<_>>();
                 let released_partner=self.inventory_cells(ui,place(canvas,spec.rect),spec,&other.rows,&ids,&mut p.partner_selected,&mut p.drag,"partner");
                 if released_player{if let Some(id)=p.drag.filter(|id|other.rows.iter().any(|r|r.id==*id)){p.partner_selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:true});}}}
@@ -780,6 +782,7 @@ impl Skin{
                     }else{Rect{x:45.,y:105.,w:930.,h:595.}}
                 }else{Rect{x:45.,y:105.,w:930.,h:595.}};
                 let area=place(canvas,area);
+                if p.pda_tab==0{self.draw_strip(ui.painter(),"ui_ingame2_servers_list_button",egui::Rect::from_min_size(area.min,Vec2::new(area.width(),22.)));}
                 ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));
                     if p.pda_tab==1{self.pda_map(ui,m,p,Vec2::new(area.width(),(area.height()-36.).max(1.)));}else{egui::ScrollArea::vertical().id_source("pda_tasks").max_height(area.height()).show(ui,|ui|{p.task_journal(ui,m);});}
                 });

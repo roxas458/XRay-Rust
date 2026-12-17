@@ -158,7 +158,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             if let Some(colors)=n.children().find(|c|c.has_tag_name("text_color")){
                 for c in colors.children().filter(Node::is_element){if let Some(color)=xml_color(c){l.text_colors.entry(name.clone()).or_default().insert(c.tag_name().name().to_owned(),color);}}
             }
-            if tag.starts_with("dragdrop_")||n.attribute("cols_num").is_some(){let cols=attr(n,"cols_num").unwrap_or(8.).clamp(1.,16.) as usize;let rows=attr(n,"rows_num").unwrap_or(8.).clamp(1.,64.) as usize;l.grids.entry(name.clone()).or_insert(GridSpec{rect:r,cols,rows});}
+            if tag.starts_with("dragdrop_")||n.attribute("cols_num").is_some(){let cols=attr(n,"cols_num").unwrap_or(8.).clamp(1.,16.) as usize;let rows=attr(n,"rows_num").unwrap_or(8.).clamp(1.,64.) as usize;l.grids.entry(name.clone()).or_insert(GridSpec{rect:r,cols,rows,cell:attr(n,"cell_width").zip(attr(n,"cell_height")).filter(|(w,h)|*w>=4.&&*w<=256.&&*h>=4.&&*h<=256.).map(|(w,h)|[w,h])});}
             if let Some(slot)=n.attribute("slot_id").or_else(||n.attribute("slot")).and_then(|v|v.parse::<u16>().ok()){
                 l.equipment.entry(slot).or_insert(r);
             }
@@ -556,7 +556,7 @@ mod hud_052_tests{
 }
 
 #[derive(Clone,Copy,Debug)]
-pub struct GridSpec{pub rect:Rect,pub cols:usize,pub rows:usize}
+pub struct GridSpec{pub rect:Rect,pub cols:usize,pub rows:usize,pub cell:Option<[f32;2]>}
 impl Layout{
     pub fn inventory_grid(&self,names:&[&str])->Option<GridSpec>{names.iter().find_map(|name|self.grids.get(*name).copied())}
 }
@@ -664,4 +664,10 @@ mod draw_0552_tests{
     use super::*;
     #[test]fn authored_text_and_state_colors(){let l=parse_layout("opt","<button id='b' width='40' height='20'><text font='letterica16' r='170' g='171' b='172' align='r'>caption</text><text_color><h r='210' g='211' b='212'/></text_color></button>").unwrap();assert_eq!(l.text_styles["b"].color,Some([170,171,172,255]));assert_eq!(l.text_styles["b"].align,crate::retail_draw::TextAlign::Right);assert_eq!(l.text_colors["b"]["h"],[210,211,212,255]);}
     #[test]fn scope_uses_own_tab(){let l=parse_layout("opt","<tab_video x='10' y='20'><list width='40' height='20' x='15' y='6'/></tab_video><tab_sound x='30' y='40'><list width='50' height='16' x='4' y='8'/></tab_sound>").unwrap();assert_eq!(l.scoped_rect("tab_sound","list"),Some(Rect{x:4.,y:8.,w:50.,h:16.}));}
+}
+
+#[cfg(test)]
+mod grid_0552_tests{
+    use super::*;
+    #[test]fn authored_cell_dimensions(){let l=parse_layout("actor_menu","<dragdrop_bag width='308' height='590' cols_num='7' rows_num='14' cell_width='41' cell_height='41'/>").unwrap();assert_eq!(l.grids["dragdrop_bag"].cell,Some([41.,41.]));}
 }

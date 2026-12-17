@@ -131,6 +131,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     }
     for font in catalog.fonts.values(){if !wanted.contains(&font.texture){wanted.push(font.texture.clone());}}
     let mut essential=catalog.fonts.values().map(|f|f.texture.clone()).collect::<std::collections::BTreeSet<_>>();
+    for (key,sp) in &catalog.sprites{if xray_rust::ui::retail_draw::CONTROL_SPRITES.iter().any(|base|key==*base||key.starts_with(&format!("{base}_"))){essential.insert(sp.texture.clone());}}
     essential.extend(catalog.map.iter().map(|m|m.texture.clone()));essential.extend(catalog.global_map.iter().cloned());
     if !menu_only{essential.insert(icon_path.to_owned());essential.extend(catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")||l.source.contains("actor_menu")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)));}
     let priority=|p:&String|if essential.contains(p){0}else if menu.contains(p){1}else{2};
