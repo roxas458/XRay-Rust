@@ -42,8 +42,8 @@ impl Crossfade{
         alpha
     }
 }
-pub struct ActorVisual{pub agent:usize,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
-pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:Vec<Option<String>>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
+pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
+pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
 fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
@@ -53,8 +53,7 @@ fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
 impl LivePreview{
     pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
-        let index=self.sim.agents.iter().position(|a|a.seed.id==id)?;
-        let key=self.agent_models.get(index)?.as_ref()?;
+        let key=self.agent_models.get(&id)?;
         self.visuals.iter().find(|v|&v.key==key)?.model.named.get(name).filter(|c|c.valid())
     }
     pub(super) fn animation_snapshot(&self)->Vec<xray_alife::animation::SavedPlayback>{
@@ -106,17 +105,20 @@ impl LivePreview{
         // allocating or uploading a new model when the player moves.
         let mut candidates=(0..self.sim.agents.len()).filter(|&i|self.sim.agents[i].online).collect::<Vec<_>>();
         candidates.sort_by(|&a,&b|xray_alife::distance(self.sim.agents[a].position,observer).total_cmp(&xray_alife::distance(self.sim.agents[b].position,observer)));
-        self.playbacks.retain(|id,_|self.sim.agents.iter().any(|a|a.seed.id==*id));
+        self.playbacks.retain(|id,clock|{
+            let Some((base,epoch,looped))=self.sim.active_animation(*id)else{return false;};
+            clock.current(*id,epoch).is_some_and(|n|if looped{xray_alife::animation::variant(base,n).is_some()}else{base==n})
+        });
         let mut used=std::collections::BTreeSet::new();let mut completed=Vec::new();
         for visual in &mut self.visuals{
-            let target=candidates.iter().copied().find(|i|!used.contains(i)&&self.agent_models.get(*i).and_then(Option::as_deref)==Some(visual.key.as_str()));
+            let target=candidates.iter().copied().find(|i|!used.contains(i)&&self.agent_models.get(&self.sim.agents[*i].seed.id).map(String::as_str)==Some(visual.key.as_str()));
             let Some(target)=target else{
                 visual.blend.reset();
                 for j in 0..visual.model.rest.len(){if let Some(m)=meshes.get_mut(visual.first+j){m.hidden=true;}}
                 continue;
             };
             used.insert(target);
-            if visual.agent!=target{visual.agent=target;visual.elapsed=0.;visual.blend.reset();}
+            if visual.agent!=target||visual.actor_id!=self.sim.agents[target].seed.id{visual.agent=target;visual.actor_id=self.sim.agents[target].seed.id;visual.elapsed=0.;visual.blend.reset();}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;}
             visual.elapsed+=elapsed;

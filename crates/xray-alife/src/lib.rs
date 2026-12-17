@@ -169,7 +169,7 @@ impl Simulation{
         for (index,job) in self.jobs.iter().enumerate(){
             if occupied.contains(&index){continue;}
             let Some(i)=ids.iter().copied().find(|i|{
-                let a=&self.agents[*i];!self.job_by_agent.contains_key(&a.seed.id)&&self.assigned.get(&a.seed.id)==Some(&job.terrain)&&a.seed.section==job.section
+                let a=&self.agents[*i];!self.job_by_agent.contains_key(&a.seed.id)&&self.assigned.get(&a.seed.id)==Some(&job.terrain)&&a.seed.section==job.section&&self.nav.position(a.node).is_some_and(|p|distance(p,a.position)<0.001)
             })else{continue;};
             let a=&mut self.agents[i];let id=a.seed.id;
             self.job_by_agent.insert(id,index);occupied.insert(index);added+=1;
@@ -342,6 +342,14 @@ mod job_tests{
         for i in 0..2{assert!(s.assign_terrain(0x8000_0000+i,0));}s
     }
     #[test]fn exclusive_and_stable(){let mut s=sim();let job=Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:100};assert_eq!(s.install_jobs(vec![job.clone(),job]),1);assert!(s.job(0x8000_0000).is_some());assert!(s.job(0x8000_0001).is_none());for _ in 0..100{s.advance(0.1,[0.;3]);}assert!(s.job_arrived(0x8000_0000));assert_eq!(s.agents[0].position,[2.,0.,0.]);}
+    #[test]fn refill_waits_for_navigation_anchor(){
+        let mut s=sim();
+        s.agents[0].position=[0.5,0.,0.];
+        s.agents[1].position=[0.5,0.,0.];
+        assert_eq!(s.install_jobs(vec![Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:1}]),0);
+        s.agents[1].position=[0.;3];assert_eq!(s.refill_jobs(),1);
+        assert!(s.job(0x8000_0000).is_none());assert!(s.job(0x8000_0001).is_some());
+    }
     #[test]fn refill_vacancy_preserves_exclusivity(){
         let mut s=sim();let job=Job{name:"one".into(),terrain:0,section:"named_npc".into(),patrol:0,priority:1};
         s.install_jobs(vec![job]);assert_eq!(s.refill_jobs(),0);

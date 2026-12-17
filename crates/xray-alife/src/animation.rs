@@ -98,7 +98,7 @@ impl Playback{
     pub fn restore(&mut self,id:u32,name:&str,epoch:u64,fraction:f32,finished:bool,duration:f32,looped:bool)->bool{
         if !valid_name(name)||!fraction.is_finite()||!(0.0..=1.).contains(&fraction)||!duration.is_finite()||duration<=0.||
             (looped&&(finished||fraction>=1.))||(!looped&&finished!=(fraction>=1.)){return false;}
-        self.key=Some((id,name.to_owned(),epoch));self.elapsed=fraction*duration;self.finished=finished;true
+        self.key=Some((id,name.to_owned(),epoch));self.elapsed=fraction*duration;self.finished=finished;self.cycles=0;true
     }
     pub fn advance_loop(&mut self,id:u32,name:&str,epoch:u64,dt:f32,duration:f32)->Option<f32>{
         if !valid_name(name)||!dt.is_finite()||dt<0.||!duration.is_finite()||duration<=0.{return None;}
