@@ -42,6 +42,9 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 impl Installation{
     pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>,BTreeMap<String,xray_alife::character::Identity>,BTreeMap<String,xray_alife::character::Requirements>){
         let mut requirements=BTreeMap::new();let mut records=BTreeMap::new();let mut conflicting=std::collections::BTreeSet::new();
+        let mut record_classes=BTreeMap::<String,Vec<String>>::new();
+        let mut profile_records=BTreeMap::<String,(Vec<String>,xray_alife::character::Requirements,Option<String>)>::new();
+        let mut conflicting_profiles=std::collections::BTreeSet::new();
         let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::<String,Vec<String>>::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
@@ -56,7 +59,7 @@ impl Installation{
             for c in doc.elements_named("specific_character"){
                 let Some(id)=c.find_attribute("id").filter(|s|!s.trim().is_empty())else{continue;};
                 if conflicting.contains(id){continue;}
-                let field=|tag|c.children_named(tag).next().map(|v|v.get_text().trim().to_owned()).filter(|v|!v.is_empty());
+                let field=|tag: &str|c.children_named(tag).next().map(|v|v.get_text().trim().to_owned()).filter(|v|!v.is_empty());
                 let record=xray_alife::character::Identity{
                     specific_id:id.to_owned(),profile_id:String::new(),name_key:field("name"),
                     community:field("community"),rank:field("rank").and_then(|v|v.parse().ok()),
@@ -65,27 +68,40 @@ impl Installation{
                     team_default:c.find_attribute("team_default").is_some_and(|v|v.trim()=="1"),
                     visual:field("visual"),mechanic:field("mechanic_mode").is_some_and(|v|v=="1"),npc_config:field("npc_config"),
                 };
-                if records.get(id).is_some_and(|old|old!=&record){
-                    records.remove(id);visuals.remove(id);conflicting.insert(id.to_owned());continue;
+                let mut names=c.children_named("class").flat_map(|c|class_names(c.get_text())).collect::<Vec<_>>();names.sort();names.dedup();
+                if records.get(id).is_some_and(|old|old!=&record)||record_classes.get(id).is_some_and(|old|old!=&names){
+                    records.remove(id);visuals.remove(id);record_classes.remove(id);conflicting.insert(id.to_owned());continue;
                 }
                 if let Some(v)=&record.visual{visuals.insert(id.to_owned(),v.clone());}
-                if record.eligible_for_class(){for class in c.children_named("class").flat_map(|c|class_names(c.get_text())){classes.entry(class).or_default().push(id.to_owned());}}
+                record_classes.insert(id.to_owned(),names);
                 records.insert(id.to_owned(),record);
             }
             for c in doc.elements_named("character"){
-                if let Some(id)=c.find_attribute("id"){
-                    let mut names=c.children_named("class").flat_map(|c|class_names(c.get_text())).collect::<Vec<_>>();
-                    names.sort();names.dedup();profile_classes.insert(id.to_owned(),names);
-                    let number=|tag|c.children_named(tag).next().and_then(|v|v.get_text().trim().parse::<i32>().ok());
-                    requirements.insert(id.to_owned(),xray_alife::character::Requirements{rank:number("rank"),reputation:number("reputation")});
-                }
-                if let Some(id)=c.find_attribute("id"){
-                    let mut choices=c.children_named("specific_character");
-                    if let Some(v)=choices.next(){let v=v.get_text().trim();if !v.is_empty()&&choices.next().is_none(){profiles.insert(id.to_owned(),v.to_owned());}}
-                }
+                let Some(id)=c.find_attribute("id").filter(|v|!v.trim().is_empty())else{continue;};
+                if conflicting_profiles.contains(id){continue;}
+                let mut names=c.children_named("class").flat_map(|c|class_names(c.get_text())).collect::<Vec<_>>();
+                names.sort();names.dedup();
+                let number=|tag: &str|c.children_named(tag).next().and_then(|v|v.get_text().trim().parse::<i32>().ok());
+                let req=xray_alife::character::Requirements{rank:number("rank"),reputation:number("reputation")};
+                let mut choices=c.children_named("specific_character");
+                let alias=match choices.next(){
+                    Some(v) if !v.get_text().trim().is_empty()&&choices.next().is_none()=>Some(v.get_text().trim().to_owned()),
+                    Some(_)=>{profile_records.remove(id);conflicting_profiles.insert(id.to_owned());continue;},
+                    None=>None,
+                };
+                insert_profile_record(&mut profile_records,&mut conflicting_profiles,id,(names,req,alias));
             }
         }
-        profiles.retain(|_,id|visuals.contains_key(id));
+        for (id,names) in record_classes{
+            if records.get(&id).is_some_and(|r|r.eligible_for_class()){
+                for class in names{classes.entry(class).or_default().push(id.clone());}
+            }
+        }
+        for (id,(names,req,alias)) in profile_records{
+            requirements.insert(id.clone(),req);
+            if let Some(specific)=alias{profiles.insert(id,specific);}else{profile_classes.insert(id,names);}
+        }
+        println!("XRAY_CHARACTER_CONFLICTS: specific={}; profiles={}",conflicting.len(),conflicting_profiles.len());
         let mut pools=BTreeMap::new();
         for (profile,names) in profile_classes{
             // Preserve explicit identities; match each declared class token.
@@ -96,6 +112,11 @@ impl Installation{
         }
         println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles,records,requirements)
     }
+}
+fn insert_profile_record<T:PartialEq>(records:&mut BTreeMap<String,T>,conflicts:&mut std::collections::BTreeSet<String>,id:&str,record:T){
+    if conflicts.contains(id){return;}
+    if records.get(id).is_some_and(|old|old!=&record){records.remove(id);conflicts.insert(id.to_owned());}
+    else{records.insert(id.to_owned(),record);}
 }
 fn class_names(value:&str)->std::vec::IntoIter<String>{
     value.split(|c:char|c==','||c.is_ascii_whitespace()).map(str::trim).filter(|s|!s.is_empty()).take(64).map(str::to_owned).collect::<Vec<_>>().into_iter()
@@ -114,6 +135,7 @@ pub(super) fn select_character(exact:&BTreeMap<String,String>,pools:&BTreeMap<St
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn conflicting_profiles_never_reenter_catalog(){let mut m=BTreeMap::new();let mut c=std::collections::BTreeSet::new();insert_profile_record(&mut m,&mut c,"p",1);insert_profile_record(&mut m,&mut c,"p",1);assert_eq!(m.get("p"),Some(&1));insert_profile_record(&mut m,&mut c,"p",2);insert_profile_record(&mut m,&mut c,"p",1);assert!(!m.contains_key("p")&&c.contains("p"));}
     #[test]fn authored_class_list_keeps_each_token(){assert_eq!(class_names("stalker, veteran elite").collect::<Vec<_>>(),vec!["stalker","veteran","elite"]);}
     #[test]fn class_selection_is_stable_and_exact_wins(){
         let exact=BTreeMap::from([("named".into(),"unique.ogf".into())]);

@@ -7,7 +7,7 @@ impl Installation{
     pub fn campaign(&self,level:&str,graph:&xray_alife::GameGraph,level_id:u8,actor_custom_data:Option<&str>)->Result<Runtime,String>{
         let mut out=Runtime::default();
         out.exits=xray_script::campaign::exits(graph,level_id);
-        out.declared_info=self.info_portion_catalog();
+        out.declared_info=std::sync::Arc::new(self.info_portion_catalog());
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let mut blocked=0usize;
         // Exact actor logic names only. Do not execute arbitrary NPC logic as actor logic.

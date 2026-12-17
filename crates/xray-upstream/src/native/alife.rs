@@ -197,6 +197,9 @@ impl Installation{
             }
             if let AlifeObjectInherited::SimSquadScripted(squad)=&o.inherited{
                 squads+=1;
+                if h.spawn_id==u16::MAX||group_counts.get(&h.spawn_id)!=Some(&1){
+                    if squad.base.members.is_empty(){unresolved_squads+=1;}continue;
+                }
                 // Existing member ids are not regenerated. Scripted population is intentionally not guessed.
                 if !squad.base.members.is_empty(){continue;}
                 let members=field(&h.section,"npc").map(|s|list(&s)).unwrap_or_default();

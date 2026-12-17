@@ -361,7 +361,8 @@ impl Simulation{
         if crowd_enabled{entering.truncate(4);}
         for a in &mut self.agents{if a.online&&distance(a.position,observer)>100.{a.online=false;}}
         for (i,_) in entering{
-            let a=&mut self.agents[i];a.online=true;a.blocked_time=0.;a.avoid=None;
+            // Do not replay offline movement debt in the online physics world.
+            let a=&mut self.agents[i];a.online=true;a.offline_time=0.;a.blocked_time=0.;a.avoid=None;
         }
         let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,true)).collect::<Vec<_>>();
         let mut reroute_budget=2;
@@ -370,7 +371,7 @@ impl Simulation{
             let a=&mut self.agents[i];
             if let Some((from,to,ttl))=a.avoid{a.avoid=if ttl>0.1{Some((from,to,ttl-0.1))}else{None};}
             a.offline_time+=0.1;
-            let dt=if a.online{let dt=a.offline_time.min(0.25);a.offline_time=(a.offline_time-dt).max(0.);dt}else if a.offline_time>=1.{let dt=a.offline_time;a.offline_time=0.;dt}else{continue;};
+            let dt=if a.online{let dt=a.offline_time.min(0.1);a.offline_time=0.;dt}else if a.offline_time>=1.{let dt=a.offline_time;a.offline_time=0.;dt}else{continue;};
             a.pause=(a.pause-dt).max(0.);
             a.motion=Motion::Idle;
             if self.exits.contains_key(&a.seed.id){continue;}
@@ -632,5 +633,5 @@ mod home_0580_tests{
     fn job(node:u32)->Job{Job{name:"job".into(),terrain:node,section:"named".into(),patrol:0,priority:1}}
     #[test]fn unique_home_only(){let mut s=fixture();assert_eq!(s.assign_exclusive_homes(&[job(0),job(1)]),0);assert_eq!(s.assign_exclusive_homes(&[job(1)]),1);assert_eq!(s.assigned_terrain(1),Some(1));assert_eq!(s.assign_exclusive_homes(&[job(0)]),0);}
     #[test]fn named_without_job_waits(){let mut s=fixture();s.characters.insert(1,character::Identity{no_random:true,..Default::default()});for _ in 0..50{s.advance(0.1,[0.;3]);}assert_eq!(s.agents[0].position,[0.;3]);}
-    #[test]fn online_switch_keeps_elapsed_budget(){let mut s=fixture();for _ in 0..5{s.advance(0.1,[500.,0.,0.]);}assert!(s.agents[0].offline_time>0.3);s.advance(0.1,[0.;3]);assert!(s.agents[0].online);assert!(s.agents[0].offline_time>0.0);}
+    #[test]fn online_switch_discards_subsecond_movement_debt(){let mut s=fixture();for _ in 0..5{s.advance(0.1,[500.,0.,0.]);}assert!(s.agents[0].offline_time>0.3);s.advance(0.1,[0.;3]);assert!(s.agents[0].online);assert_eq!(s.agents[0].offline_time,0.0);}
 }

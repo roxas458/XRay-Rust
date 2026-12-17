@@ -34,7 +34,7 @@ impl Program{
 #[derive(Default)]
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
-    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,declared_info:BTreeSet<String>,feet:[f32;3],writable:bool,
+    npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,declared_info:std::sync::Arc<BTreeSet<String>>,feet:[f32;3],writable:bool,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
@@ -328,7 +328,7 @@ mod tests{
     #[test]fn declared_info_and_story_signal(){
         let p=program(b"function start() assert(xray.info_declared('ready')); assert(not xray.has_info('ready')); xray.story_npc_signal(42,'arrived') end");
         let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true,identity:None,scheme:None,state_age:None}];
-        let mut r=Runtime::default();r.story_npcs.insert(42,7);r.declared_info.insert("ready".into());let mut s=Story::default();let mut v=SessionVm::new().unwrap();
+        let mut r=Runtime::default();r.story_npcs.insert(42,7);std::sync::Arc::make_mut(&mut r.declared_info).insert("ready".into());let mut s=Story::default();let mut v=SessionVm::new().unwrap();
         v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();v.initialize(&p,&mut s,&r,&n,[0.;3]).unwrap();assert_eq!(s.drain_npc_signals(),vec![(7,"arrived".into())]);assert!(!s.has("ready"));
     }
     #[test]fn story_npc_exact_link(){

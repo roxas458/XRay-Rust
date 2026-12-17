@@ -26,7 +26,7 @@ impl Scheme{
 impl Simulation{
     pub fn install_logic(&mut self,schemes:HashMap<(u32,String),Scheme>)->usize{
         self.logic=schemes.into_iter().filter(|(k,s)|s.valid(self.patrols.len())&&self.jobs.iter().any(|j|j.terrain==k.0&&j.name==k.1)).collect();
-        self.active_logic.clear();self.pending_signals.clear();self.exits.clear();self.exit_catalog.clear();self.logic_elapsed=0.;
+        self.active_logic.clear();self.pending_signals.clear();self.exits.clear();self.exit_catalog.clear();self.logic_elapsed=0.;self.last_game_time=None;
         let ids=self.agents.iter().map(|a|a.seed.id).collect::<Vec<_>>();
         for id in ids{if let Some(job)=self.job(id){if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){let state=s.initial.clone();self.active_logic.insert(id,Active{state,age:0.,game_age:0.,epoch:0});}}}
         // Initial state, including a stationary remark, owns movement from
@@ -195,7 +195,7 @@ impl Simulation{
         rows.sort_by_key(|r|r.0);rows
     }
     pub fn game_timer_snapshot(&self)->Vec<(u32,f32)>{
-        let mut rows=self.active_logic.iter().map(|(&id,a)|(id,a.game_age)).collect::<Vec<_>>();rows.sort_by_key(|r|r.0);rows
+        let mut rows=self.active_logic.iter().filter_map(|(&id,a)|self.job(id).map(|_|(id,a.game_age))).collect::<Vec<_>>();rows.sort_by_key(|r|r.0);rows
     }
     pub fn validate_game_timers(&self,rows:&[(u32,f32)],logic:&SavedLogic)->Result<(),String>{
         let mut ids=BTreeSet::new();
@@ -218,7 +218,7 @@ impl Simulation{
     }
     pub fn restore_logic(&mut self,rows:&SavedLogic)->Result<(),String>{
         self.validate_logic_save(rows)?;
-        self.logic_elapsed=0.;self.last_game_time=None;self.pending_signals.clear();self.exits.clear();
+        self.logic_elapsed=0.;self.last_game_time=None;self.active_logic.clear();self.pending_signals.clear();self.exits.clear();
         for a in &mut self.agents{
             let id=a.seed.id;
             let Some(j)=self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))else{continue;};
@@ -240,6 +240,7 @@ mod tests{
         let scheme=Scheme{initial:"walker@start".into(),states:[("walker@start".into(),State{patrol:Some(0),cover:None,animation:None,animation_loop:false,rules:vec![Rule{target:"remark@wait".into(),after:0.5,game_after:None,required:vec!["ready".into()],absent:vec![],signal:None}]}),("remark@wait".into(),State{patrol:None,cover:None,animation:None,animation_loop:false,rules:vec![]})].into_iter().collect()};
         assert_eq!(s.install_logic([((0,"j".into()),scheme)].into_iter().collect()),1);s
     }
+    #[test]fn restore_discards_stale_active_record(){let mut s=sim();let rows=s.logic_snapshot();s.active_logic.insert(999,Active{state:"stale".into(),age:0.,game_age:10.,epoch:0});assert!(!s.game_timer_snapshot().iter().any(|r|r.0==999));s.restore_logic(&rows).unwrap();assert!(s.active_scheme(999).is_none());}
     #[test]fn game_timer_save_roundtrip(){let mut s=sim();s.update_logic_at(0.25,Some(100.),|_|false);s.update_logic_at(0.25,Some(115.),|_|false);let logic=s.logic_snapshot();let timers=s.game_timer_snapshot();let mut t=sim();t.restore_logic(&logic).unwrap();t.restore_game_timers(&timers).unwrap();assert_eq!(t.game_timer_snapshot(),timers);assert!(t.restore_game_timers(&[(999,1.)]).is_err());assert_eq!(t.game_timer_snapshot(),timers);}
     #[test]fn game_timer_wrap_and_rebase(){
         let mut s=sim();let r=&mut s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap().rules[0];r.after=0.;r.game_after=Some(20.);

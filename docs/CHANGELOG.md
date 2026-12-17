@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.62.0 — Full Engine Audit, Runtime Stability & Compilation Readiness (stabilization)
+
+- Reconcile online/offline movement invariant, reject ambiguous character profiles and squad IDs, clean restored logic state, share immutable info catalog, and correct manual workflow artifact naming. [Validation checklist](audit-0620.md). Source inspection only; compiler and test results pending.
+
 ## 0.61.0 — Original Quest Runtime, Lua Conditions & Gameplay Events (initial milestone)
 
 - Authored info declaration catalog, explicit info condition/action aliases, dialogue entry effects, story NPC signals and backward-compatible NPC game timer saves. [Validation notes](quest-0610.md). Source only; tests not run.
