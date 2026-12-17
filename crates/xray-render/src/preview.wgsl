@@ -56,7 +56,8 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     o.depth = o.clip.w;
     return o;
 }
-@fragment fn fs_main(v: Out) -> @location(0) vec4<f32> {
+struct SurfaceSample { albedo:vec4<f32>, normal:vec3<f32>, gloss:f32, ao:f32, emission:f32, }
+fn sample_surface(v:Out)->SurfaceSample {
     let dx=dpdx(v.world_pos);
     let dy=dpdy(v.world_pos);
     let ux=dpdx(v.uv);
@@ -90,18 +91,21 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
     }
     let mode = material.values.x;
     if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
-    let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(v.light,0.0,1.0);
-    var rgb = texel.rgb * light;
+    return SurfaceSample(texel,normal,gloss,clamp(v.light,0.0,1.0),material.surface.y);
+}
+fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32,position:vec3<f32>)->vec3<f32>{
+    let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(ao,0.0,1.0);
+    var rgb = albedo * light;
     if atmosphere.distance.w > 0.5 {
         // Two-sided preview surfaces need consistent diffuse shading.
         let sun = abs(dot(normal,-normalize(atmosphere.direction.xyz)));
         // Authored lightmap hemisphere values act as baked occlusion.
         // Separate diffuse ambient and direct sunlight rather than applying
         // the same attenuation to both. This is not a dynamic shadow map.
-        let ao=clamp(v.light,0.0,1.0);
+        
         let indirect=atmosphere.ambient.rgb*(0.30+0.70*ao);
         var visibility=1.0;
-        let sc=shadow.matrix*vec4<f32>(v.world_pos,1.0);
+        let sc=shadow.matrix*vec4<f32>(position,1.0);
         let suv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
         if shadow.settings.x>0.5 && all(suv>=vec2<f32>(0.0)) && all(suv<=vec2<f32>(1.0)) && sc.z>=0.0 && sc.z<=1.0 {
             let bias=0.0008+0.002*(1.0-sun);
@@ -109,21 +113,27 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
             let edge=min(min(suv.x,1.0-suv.x),min(suv.y,1.0-suv.y));
             visibility=mix(1.0,sample_visibility,smoothstep(0.0,0.08,edge));
         }
-        let to_eye=atmosphere.eye.xyz-v.world_pos;
+        let to_eye=atmosphere.eye.xyz-position;
         let view_dir=to_eye/max(length(to_eye),0.0001);
         let half_vector=view_dir-normalize(atmosphere.direction.xyz);
         let half_dir=half_vector/max(length(half_vector),0.0001);
         let highlight=gloss*0.14*pow(abs(dot(normal,half_dir)),16.0)*sun;
         let direct=atmosphere.sun.rgb*(sun+highlight)*ao*ao*mix(0.18,1.0,visibility);
-        let local=local_illumination(v.world_pos,normal);
-        rgb=texel.rgb*max(indirect+direct+local,vec3<f32>(0.045));
+        let local=local_illumination(position,normal);
+        rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045));
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     // Authored self-lit materials retain visible color in darkness. This
     // is a bounded forward approximation, not the retail emissive pass.
-    if material.surface.y>0.5 {
-        rgb=max(rgb,texel.rgb*material.surface.y);
+    if emission>0.5 {
+        rgb=max(rgb,albedo*emission);
     }
+    return rgb;
+}
+@fragment fn fs_main(v:Out)->@location(0) vec4<f32>{
+    let surface=sample_surface(v);
+    let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
+    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,surface.emission,v.world_pos);
     var alpha = 1.0;
     if mode == 2.0 { alpha = texel.a; }
     if mode == 3.0 {
@@ -138,4 +148,51 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         rgb = mix(rgb,atmosphere.fog.rgb,fog);
     }
     return vec4<f32>(rgb,alpha);
+}
+
+struct GBufferOut {
+    @location(0) albedo:vec4<f32>,
+    @location(1) normal_gloss:vec4<f32>,
+    @location(2) properties:vec4<f32>,
+}
+@fragment fn fs_geometry(v:Out)->GBufferOut{
+    let s=sample_surface(v);
+    return GBufferOut(vec4<f32>(s.albedo.rgb,s.ao),
+        vec4<f32>(s.normal*0.5+vec3<f32>(0.5),s.gloss),
+        vec4<f32>(s.emission*0.5,material.values.z,0.0,0.0));
+}
+struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
+@group(3) @binding(0) var g_albedo:texture_2d<f32>;
+@group(3) @binding(1) var g_normal:texture_2d<f32>;
+@group(3) @binding(2) var g_properties:texture_2d<f32>;
+@group(3) @binding(3) var g_depth:texture_depth_2d;
+@group(3) @binding(4) var<uniform> resolve_camera:ResolveCamera;
+@vertex fn vs_resolve(@builtin(vertex_index) id:u32)->@builtin(position) vec4<f32>{
+    let p=vec2<f32>(f32((id<<1u)&2u),f32(id&2u));
+    return vec4<f32>(p*2.0-vec2<f32>(1.0),0.0,1.0);
+}
+@fragment fn fs_resolve(@builtin(position) pixel:vec4<f32>)->@location(0) vec4<f32>{
+    let coord=vec2<i32>(pixel.xy);
+    let z=textureLoad(g_depth,coord,0);
+    if z>=1.0 {discard;}
+    let size=vec2<f32>(textureDimensions(g_albedo));
+    let ndc=vec2<f32>(pixel.x/size.x*2.0-1.0,1.0-pixel.y/size.y*2.0);
+    let p=resolve_camera.inverse_vp*vec4<f32>(ndc,z,1.0);
+    if abs(p.w)<0.0000001 {discard;}
+    let world=p.xyz/p.w;
+    let a=textureLoad(g_albedo,coord,0);
+    let n=textureLoad(g_normal,coord,0);
+    let flags=textureLoad(g_properties,coord,0);
+    let v=n.xyz*2.0-vec3<f32>(1.0);
+    let normal=v/max(length(v),0.000001);
+    var rgb=shade_surface(a.rgb,normal,n.w,a.a,flags.x*2.0,world);
+    // Initial bounded highlight shoulder on opaque geometry only. This is
+    // not a full scene HDR target, exposure or post-processing chain.
+    rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));
+    if flags.y>0.5 {
+        let depth=(resolve_camera.vp*vec4<f32>(world,1.0)).w;
+        let fog=smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(depth,0.0))*atmosphere.fog.w;
+        rgb=mix(rgb,atmosphere.fog.rgb,fog);
+    }
+    return vec4<f32>(rgb,1.0);
 }

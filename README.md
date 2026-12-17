@@ -328,3 +328,7 @@ Original material bump pairs resolved by XRF, linear normal/gloss decoding and d
 Import authored point and spot lights from the compiled level; bounded local-light forward accumulation. See [runtime notes](docs/render-0430.md). Windows workflow remains dispatch-only.
 
 0.43.0 also adds bounded authored detail textures and shared model THM normal maps. Deferred shading and parallax remain pending.
+
+## 0.44.0 — Native Deferred Rendering & Advanced Lighting Pipeline
+
+Opt-in experimental deferred opaque rendering with a bounded G-buffer and shared material/light evaluation. Set XRAY_DEFERRED=1 to request it; Forward Rendering remains the default. See [runtime notes](docs/render-0440.md). Manual Windows validation only.

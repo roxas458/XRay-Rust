@@ -1,0 +1,5 @@
+# 0.44.0 — Native Deferred Rendering & Advanced Lighting Pipeline
+
+- Experimental opt-in deferred path: opaque/cutout geometry writes RGBA16Float albedo/AO, RGBA8 normal/gloss and RGBA8 material flags. Existing sampleable depth reconstructs original-coordinate world position using inverse view-projection. Shared shading functions resolve weather, local lights, emission and solar shadows. Sky, transparent surfaces, water, rain and UI retain their forward passes; depth is preserved for transparent rendering.
+- Added 16 bytes/pixel of color attachments, capped at 64 MiB (1080p 31.64 MiB; depth already allocated). Oversized windows or initialization validation failure fall back to forward. Resize rebuilds targets; exceeding budget disables the experimental path for the session. Forward remains default, XRAY_DEFERRED=1 requests deferred.
+- Initial opaque highlight shoulder and floating-point material storage, not full HDR scene accumulation, auto-exposure or bloom. Two new regression tests authored, not run; WGSL validation not run. No Windows workflow dispatched.

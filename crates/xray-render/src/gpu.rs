@@ -17,6 +17,7 @@ mod shadow;
 mod rain;
 mod skinning;
 mod camera_basis;
+mod deferred;
 
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
@@ -25,7 +26,7 @@ struct GpuMesh {
 }
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,
+    config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
     pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline, camera: wgpu::Buffer, camera_group: wgpu::BindGroup, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
     shadow:shadow::Shadow,rain:rain::Rain,submitted:(usize,u64,u64),sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
@@ -39,7 +40,7 @@ fn upload_aux(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture,format:w
 fn depth(device:&wgpu::Device,w:u32,h:u32)->wgpu::TextureView {
     device.create_texture(&wgpu::TextureDescriptor{label:Some("depth"),size:wgpu::Extent3d{width:w,height:h,depth_or_array_layers:1},
         mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Depth32Float,
-        usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[]}).create_view(&Default::default())
+        usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[]}).create_view(&Default::default())
 }
 impl State {
     async fn new(window:Arc<Window>,scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,mut environment:Option<environment::EnvironmentView>,mut ui_config:Option<ui::UiConfig>)->Result<Self,String>{
@@ -158,13 +159,19 @@ impl State {
         let sky=environment.as_mut().and_then(|e|e.take_sky()).and_then(|s|sky::SkyRenderer::new(&device,&queue,config.format,s));
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
+        let deferred=if player.is_some()&&std::env::var("XRAY_DEFERRED").as_deref()==Ok("1"){
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let candidate=deferred::Deferred::new(&device,&camera_layout,&material_layout,&shadow.layout,&shader,config.format,config.width,config.height,&d);
+            if let Some(e)=device.pop_error_scope().await{eprintln!("XRAY_DEFERRED: forward fallback: {e}");None}else{candidate}
+        }else{None};
+        println!("XRAY_RENDER_PATH: {}",if deferred.is_some(){"deferred experimental"}else{"forward"});
         let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
         let playing=player.is_some();
         let mut grass=ui_config.as_mut().and_then(|c|c.grass.take());
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,pipeline,transparent_pipeline,camera,camera_group,atmosphere,local_lights,lights:scene.lights,shadow,rain,submitted:(0,0,0),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,pipeline,transparent_pipeline,camera,camera_group,atmosphere,local_lights,lights:scene.lights,shadow,rain,submitted:(0,0,0),sky,grass,material_layout,sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let max_side=self.device.limits().max_texture_dimension_2d;
@@ -173,6 +180,7 @@ impl State {
         self.config.width=w;self.config.height=h;
         self.surface.configure(&self.device,&self.config);
         self.depth=depth(&self.device,w,h);
+        if let Some(d)=self.deferred.as_mut(){if !d.resize(&self.device,w,h,&self.depth){self.deferred=None;eprintln!("XRAY_DEFERRED: forward fallback on resize");}}
     }
     fn key(&mut self,k:KeyCode){
         match k{KeyCode::ArrowLeft=>self.yaw=(self.yaw-0.12).rem_euclid(std::f32::consts::TAU),KeyCode::ArrowRight=>self.yaw=(self.yaw+0.12).rem_euclid(std::f32::consts::TAU),
@@ -285,19 +293,30 @@ impl State {
         let shadow_triangles=self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos);
         let rain_count=self.rain.prepare(&self.queue,vp,camera_pos,self.wind_time,if self.player.is_some(){env[1][2]}else{0.});
         let mut submitted=(0usize,0u64,shadow_triangles);
+        let frustum=visibility::Frustum::new(vp);
+        let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds));
+        let active_deferred=self.deferred.as_ref().filter(|_|vp.inverse().is_finite());
+        if let Some(d)=active_deferred{
+            d.prepare(&self.queue,vp);
+            let (draws,triangles)=d.geometry(&mut enc,&self.depth,&self.camera_group,self.meshes.iter().filter(|m|!m.transparent).filter(visible));
+            submitted.0+=draws;submitted.1+=triangles;
+            {
+                let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred background"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(clear),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
+                if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass);}
+            }
+            d.resolve(&mut enc,&view,&self.camera_group,&self.shadow.group);
+        }
         {
             let mut pass=enc.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("model preview"),
-                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(clear),store:wgpu::StoreOp::Store}})],
-                depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Discard}),stencil_ops:None}),
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&view,resolve_target:None,ops:wgpu::Operations{load:if active_deferred.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(clear)},store:wgpu::StoreOp::Store}})],
+                depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:if active_deferred.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(1.)},store:wgpu::StoreOp::Discard}),stencil_ops:None}),
                 occlusion_query_set:None,timestamp_writes:None});
-            if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass);}
+            if active_deferred.is_none(){if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass);}}
             pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.camera_group,&[]);pass.set_bind_group(2,&self.shadow.group,&[]);
-            let frustum=visibility::Frustum::new(vp);
-            let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds));
             let mut ordered:Vec<_>=self.meshes.iter().filter(|m|m.transparent).filter(visible).collect();
             ordered.sort_by(|a,b|b.center.distance_squared(camera_pos).total_cmp(&a.center.distance_squared(camera_pos)));
             let mut blending=false;
-            for m in self.meshes.iter().filter(|m|!m.transparent).filter(visible).chain(ordered){
+            for m in self.meshes.iter().filter(|m|active_deferred.is_none()&&!m.transparent).filter(visible).chain(ordered){
                 if m.transparent&&!blending{pass.set_pipeline(&self.transparent_pipeline);blending=true;}
                 pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);submitted.0+=1;submitted.1+=u64::from(m.count)/3;}
             self.rain.draw(rain_count,&mut pass);
