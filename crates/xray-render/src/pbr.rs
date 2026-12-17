@@ -20,6 +20,9 @@ mod tests{
         assert_eq!(legacy_profile("textures/metal/steel",DrawMode::Opaque)[0],0.75);
         assert_eq!(legacy_profile("metallurgy",DrawMode::Opaque)[0],0.);
     }
+    #[test]fn profile_values_fit_normalized_gbuffer(){
+        for name in ["","metal_plate","foliage:grass","wall"]{for mode in [DrawMode::Opaque,DrawMode::Cutout(96),DrawMode::Blend(0),DrawMode::Water]{assert!(legacy_profile(name,mode).iter().all(|v|(0.0..=1.0).contains(v)));}}
+    }
     #[test]fn non_ground_materials_exclude_puddles(){
         for mode in [DrawMode::Water,DrawMode::Blend(0),DrawMode::Cutout(96)]{assert_eq!(legacy_profile("metal",mode)[2],0.);}
         assert_eq!(legacy_profile("foliage:tree",DrawMode::Opaque)[2],0.);

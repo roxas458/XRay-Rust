@@ -50,7 +50,7 @@ impl Deferred{
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
         let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
-        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,shadow,water_layout,w,h,p.view(),depth,&targets.views[1],&uniform));
+        let reflection=post.as_ref().filter(|_|super::reflection::requested()&&fits_reflection(w,h)).map(|p|super::reflection::Reflection::new(device,camera,shadow,water_layout,w,h,p.view(),depth,&targets.views[1],&targets.views[2],&uniform));
         println!("XRAY_REFLECTIONS: enabled={}",reflection.is_some());
         let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1");
         println!("XRAY_HDR: enabled={}; ssao={ssao}",post.is_some());
@@ -63,7 +63,7 @@ impl Deferred{
         if let Some(p)=self.post.as_mut(){
             p.resize(device,w,h);
             if !fits_reflection(w,h){self.reflection=None;}
-            if let Some(r)=self.reflection.as_mut(){r.resize(device,water_layout,w,h,p.view(),depth,&self.targets.views[1],&self.uniform);}
+            if let Some(r)=self.reflection.as_mut(){r.resize(device,water_layout,w,h,p.view(),depth,&self.targets.views[1],&self.targets.views[2],&self.uniform);}
         }true
     }
     pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4){

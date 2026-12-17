@@ -352,3 +352,8 @@ Optional `XRAY_CSM=1` enables three nested, texel-snapped directional shadow map
 ## 0.47.0 — Native Advanced Reflections & Water Rendering
 
 Authored weather sky cubemaps are reused for material reflections and water; no duplicate cubemap allocation. Optional `XRAY_WET_SURFACES=1` adds time-smoothed rain wetness. `XRAY_SSR=1` and `XRAY_WATER_REFRACTION=1` request the experimental deferred HDR path and a half-resolution opaque scene snapshot. SSR is limited to opaque glossy/wet surfaces; water uses sky reflection and depth-guarded screen refraction. See [runtime notes](docs/render-0470.md). Windows validation remains manual-only.
+
+
+## 0.48.0 — Native Advanced Materials & Physically Based Lighting
+
+Optional `XRAY_PBR=1` selects GGX/Smith/Schlick direct lighting for sun and local lights with legacy gloss-derived roughness and conservative name-based metallic defaults. `XRAY_WATER_SSR=1` traces water reflections against the shared opaque HDR snapshot. `XRAY_PUDDLES=1` enables procedural wet patches and `XRAY_RAIN_OCCLUSION=1` adds a bounded top-down rain depth pass. See [runtime notes](docs/render-0480.md). Manual Windows validation only.
