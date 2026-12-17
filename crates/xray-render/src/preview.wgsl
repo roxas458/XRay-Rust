@@ -210,6 +210,31 @@ fn terrain_detail(uv:vec2<f32>,world_xz:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,dept
     // A detail of sRGB 0.5 is neutral in the legacy multiply-by-two rule.
     return clamp(rgb/0.21404114,vec3<f32>(0.0),vec3<f32>(4.0));
 }
+// Normal atlas uses the same authored RGBA weights and periodic coordinates
+// as diffuse. Do not generate mipmaps across tile boundaries.
+fn terrain_normal(uv:vec2<f32>,p:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,depth:f32,scale:f32)->vec4<f32>{
+    let dimensions=vec2<f32>(textureDimensions(normal_tex,0));
+    let stride=vec2<f32>(dimensions.x,dimensions.y-1.0)*0.5;
+    let inner=stride-vec2<f32>(2.0);
+    let repeat_rate=clamp(scale/128.0,0.0625,0.5);
+    let tile=vec2<f32>(1.0)+fract(p*repeat_rate)*inner;
+    let ms=vec2<f32>(textureDimensions(height_tex,0));
+    let weights=textureSampleLevel(height_tex,color_sampler,clamp(uv,vec2<f32>(0.5)/ms,vec2<f32>(1.0)-vec2<f32>(0.5)/ms),0.0);
+    let sum=dot(weights,vec4<f32>(1.0));
+    if sum<0.0001{return vec4<f32>(0.0,0.0,1.0,0.0);}
+    let footprint=max(length(wx*repeat_rate*inner),length(wy*repeat_rate*inner));
+    let fade=(1.0-smoothstep(1.0,4.0,footprint))*(1.0-smoothstep(35.0,100.0,depth));
+    var blended=vec4<f32>(0.0);
+    for(var i=0u;i<4u;i+=1u){
+        if weights[i]>0.0001{
+            let offset=vec2<f32>(f32(i%2u),f32(i/2u))*stride;
+            let v=textureSampleLevel(normal_tex,color_sampler,(tile+offset)/dimensions,0.0);
+            blended+=vec4<f32>(v.rgb*2.0-vec3<f32>(1.0),v.a)*(weights[i]/sum);
+        }
+    }
+    let local=mix(vec3<f32>(0.0,0.0,1.0),blended.xyz,fade);
+    return vec4<f32>(local/max(length(local),0.0001),blended.w*fade);
+}
 fn sample_surface(v:Out)->SurfaceSample {
     let dx=dpdx(v.world_pos);
     let dy=dpdy(v.world_pos);
@@ -245,7 +270,16 @@ fn sample_surface(v:Out)->SurfaceSample {
         texel=vec4<f32>(texel.rgb*mix(vec3<f32>(1.0),clamp(detail/0.21404114,vec3<f32>(0.3),vec3<f32>(2.5)),fade),texel.a);
     }
     var gloss=0.0;
-    if material.surface.x>0.5 && v.depth<90.0 && abs(det)>0.00000001 && length(n)>0.000001 {
+    if material.surface.x>0.5 && material.surface.w<0.0 && scale>0.0 && v.depth<100.0 {
+        let map=terrain_normal(uv,v.world_pos.xz,dx.xz,dy.xz,v.depth,scale);
+        let x=vec3<f32>(1.0,0.0,0.0);
+        let tangent=x-normal*dot(x,normal);
+        if length(tangent)>0.001{
+            let t=normalize(tangent);let b=normalize(cross(t,normal));
+            let mapped=t*map.x+b*map.y+normal*map.z;
+            if length(mapped)>0.001{normal=normalize(mapped);gloss=map.w*map.w;}
+        }
+    }else if material.surface.x>0.5 && v.depth<90.0 && abs(det)>0.00000001 && length(n)>0.000001 {
         let map=textureSampleGrad(normal_tex,color_sampler,uv,ux,uy);
         let t=(dx*uy.y-dy*ux.y)/det;
         let b=(dy*ux.x-dx*uy.x)/det;

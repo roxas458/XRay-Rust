@@ -163,7 +163,7 @@ impl State {
             let normal=if let Some(n)=n{
                 let key=Arc::as_ptr(n);
                 normal_cache.entry(key).or_insert_with(||{
-                    let (texture,extra)=upload_normal_mips(&device,&queue,n,normal_mip_budget.saturating_sub(normal_mip_bytes));
+                    let (texture,extra)=if m.material.name.starts_with("terrain:"){(upload_normal(&device,&queue,n),0)}else{upload_normal_mips(&device,&queue,n,normal_mip_budget.saturating_sub(normal_mip_bytes))};
                     normal_mip_bytes+=extra;payload.textures+=(n.rgba.len()+extra) as u64;Arc::new(texture)
                 }).clone()
             }else{flat.clone()};

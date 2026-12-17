@@ -648,6 +648,31 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_DETAIL_MAPS: surfaces={}; bytes={detail_used}; budget={detail_cap}",scene.detail_maps.keys().filter(|k|!k.starts_with("terrain:")).count());
+            // Extra scene headroom only, after existing material allocations.
+            let bump_budget=scene.remaining_bytes().min(8*1024*1024);
+            let mut terrain_bump_bytes=0usize;let mut terrain_bump_layers=0usize;let mut terrain_bump_count=0usize;
+            if std::env::var("XRAY_DISABLE_BUMP").as_deref()!=Ok("1"){
+                for mesh in &scene.meshes{
+                    let key=&mesh.material.name;
+                    let Some(surface)=key.strip_prefix("terrain:").and_then(|k|k.parse::<usize>().ok()).and_then(|i|world.surfaces.get(i))else{continue;};
+                    let Some(detail)=scene.detail_maps.get(key)else{continue;};
+                    if !scene.height_maps.contains_key(key){continue;}
+                    let side=detail.texture.width/2-2;
+                    let cost=detail.texture.rgba.len();
+                    if cost>bump_budget.saturating_sub(terrain_bump_bytes){continue;}
+                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|{
+                        let path=surface.layers[i].as_deref()?;
+                        let (a,b)=install.model_bump_pair(path)?;
+                        let main=read(&a).ok()?;let correction=read(&b).ok()?;
+                        xray_rust::render::normal::decode_pair(&main,&correction).and_then(|t|shrink(t,side)).ok()
+                    });
+                    if let Ok(atlas)=xray_rust::render::normal::terrain_atlas(std::array::from_fn(|i|layers[i].as_ref()),side){
+                        terrain_bump_layers+=layers.iter().flatten().count();terrain_bump_bytes+=atlas.rgba.len();terrain_bump_count+=1;
+                        scene.normal_maps.insert(key.clone(),std::sync::Arc::new(atlas));
+                    }
+                }
+            }
+            println!("XRAY_TERRAIN_BUMP: surfaces={terrain_bump_count}; layers={terrain_bump_layers}; bytes={terrain_bump_bytes}; budget={bump_budget}");
             let (center,radius)=scene.bounds()?;
             println!("XRAY_WORLD: level={level}; quality={quality:?}; batches={}; fallback={missing}; terrain_baked={terrain_baked}; terrain_fallback={terrain_fallback}; center={center:?}; radius={radius}",scene.meshes.len());
 
