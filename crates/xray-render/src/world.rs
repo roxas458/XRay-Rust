@@ -44,6 +44,9 @@ pub fn batch(parts:Vec<Part>,load:impl FnMut(&str)->Result<Texture,String>)->Res
     batch_quality(parts,Quality::Low,load)
 }
 pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->Result<Texture,String>)->Result<(Scene,usize),String>{
+    batch_quality_sized(parts,quality,|name,_|load(name))
+}
+pub fn batch_quality_sized(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str,u32)->Result<Texture,String>)->Result<(Scene,usize),String>{
     let mut groups:BTreeMap<(String,DrawMode),Vec<Part>>=BTreeMap::new();
     for p in parts{groups.entry((p.texture.clone(),p.mode)).or_default().push(p);}
     let mut meshes=Vec::new();let mut mesh_sectors=BTreeMap::new();let mut lod= BTreeMap::new();let mut missing=0;let mut resized=0;let mut tex_bytes=0usize;
@@ -76,7 +79,7 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
         }
         let texture=if name.is_empty(){Texture::white()}else{
             let cap=if name.starts_with("terrain:"){quality.terrain_side().min(texture_side(1024,quality.budget().saturating_sub(tex_bytes),1))}else{texture_side(quality.side(),quality.budget().saturating_sub(tex_bytes),remaining)};
-            match load(&name).and_then(|t|{if t.width.max(t.height)>cap{resized+=1;}shrink(t,cap)}){
+            match load(&name,cap).and_then(|t|{if t.width.max(t.height)>cap{resized+=1;}shrink(t,cap)}){
                 Ok(t) if tex_bytes+t.rgba.len()<=quality.budget()=>t,
                 Ok(_)=>{missing+=1;Texture::white()},
                 Err(e)=>{missing+=1;if missing<=20{eprintln!("texture {name}: {e}");}Texture::white()}
@@ -96,6 +99,11 @@ pub fn batch_quality(parts:Vec<Part>,quality:Quality,mut load:impl FnMut(&str)->
 mod tests{
     use super::*;
     fn part()->Part{Part{impostor:None,sectors:Vec::new(),vertices:vec![Vertex{position:[0.,0.,0.],uv:[0.,0.],light:1.};3],indices:vec![0,1,2],texture:"x".into(),mode:DrawMode::Opaque,far_indices:None}}
+    #[test]fn loader_receives_final_material_cap(){
+        let mut caps=Vec::new();
+        batch_quality_sized(vec![part()],Quality::Low,|name,cap|{assert_eq!(name,"x");caps.push(cap);Ok(Texture::white())}).unwrap();
+        assert_eq!(caps,vec![256]);
+    }
     #[test]fn batches_rebase(){let(s,_)=batch(vec![part(),part()],|_|Ok(Texture::white())).unwrap();assert_eq!(s.meshes[0].indices,[0,1,2,3,4,5]);}
     #[test]fn bad_index(){let mut p=part();p.indices[1]=5;assert!(batch(vec![p],|_|Ok(Texture::white())).is_err());}
     #[test]fn borrowed_shrink_preserves_source(){let t=Texture{width:128,height:64,rgba:vec![7;128*64*4]};let low=shrink_ref(&t,64).unwrap();assert_eq!((low.width,low.height),(64,32));assert_eq!(t.rgba.len(),128*64*4);assert!(low.rgba.iter().all(|&b|b==7));}
@@ -139,7 +147,7 @@ pub fn terrain_with_scale(base:Option<&Texture>,mask:&Texture,layers:[Option<&Te
     let mut rgba=Vec::with_capacity((side*side*4) as usize);
     for y in 0..side{for x in 0..side{
         let uv=[(x as f32+0.5)/side as f32,(y as f32+0.5)/side as f32];
-        let weights: [f32;4]=std::array::from_fn(|i|light_channel(mask,uv,i));
+        let weights=sample_channels(mask,uv,[0,1,2,3]);
         let sample_detail=|t:&Texture,uv:[f32;2]|-> [f32;4]{
             let x=uv[0].rem_euclid(1.)*t.width as f32-0.5;
             let y=uv[1].rem_euclid(1.)*t.height as f32-0.5;
@@ -201,14 +209,14 @@ pub fn terrain_atlas(layers:[Option<&Texture>;4],side:u32)->Result<Texture,Strin
     if !(16..=512).contains(&side)||layers.iter().all(Option::is_none){return Err("invalid terrain atlas inputs".into());}
     for t in layers.iter().flatten(){t.validate()?;}
     let stride=side+2;let width=stride*2;let height=width+1;let mut rgba=vec![0u8;(width*height*4) as usize];
-    let decode=|v:u8|{let v=f32::from(v)/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
+    let decode:[f32;256]=std::array::from_fn(|i|{let v=i as f32/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
     let encode=|v:f32|{let s=if v<=0.0031308{12.92*v}else{1.055*v.powf(1./2.4)-0.055};(s.clamp(0.,1.)*255.).round() as u8};
     for (i,t) in layers.into_iter().enumerate(){let mut average=[0.;3];for y in 0..stride{for x in 0..stride{
         let px=(x as i32-1).rem_euclid(side as i32) as f32;
         let py=(y as i32-1).rem_euclid(side as i32) as f32;
         let p=t.map(|t|pixel(t,[(px+0.5)/side as f32,(py+0.5)/side as f32],true)).unwrap_or([128,128,128,255]);
         let dx=(i as u32%2)*stride+x;let dy=(i as u32/2)*stride+y;let at=((dy*width+dx)*4) as usize;rgba[at..at+4].copy_from_slice(&p);
-        if x>0&&x<=side&&y>0&&y<=side{for k in 0..3{average[k]+=decode(p[k]);}}
+        if x>0&&x<=side&&y>0&&y<=side{for k in 0..3{average[k]+=decode[p[k] as usize];}}
     }}let at=((width*width+i as u32)*4) as usize;for k in 0..3{rgba[at+k]=encode(average[k]/(side*side) as f32);}rgba[at+3]=255;}
     Ok(Texture{width,height,rgba})
 }
@@ -220,9 +228,10 @@ pub fn light_channel(t:&Texture,uv:[f32;2],channel:usize)->f32{
     (at(i,j)*(1.-a)+at(i+1,j)*a)*(1.-b)+(at(i,j+1)*(1.-a)+at(i+1,j+1)*a)*b
 }
 /// Share bilinear coordinates for two authored lightmap channels.
-pub fn light_channels(t:&Texture,uv:[f32;2],channels:[usize;2])->[f32;2]{
+pub fn light_channels(t:&Texture,uv:[f32;2],channels:[usize;2])->[f32;2]{sample_channels(t,uv,channels)}
+fn sample_channels<const N:usize>(t:&Texture,uv:[f32;2],channels:[usize;N])->[f32;N]{
     let x=uv[0].clamp(0.,1.)*t.width as f32-0.5;let y=uv[1].clamp(0.,1.)*t.height as f32-0.5;
-    let i=x.floor() as i32;let j=y.floor() as i32;let a=x-x.floor();let b=y-y.floor();
+    let xf=x.floor();let yf=y.floor();let i=xf as i32;let j=yf as i32;let a=x-xf;let b=y-yf;
     let offset=|xx:i32,yy:i32|((yy.clamp(0,t.height as i32-1) as u32*t.width+xx.clamp(0,t.width as i32-1) as u32)*4) as usize;
     let offsets=[offset(i,j),offset(i+1,j),offset(i,j+1),offset(i+1,j+1)];
     channels.map(|c|{let v=offsets.map(|i|f32::from(t.rgba[i+c.min(3)])/255.);(v[0]*(1.-a)+v[1]*a)*(1.-b)+(v[2]*(1.-a)+v[3]*a)*b})

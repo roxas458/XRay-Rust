@@ -6,7 +6,7 @@ pub(crate) fn mesh(install:&Installation,p:&PreviewMesh,e:Option<&Entity>,cache:
     let path=p.texture.as_deref().map(xray_rust::render::world::texture_path).unwrap_or_default();
     let texture=if path.is_empty(){Texture::white()}else{
         if !cache.contains_key(&path){
-            let t=install.decoded_texture(&path,0).and_then(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},256));
+            let t=install.decoded_texture_sized(&path,256).map(|t|Texture{width:t.width,height:t.height,rgba:t.pixels});
             let t=match t{Ok(t) if *used+t.rgba.len()<=16*1024*1024=>t,_=>Texture::white()};
             *used+=t.rgba.len();cache.insert(path.clone(),Arc::new(t));
         }
@@ -86,7 +86,7 @@ pub(crate) fn attach_model_normals(install:&Installation,scene:&mut Scene,first:
         if scene.normal_maps.contains_key(&key)||used>=limit{continue;}
         let Some(pair)=install.model_bump_pair(&key)else{continue;};
         if !pairs.contains_key(&pair){
-            let t=read(&pair.0).and_then(|n|read(&pair.1).and_then(|e|xray_rust::render::normal::decode_pair(&n,&e))).and_then(|t|shrink(t,128)).ok().filter(|t|used+t.rgba.len()<=limit).map(Arc::new);
+            let t=read(&pair.0).and_then(|n|read(&pair.1).and_then(|e|xray_rust::render::normal::decode_pair_sized(&n,&e,128))).ok().filter(|t|used+t.rgba.len()<=limit).map(Arc::new);
             if let Some(t)=&t{used+=t.rgba.len();}pairs.insert(pair.clone(),t);
         }
         if let Some(t)=pairs.get(&pair).and_then(Option::as_ref){scene.normal_maps.insert(key,t.clone());count+=1;}

@@ -453,7 +453,7 @@ fn main() -> ExitCode {
 
 #[cfg(all(feature="viewer",feature="native-xrf"))]
 fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,quality:xray_rust::render::world::Quality,physics:bool,authored:bool,report:&mut dyn FnMut(f32,&str))->Result<(xray_rust::render::Scene,Option<xray_rust::physics::Session>),String>{
-    use xray_rust::{render::{world::{Part,batch_quality,light_channel,pack_baked_light,terrain_with_scale,terrain_atlas,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
+    use xray_rust::{render::{world::{Part,batch_quality_sized,light_channel,pack_baked_light,terrain_with_scale,terrain_atlas,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
     use std::collections::BTreeMap;
             report(0.08,"collision");
     let session=if physics{
@@ -482,6 +482,10 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 let t=install.decoded_texture(path,0)?;
                 Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
             };
+            let sized=|path:&str,side:u32|->Result<Texture,String>{
+                let t=install.decoded_texture_sized(path,side)?;
+                Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
+            };
             let mut lightmaps:BTreeMap<String,Option<Texture>>=BTreeMap::new();
             let mut light_bytes=0usize;
             let mut parts=Vec::new();let mut terrain_uv=BTreeMap::<usize,([f32;2],[f32;2])>::new();
@@ -492,7 +496,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 let s=&world.surfaces[entry.surface];
                 let light=if let Some(path)=&s.lightmap {
                     if !lightmaps.contains_key(path){
-                        let t=read(path).and_then(|t|shrink(t,512)).ok().filter(|t|light_bytes+t.rgba.len()<=32*1024*1024);
+                        let t=sized(path,512).ok().filter(|t|light_bytes+t.rgba.len()<=32*1024*1024);
                         if let Some(t)=&t{light_bytes+=t.rgba.len();}
                         else{eprintln!("lightmap unavailable or over budget: {path}");}
                         lightmaps.insert(path.clone(),t);
@@ -521,14 +525,14 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let mut terrain_gpu=BTreeMap::<String,(Texture,Texture,f32)>::new();let mut terrain_bytes=0usize;
             let terrain_budget=match quality{xray_rust::render::world::Quality::Low=>9,xray_rust::render::world::Quality::Medium=>15,xray_rust::render::world::Quality::High=>24}*1024*1024;
             let mut material_count=0usize;
-            let (mut scene,missing)=batch_quality(parts,quality,|key|{
+            let (mut scene,missing)=batch_quality_sized(parts,quality,|key,cap|{
                 material_count+=1;if material_count%64==0{let label=format!("material batch {material_count}");report(0.40+0.06*(material_count as f32/(material_count+64) as f32),&label);}
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
-                let base=s.base.as_deref().and_then(|p|read(p).ok());
+                let base=s.base.as_deref().and_then(|p|if s.terrain{read(p).ok()}else{sized(p,cap).ok()});
                 if s.terrain{
                     let mask=s.mask.as_deref().and_then(|p|read(p).ok());
-                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|read(p).and_then(|t|shrink(t,quality.terrain_side())).ok()));
+                    let layers:[Option<Texture>;4]=std::array::from_fn(|i|s.layers[i].as_deref().and_then(|p|sized(p,quality.terrain_side()).ok()));
                     println!("XRAY_TERRAIN_INPUT: {key}; name={}; base={}; mask={}; layers={}/4; scale={}",s.name,base.is_some(),mask.is_some(),layers.iter().flatten().count(),s.terrain_scale);
                     if let Some(mask)=mask.as_ref(){
                         if base.is_some()&&std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){
@@ -552,7 +556,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let mut impostor_bytes=0usize;
             for g in world.impostors{
                 if scene.meshes.len()>=4096{break;}
-                let Ok(texture)=read(&g.texture).and_then(|t|shrink(t,quality.side()))else{continue;};
+                let Ok(texture)=sized(&g.texture,quality.side())else{continue;};
                 if texture.rgba.chunks_exact(4).all(|p|p[3]>=250){continue;}
                 let vertices=g.positions.into_iter().zip(g.uv).zip(g.light).map(|((position,uv),(hemi,sun))|Vertex{position,uv,light:pack_baked_light(0.15+0.85*f32::from(hemi)/255.,f32::from(sun)/255.)}).collect::<Vec<_>>();
                 let indices=(0..8u32).flat_map(|i|{let a=i*4;[a,a+1,a+2,a,a+2,a+3]}).collect::<Vec<_>>();
@@ -582,8 +586,8 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                         let install=xray_rust::upstream::native::Installation::open(&root);
                         move |path:&str,side:u32|->Result<Texture,String>{
                             let install=install.as_ref().map_err(|e|e.clone())?;
-                            let t=install.decoded_texture(path,0)?;
-                            shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},side)
+                            let t=install.decoded_texture_sized(path,side)?;
+                            Ok(Texture{width:t.width,height:t.height,rgba:t.pixels})
                         }
                     }));
                 }
@@ -613,8 +617,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     let Some(pair)=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).and_then(|s|s.bump.as_ref())else{continue;};
                     if !pairs.contains_key(pair){
                         let data=if normal_cap.saturating_sub(used)<4{None}else{
-                            read(&pair.0).and_then(|n|read(&pair.1).and_then(|e|xray_rust::render::normal::decode_pair(&n,&e)))
-                                .and_then(|t|shrink(t,quality.normal_side())).ok().filter(|t|used+t.rgba.len()<=normal_cap).map(std::sync::Arc::new)
+                            read(&pair.0).and_then(|n|read(&pair.1).and_then(|e|xray_rust::render::normal::decode_pair_sized(&n,&e,quality.normal_side()))).ok().filter(|t|used+t.rgba.len()<=normal_cap).map(std::sync::Arc::new)
                         };
                         if let Some(t)=&data{used+=t.rgba.len();}
                         pairs.insert(pair.clone(),data);
@@ -632,7 +635,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     let Some(s)=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).filter(|s|s.parallax)else{continue;};
                     let Some((_,path))=s.bump.as_ref()else{continue;};
                     if !height_cache.contains_key(path){
-                        let t=read(path).and_then(|t|xray_rust::render::normal::decode_height(&t)).and_then(|t|shrink(t,128)).ok().filter(|t|height_used+t.rgba.len()<=height_cap).map(std::sync::Arc::new);
+                        let t=sized(path,128).and_then(|t|xray_rust::render::normal::decode_height(&t)).ok().filter(|t|height_used+t.rgba.len()<=height_cap).map(std::sync::Arc::new);
                         if let Some(t)=&t{height_used+=t.rgba.len();}height_cache.insert(path.clone(),t);
                     }
                     if let Some(t)=height_cache.get(path).and_then(Option::as_ref){scene.height_maps.insert(key.clone(),t.clone());}
@@ -647,7 +650,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     if mesh.material.mode.transparent(){continue;}
                     let Some((path,scale))=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).and_then(|s|s.detail.as_ref())else{continue;};
                     if !detail_cache.contains_key(path){
-                        let t=read(path).and_then(|t|shrink(t,quality.normal_side())).ok().filter(|t|detail_used+t.rgba.len()<=detail_cap).map(std::sync::Arc::new);
+                        let t=sized(path,quality.normal_side()).ok().filter(|t|detail_used+t.rgba.len()<=detail_cap).map(std::sync::Arc::new);
                         if let Some(t)=&t{detail_used+=t.rgba.len();}detail_cache.insert(path.clone(),t);
                     }
                     if let Some(t)=detail_cache.get(path).and_then(Option::as_ref){scene.detail_maps.insert(key.clone(),xray_rust::render::DetailTexture{texture:t.clone(),scale:*scale});}
@@ -670,7 +673,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                         let path=surface.layers[i].as_deref()?;
                         let (a,b)=install.model_bump_pair(path)?;
                         let main=read(&a).ok()?;let correction=read(&b).ok()?;
-                        xray_rust::render::normal::decode_pair(&main,&correction).and_then(|t|shrink(t,side)).ok()
+                        xray_rust::render::normal::decode_pair_sized(&main,&correction,side).ok()
                     });
                     if let Ok(atlas)=xray_rust::render::normal::terrain_atlas(std::array::from_fn(|i|layers[i].as_ref()),side){
                         terrain_bump_layers+=layers.iter().flatten().count();terrain_bump_bytes+=atlas.rgba.len();terrain_bump_count+=1;

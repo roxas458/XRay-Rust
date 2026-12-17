@@ -8,7 +8,7 @@ pub fn create(install:&Installation,level:&str,quality:Quality,remaining:usize)-
     let mut bend_bounds=BTreeMap::new();
     for (id,m) in data.models.iter().enumerate(){
         let Some(path)=m.as_ref().and_then(|m|m.texture.as_deref()) else{continue;};
-        let Ok(t)=install.decoded_texture(path,0).and_then(|t|shrink(Texture{width:t.width,height:t.height,rgba:t.pixels},128)) else{continue;};
+        let Ok(t)=install.decoded_texture_sized(path,128).map(|t|Texture{width:t.width,height:t.height,rgba:t.pixels}) else{continue;};
         if texture_bytes+t.rgba.len()>4*1024*1024||texture_bytes+t.rgba.len()>budget/3{continue;}
         let Some(model)=m.as_ref() else{continue;};
         let min_y=model.positions.iter().map(|v|v[1]).fold(f32::INFINITY,f32::min);

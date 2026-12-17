@@ -6,15 +6,30 @@ pub fn flat()->Texture{Texture{width:1,height:1,rgba:vec![128,128,255,0]}}
 pub fn decode_pair(main:&Texture,correction:&Texture)->Result<Texture,String>{
     main.validate()?;correction.validate()?;
     if main.width!=correction.width||main.height!=correction.height{return Err("bump pair dimensions differ".into());}
-    let mut rgba=Vec::with_capacity(main.rgba.len());
-    for (n,e) in main.rgba.chunks_exact(4).zip(correction.rgba.chunks_exact(4)){
+    decode_pair_sized(main,correction,main.width.max(main.height))
+}
+/// Exact equivalent of nearest-resizing the decoded normal/gloss pair.
+/// Decode only texels retained by the output, not the discarded full image.
+pub fn decode_pair_sized(main:&Texture,correction:&Texture,side:u32)->Result<Texture,String>{
+    main.validate()?;correction.validate()?;
+    if main.width!=correction.width||main.height!=correction.height{return Err("bump pair dimensions differ".into());}
+    if side==0{return Err("zero texture limit".into());}
+    let largest=main.width.max(main.height);let side=side.min(largest);
+    let width=(u64::from(main.width)*u64::from(side)/u64::from(largest)).max(1) as u32;
+    let height=(u64::from(main.height)*u64::from(side)/u64::from(largest)).max(1) as u32;
+    let mut rgba=Vec::with_capacity(width as usize*height as usize*4);
+    for y in 0..height{for x in 0..width{
+        let sx=u64::from(x)*u64::from(main.width)/u64::from(width);
+        let sy=u64::from(y)*u64::from(main.height)/u64::from(height);
+        let at=((sy*u64::from(main.width)+sx)*4) as usize;
+        let n=&main.rgba[at..at+4];let e=&correction.rgba[at..at+4];
         let mut v=std::array::from_fn::<_,3,_>(|i|(f32::from(n[3-i])+f32::from(e[i]))/255.-1.);
         let len=(v.iter().map(|x|x*x).sum::<f32>()).sqrt();
         if len>0.001&&len.is_finite(){for x in &mut v{*x/=len;}}else{v=[0.,0.,1.];}
         for x in v{rgba.push(((x*0.5+0.5).clamp(0.,1.)*255.).round() as u8);}
         rgba.push(n[0]);
-    }
-    Ok(Texture{width:main.width,height:main.height,rgba})
+    }}
+    Ok(Texture{width,height,rgba})
 }
 /// The retail correction texture's alpha stores height, independently of
 /// the RGB normal correction. Retain it as linear data, not sRGB.
@@ -80,6 +95,15 @@ pub fn terrain_atlas(layers:[Option<&Texture>;4],side:u32)->Result<Texture,Strin
 mod tests{
     use super::*;
     fn pixel(rgba:[u8;4])->Texture{Texture{width:1,height:1,rgba:rgba.to_vec()}}
+    #[test]fn sized_pair_matches_full_decode_then_shrink(){
+        let a=Texture{width:4,height:3,rgba:(0..48).map(|i|(i*7%256) as u8).collect()};
+        let b=Texture{width:4,height:3,rgba:(0..48).map(|i|(i*13%256) as u8).collect()};
+        let expected=crate::world::shrink(decode_pair(&a,&b).unwrap(),2).unwrap();
+        let actual=decode_pair_sized(&a,&b,2).unwrap();
+        assert_eq!((actual.width,actual.height),(expected.width,expected.height));
+        assert_eq!(actual.rgba,expected.rgba);
+        assert!(decode_pair_sized(&a,&b,0).is_err());
+    }
     #[test]fn packed_pair_decodes_flat_normal_and_gloss(){
         let t=decode_pair(&pixel([80,255,127,127]),&pixel([128,128,128,0])).unwrap();
         assert_eq!(t.rgba,vec![128,128,255,80]);
