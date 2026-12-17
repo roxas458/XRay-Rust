@@ -4,6 +4,10 @@ use std::collections::{BTreeMap,VecDeque};
 pub type Id=u32;
 pub const MAX_ITEMS:usize=100_000;
 pub const MAX_EVENTS:usize=4096;
+pub const GENERATED_BASE:Id=0x4000_0000;
+pub const GENERATED_LIMIT:Id=4096;
+
+pub mod retail;
 #[derive(Clone,Debug)]
 pub struct ItemDef{pub section:String,pub name:String,pub grams:u32,pub price:Option<u32>,pub slots:Vec<u16>,pub visual:Option<String>}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
@@ -22,11 +26,12 @@ pub fn nearby(a:[f32;3],b:[f32;3])->bool{finite(a)&&finite(b)&&a.iter().zip(b).m
 pub struct Inventory{
     definitions:BTreeMap<String,ItemDef>,descriptions:BTreeMap<String,String>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
     equipped:BTreeMap<u16,Id>,capacity:u64,money:u64,events:VecDeque<Change>,
+    generated:BTreeMap<Id,Owner>,actor_object:Option<Id>,trade_rules:BTreeMap<Id,retail::TradePolicy>,
 }
 impl Inventory{
     pub fn new(capacity:u64,money:u64)->Result<Self,String>{
         if capacity==0||capacity>10_000_000||money>1_000_000_000{return Err("invalid inventory limits".into());}
-        Ok(Self{definitions:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new()})
+        Ok(Self{definitions:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new(),generated:BTreeMap::new(),actor_object:None,trade_rules:BTreeMap::new()})
     }
     pub fn define(&mut self,mut d:ItemDef)->Result<(),String>{
         if d.section.is_empty()||d.section.len()>256||d.grams>1_000_000||d.slots.len()>32||self.definitions.len()>=32768||self.definitions.contains_key(&d.section){return Err("invalid or duplicate item definition".into());}
@@ -40,6 +45,25 @@ impl Inventory{
         if self.items.len()>=MAX_ITEMS||self.items.contains_key(&item.id)||!finite(item.position)||!self.definitions.contains_key(&item.section){return Err("invalid or duplicate item".into());}
         self.check_room(item.owner,self.definitions[&item.section].grams.into())?;
         self.items.insert(item.id,item);Ok(())
+    }
+    pub fn set_actor_object(&mut self,id:Id){self.actor_object=Some(id);}
+    pub fn actor_object(&self)->Option<Id>{self.actor_object}
+    pub fn set_initial_money(&mut self,money:u64)->Result<(),String>{if money>1_000_000_000{return Err("invalid initial money".into());}self.money=money;Ok(())}
+    pub fn insert_supply(&mut self,section:&str,owner:Owner,position:[f32;3])->Result<Id,String>{
+        if matches!(owner,Owner::Ground)||self.generated.len()>=GENERATED_LIMIT as usize{return Err("invalid supply owner or budget".into());}
+        let id=GENERATED_BASE+self.generated.len() as u32;
+        self.insert(Item{id,section:section.to_owned(),owner,position})?;
+        self.generated.insert(id,owner);Ok(id)
+    }
+    pub fn generated_supplies(&self)->impl Iterator<Item=(Id,Owner)>+'_ {self.generated.iter().map(|(&id,&owner)|(id,owner))}
+    pub fn install_trade_policy(&mut self,id:Id,policy:retail::TradePolicy)->Result<(),String>{
+        if !self.holder(id).is_some_and(|h|h.kind==HolderKind::Trader){return Err("unknown trader policy owner".into());}
+        self.trade_rules.insert(id,policy);Ok(())
+    }
+    pub fn quote_for(&self,id:Id,trader:Id,buy:bool)->Option<u64>{
+        self.holder(trader).filter(|h|h.kind==HolderKind::Trader)?;
+        let item=self.item(id)?;let base=self.definition(&item.section)?.price?;
+        if let Some(policy)=self.trade_rules.get(&trader){policy.quote(&item.section,base,buy)}else{self.quote(id,buy)}
     }
     pub fn definitions(&self)->impl Iterator<Item=&ItemDef>{self.definitions.values()}
     pub fn items(&self)->impl Iterator<Item=&Item>{self.items.values()}
@@ -94,6 +118,12 @@ impl Inventory{
         if self.equipped.get(&slot).is_some_and(|&other|other!=id){return Err("slot occupied".into());}
         self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
     }
+    /// Swap a valid player-owned item into a slot; the previous item stays in the bag.
+    pub fn equip_replace(&mut self,id:Id,slot:u16)->Result<(),String>{
+        let item=self.items.get(&id).ok_or("unknown item")?;
+        if item.owner!=Owner::Player||!self.definitions[&item.section].slots.contains(&slot){return Err("item cannot occupy this slot".into());}
+        self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
+    }
     pub fn unequip(&mut self,slot:u16)->bool{self.equipped.remove(&slot).is_some()}
     pub fn quote(&self,id:Id,buy:bool)->Option<u64>{let base=u64::from(self.definition(&self.item(id)?.section)?.price?);if base==0{return None;}Some(if buy{base}else{(base/2).max(1)})}
     /// Preview prices use authored base cost, with no retail reputation multipliers.
@@ -101,7 +131,7 @@ impl Inventory{
         let item=self.items.get(&id).ok_or("unknown item")?;
         let h=self.holders.get(&trader).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown trader")?;
         let _=item;
-        let price=self.quote(id,buy).ok_or("item has no positive trade cost")?;
+        let price=self.quote_for(id,trader,buy).ok_or("item not accepted by trader or has no positive cost")?;
         let (from,to,player_money,trader_money)=if buy{
             (Owner::Trader(trader),Owner::Player,self.money.checked_sub(price).ok_or("insufficient player funds")?,h.money.checked_add(price).ok_or("trader balance overflow")?)
         }else{
@@ -143,6 +173,20 @@ mod tests{
         for (id,kind) in [(10,HolderKind::Container),(11,HolderKind::Trader)]{i.add_holder(Holder{id,name:"holder".into(),kind,position:[0.;3],capacity:5000,money:100}).unwrap();}
         for (id,owner) in [(1,Owner::Ground),(2,Owner::Container(10)),(3,Owner::Trader(11)),(4,Owner::Ground)]{i.insert(Item{id,section:"sample".into(),owner,position:[0.;3]}).unwrap();}
         i
+    }
+    #[test]fn authored_trade_transaction_and_equip_replacement(){
+        use retail::{TradePolicy,Factors};
+        let mut i=sample();
+        i.install_trade_policy(11,TradePolicy{merchant_buy:Factors::parse("0.5").unwrap(),merchant_sell:Factors::parse("1.5").unwrap(),buy_overrides:BTreeMap::new(),sell_overrides:BTreeMap::new()}).unwrap();
+        assert_eq!(i.trade(3,11,true,[0.;3]).unwrap(),60);
+        assert_eq!(i.money(),40);
+        i.pickup(1,[0.;3]).unwrap();i.equip(3,2).unwrap();i.equip_replace(1,2).unwrap();
+        assert_eq!(i.equipped().collect::<Vec<_>>(),vec![(2,1)]);
+        assert_eq!(i.item(3).unwrap().owner,Owner::Player);
+        assert_eq!(i.trade(3,11,false,[0.;3]).unwrap(),20);assert_eq!(i.money(),60);
+        let mut blocked=BTreeMap::new();blocked.insert("sample".into(),None);
+        i.install_trade_policy(11,TradePolicy{merchant_buy:Factors::parse("0.5").unwrap(),merchant_sell:Factors::parse("1.5").unwrap(),buy_overrides:BTreeMap::new(),sell_overrides:blocked}).unwrap();
+        assert!(i.trade(3,11,true,[0.;3]).is_err());assert_eq!(i.money(),60);
     }
     #[test]fn exchange_preserves_ownership_and_funds_on_failure(){let mut i=sample();assert!(i.exchange(3,10,true,[0.;3]).is_err());assert!(i.exchange(3,11,true,[99.,0.,0.]).is_err());assert_eq!(i.money(),100);assert_eq!(i.item(3).unwrap().owner,Owner::Trader(11));assert_eq!(i.exchange(3,11,true,[0.;3]).unwrap(),Some(40));assert!(i.exchange(3,11,true,[0.;3]).is_err());assert_eq!(i.money(),60);}
     #[test]fn exchange_container_clears_equipment(){let mut i=sample();i.pickup(1,[0.;3]).unwrap();i.equip(1,2).unwrap();i.exchange(1,10,false,[0.;3]).unwrap();assert_eq!(i.equipped().count(),0);assert_eq!(i.exchange(1,10,true,[0.;3]).unwrap(),None);assert_eq!(i.money(),100);}

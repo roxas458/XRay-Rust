@@ -28,7 +28,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         let install=Installation::open(&root)?;
         report(0.55,"inventory and A-Life");
         let mut inv=crate::item_world::attach(&install,&level,&mut scene,session.player.feet)?;
-        let data=install.load_alife(&level)?;
+        let mut data=install.load_alife(&level)?;
         println!("XRAY_ALIFE_IMPORT: squads={}; generated={}; unresolved_squads={}; agents={}",data.squads,data.generated,data.unresolved_squads,data.simulation.agents.len());
         let mut campaign=install.campaign(&level,&data.game,data.level_id,data.actor_custom_data.as_deref()).unwrap_or_else(|e|{eprintln!("XRAY_CAMPAIGN_SKIP: {e}");Default::default()});
         campaign.difficulty=install.difficulty_profile(difficulty).map_err(|e|eprintln!("XRAY_DIFFICULTY_SKIP: {e}")).ok();
@@ -38,7 +38,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.story_objects=data.story_objects;
         campaign.story_npcs=data.simulation.story_npcs.clone();
         campaign.npc_bindings=data.npc_bindings;
-        inv.validate_object_catalog(&data.objects)?;
+        inv.validate_object_catalog(&mut data.objects)?;
         campaign.objects=std::sync::Arc::new(data.objects);
         campaign.npc_dialogues=install.npc_dialogue_bindings(&data.npc_profiles);
         println!("XRAY_NPC_DIALOGUES: bound_npcs={}; dialogs={}; story_objects={}",campaign.npc_dialogues.by_npc.len(),campaign.npc_dialogues.dialogs.len(),campaign.story_objects.len());

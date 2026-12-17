@@ -1,0 +1,56 @@
+//! Bounded subset of authored supplies and trade rules. Does not emulate
+//! random selection, scripted conditions or item-specific gameplay effects.
+use std::collections::BTreeMap;
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct Factors{hostile:f64,friendly:f64}
+impl Factors{
+    pub fn new(hostile:f64,friendly:f64)->Option<Self>{
+        [hostile,friendly].iter().all(|v|v.is_finite()&&(0.0..=100.0).contains(v)).then_some(Self{hostile,friendly})
+    }
+    pub fn parse(value:&str)->Option<Self>{
+        let mut p=value.split(',');let a=p.next()?.trim().parse().ok()?;
+        let b=match p.next(){Some(s)=>s.trim().parse().ok()?,None=>a};
+        if p.next().is_some(){return None;}Self::new(a,b)
+    }
+    fn neutral(self)->f64{(self.hostile+self.friendly)*0.5}
+}
+#[derive(Clone,Debug)]
+pub struct TradePolicy{
+    /// Buy/sell are from the merchant's perspective.
+    pub merchant_buy:Factors,pub merchant_sell:Factors,
+    pub buy_overrides:BTreeMap<String,Option<Factors>>,pub sell_overrides:BTreeMap<String,Option<Factors>>,
+}
+impl TradePolicy{
+    pub fn quote(&self,section:&str,base:u32,player_buy:bool)->Option<u64>{
+        let (default,rules)=if player_buy{(self.merchant_sell,&self.sell_overrides)}else{(self.merchant_buy,&self.buy_overrides)};
+        let factor=match rules.get(section){Some(Some(v))=>*v,Some(None)=>return None,None=>default};
+        let price=(f64::from(base)*factor.neutral()).floor();
+        if !(1.0..=1_000_000_000.0).contains(&price){return None;}Some(price as u64)
+    }
+}
+/// Parse only unconditional simple counts from [spawn]. Unsupported rows are
+/// reported, not silently turned into guaranteed supplies. Quoted escaped
+/// newlines in XML supplies are normalized. Count caps bound initial roster.
+pub fn supplies(text:&str)->(BTreeMap<String,u32>,usize){
+    let text=text.replace("\\n","\n");
+    if text.len()>128*1024{return (BTreeMap::new(),1);}
+    let mut out=BTreeMap::<String,u32>::new();let mut active=false;let mut skipped=0;
+    for raw in text.lines(){
+        let line=raw.split(';').next().unwrap_or("").trim();
+        if line.is_empty(){continue;}
+        if line.starts_with('['){active=line.eq_ignore_ascii_case("[spawn]");continue;}
+        if !active{continue;}
+        let (key,value)=line.split_once('=').unwrap_or((line,""));
+        let key=key.trim();let value=value.trim();
+        let count=if value.is_empty(){Some(1)}else{value.parse::<u32>().ok().filter(|v|*v<=64).map(|v|v.max(1))};
+        if key.is_empty()||key.len()>128||!key.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_')||count.is_none()||out.len()>=256{skipped+=1;continue;}
+        let v=out.entry(key.to_owned()).or_default();*v=(*v+count.unwrap()).min(64);
+    }(out,skipped)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn simple_authored_supplies(){let (s,n)=supplies("[spawn]\\nfood = 3\\nwater\\noptional = 1, prob=0.5\\n[other]\\nignore=1");assert_eq!(s,BTreeMap::from([("food".into(),3),("water".into(),1)]));assert_eq!(n,1);}
+    #[test]fn merchant_direction_and_disabled(){let p=TradePolicy{merchant_buy:Factors::parse("0.4,0.6").unwrap(),merchant_sell:Factors::parse("1.2,1.8").unwrap(),buy_overrides:BTreeMap::from([("blocked".into(),None)]),sell_overrides:BTreeMap::new()};assert_eq!(p.quote("food",100,true),Some(150));assert_eq!(p.quote("food",100,false),Some(50));assert_eq!(p.quote("blocked",100,false),None);assert!(Factors::parse("NaN").is_none());}
+}

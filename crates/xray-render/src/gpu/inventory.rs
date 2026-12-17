@@ -7,7 +7,7 @@ pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
 pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:xray_game::lifecycle::Tracker,npc_events:std::collections::VecDeque<xray_game::lifecycle::Event>}
 impl InventoryView{
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default()}}
-    pub fn validate_object_catalog(&self,catalog:&xray_game::objects::Catalog)->Result<(),String>{catalog.validate_inventory(&self.inventory)}
+    pub fn validate_object_catalog(&self,catalog:&mut xray_game::objects::Catalog)->Result<(),String>{catalog.register_supplies(&self.inventory)?;catalog.validate_inventory(&self.inventory)}
     pub fn set_campaign(&mut self,campaign:xray_script::campaign::Runtime){self.campaign=campaign;}
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
@@ -18,6 +18,7 @@ impl InventoryView{
     }
     pub(super) fn dialogue_apply(&mut self,gates:&[&xray_script::dialogue::Gate],effects:&[xray_script::Effect],speaker:u32,npcs:&[xray_script::lua::Npc],feet:[f32;3])->Result<(),String>{
         let mut next=self.story.clone();
+        if let Some(vm)=self.lua_vm.as_ref(){vm.set_inventory_snapshot(&self.inventory);}
         for gate in gates{
             if !gate.permits_callbacks(&next,|path|self.lua_vm.as_ref().is_some_and(|v|v.has_callback(path))){return Err("dialogue conditions unavailable".into());}
             for callback in &gate.unsupported{
@@ -45,6 +46,7 @@ impl InventoryView{
                 let npcs=sim.map(xray_script::lua::snapshot).unwrap_or_default();
                 let result=(||->Result<xray_script::lua::persistent::SessionVm,String>{
                     let mut vm=xray_script::lua::persistent::SessionVm::new()?;
+                    vm.set_inventory_snapshot(&self.inventory);
                     vm.load_program(program,&self.story,&self.campaign,&npcs,feet)?;
                     vm.initialize(program,&mut self.story,&self.campaign,&npcs,feet)?;
                     Ok(vm)
@@ -55,6 +57,7 @@ impl InventoryView{
                 }
             }
         }
+        if let Some(vm)=self.lua_vm.as_ref(){vm.set_inventory_snapshot(&self.inventory);}
         if let (Some(path),Some(vm))=(self.lua_update.as_ref(),self.lua_vm.as_mut()){
             if dt.is_finite()&&dt>0.{self.lua_elapsed=(self.lua_elapsed+dt.min(0.25)).min(0.5);}
             if self.lua_elapsed>=0.25{

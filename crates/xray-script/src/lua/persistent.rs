@@ -147,7 +147,7 @@ impl UserData for AlifeView{
 }
 pub struct SessionVm{
     lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,loaded:BTreeSet<String>,failed:bool,
-    binders:binder::Binders,
+    binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,
 }
 impl SessionVm{
     pub fn new()->Result<Self,String>{
@@ -159,6 +159,8 @@ impl SessionVm{
             if ticks.get()>1000{Err(runtime("instruction budget exceeded"))}else{Ok(())}
         });
         let api=lua.create_table().map_err(err)?;
+        let inventory_counts=Rc::new(RefCell::new(BTreeMap::<String,u32>::new()));
+        let counts=inventory_counts.clone();api.set("inventory_count",lua.create_function(move |_,section:String|Ok(counts.borrow().get(&section).copied().unwrap_or(0))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(c.borrow().story.has(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("info_declared",lua.create_function(move |_,key:String|Ok(c.borrow().declared_info.contains(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("give_info",lua.create_function(move |_,key:String|{
@@ -230,7 +232,7 @@ impl SessionVm{
         lua.globals().set("db",db).map_err(err)?;
         let c=context.clone();lua.globals().set("alife",lua.create_function(move |lua,()|lua.create_userdata(AlifeView(c.clone()))).map_err(err)?).map_err(err)?;
         lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
-        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false,binders:Default::default()})
+        Ok(Self{lua,context,steps,loaded:BTreeSet::new(),failed:false,binders:Default::default(),inventory_counts})
     }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
         if self.failed{return Err("Lua session disabled after callback failure".into());}
@@ -302,6 +304,10 @@ impl SessionVm{
     }
     /// Explicit authored NPC factories. The original C++ class/packet
     /// bindings are not emulated; unsupported callbacks disable this VM.
+    pub fn set_inventory_snapshot(&self,inventory:&xray_game::inventory::Inventory){
+        let mut counts=self.inventory_counts.borrow_mut();counts.clear();
+        for item in inventory.items().filter(|i|i.owner==xray_game::inventory::Owner::Player){*counts.entry(item.section.clone()).or_default()+=1;}
+    }
     pub fn binder_tick(&mut self,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],dt:f32)->Result<(),String>{
         if !dt.is_finite()||dt<=0.{return Ok(());}
         if self.failed{return Err("Lua session disabled".into());}

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.67.0 — Native Inventory, Trading & Object Interactions (authored supplies foundation)
+
+- Import unconditional supply counts, explicit character XML supplies and packet balances; use typed generated item records and merchant-specific pricing, equip replacement and read-only Lua inventory count. Four new tests pending. [Inventory migration notes](inventory-0670.md).
+
 ## 0.66.0 — Native Lua Script Binder & Original Game API (lifecycle foundation)
 
 - Import authored NPC script_binding callbacks, attach table-backed Lua instances to canonical registry identities, dispatch reload/reinit/net_spawn/update/net_destroy with bounded scheduling, and audit original xr_conditions/xr_effects module presence. Three binder tests added; not run. [Lua migration notes](lua-0660.md).
