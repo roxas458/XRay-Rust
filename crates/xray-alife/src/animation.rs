@@ -203,3 +203,11 @@ other = "not a clip""#);
     #[test]fn limited_aliases(){assert_eq!(idle_alias("wait"),Some("idle_0_idle_1"));assert!(idle_alias("unknown").is_none());}
     #[test]fn missing_duration_never_finishes(){let mut p=Playback::default();assert!(p.advance(1,"wait",0,0.25,0.).is_none());assert!(p.advance(1,"auto-idle",0,0.25,0.5).is_none());}
 }
+
+/// Stable per-actor phase in [0,1), independent of visual slot order.
+pub fn individual_phase(id:u32)->f32{
+    let mut x=id.wrapping_add(0x9e3779b9);x=(x^(x>>16)).wrapping_mul(0x85ebca6b);x=(x^(x>>13)).wrapping_mul(0xc2b2ae35);x^=x>>16;
+    (x>>8) as f32/16777216.
+}
+#[cfg(test)]
+mod phase_0554_tests{use super::*;#[test]fn phase_is_stable_and_distinct(){assert_eq!(individual_phase(7),individual_phase(7));assert_ne!(individual_phase(7),individual_phase(8));assert!((0.0..1.0).contains(&individual_phase(u32::MAX)));}}

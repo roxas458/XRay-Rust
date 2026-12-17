@@ -52,7 +52,7 @@ impl Installation{
             patrols.push(Patrol{name:p.name,nodes:ids,links});
         }
         let mut terrains=Vec::new();let mut covers=std::collections::BTreeMap::new();let mut duplicate_covers=std::collections::BTreeSet::new();
-        let mut seeds=Vec::new();
+        let mut seeds=Vec::new();let mut spawn_yaws=std::collections::BTreeMap::new();let mut spawn_adjusted=0usize;let mut spawn_unplaced=0usize;
         let mut squads=0;let mut generated=0;let mut unresolved_squads=0;
         // Real section names and visual fields, read through the mounted config tree.
         let configs=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
@@ -124,7 +124,13 @@ impl Installation{
                     if let Some(t)=o.inherited.get_trader(){
                         npc_profiles.insert(id,(t.specific_character.clone(),t.character_profile.clone()));
                     }
-                    seeds.push(Seed{id,squad:None,section:h.section.clone(),visual,position:pos,node});
+                    let Some(anchor)=nav.anchor(node,pos)else{spawn_unplaced+=1;continue;};
+                    let occupied=seeds.iter().filter_map(|s:&Seed|nav.position(s.node)).collect::<Vec<_>>();
+                    let Some(chosen)=nav.spawn_node(anchor,pos,&occupied,8.)else{spawn_unplaced+=1;continue;};
+                    spawn_adjusted+=usize::from(chosen!=anchor);
+                    let m=xrf_visual::VisualTransform::of_spawn(&h.position,&h.direction).mirrored().to_matrix();
+                    if m[8].is_finite()&&m[10].is_finite()&&m[8].hypot(m[10])>0.001{spawn_yaws.insert(id,m[8].atan2(m[10]));}
+                    seeds.push(Seed{id,squad:None,section:h.section.clone(),visual,position:pos,node:chosen});
                 }
             }
             if let AlifeObjectInherited::SimSquadScripted(squad)=&o.inherited{
@@ -144,9 +150,9 @@ impl Installation{
                     if field(&section,"class").is_none(){continue;}
                     // Spread on actual linked nodes; never invent a path across unlinked cells.
                     let Some(anchor)=nav.anchor(node,pos) else{continue;};
-                    let n=if j==0{anchor}else{nav.links(anchor).nth((j-1)%4).unwrap_or(anchor)};
-                    let position=nav.position(n).unwrap_or(pos);
-                    if seeds.iter().any(|s|s.position==position){continue;}
+                    let occupied=seeds.iter().filter_map(|s|nav.position(s.node)).collect::<Vec<_>>();
+                    let Some(n)=nav.spawn_node(anchor,pos,&occupied,12.)else{spawn_unplaced+=1;continue;};
+                    let Some(position)=nav.position(n)else{continue;};
                     seeds.push(Seed{id:(i as u32)*16+j as u32+1,squad:Some(h.spawn_id),visual:visual_for(&section),section,position,node:n});
                     if let Some(profile)=field(&seeds.last().unwrap().section,"character_profile"){npc_profiles.insert((i as u32)*16+j as u32+1,(String::new(),profile));}
                     generated+=1;added+=1;
@@ -173,19 +179,13 @@ impl Installation{
                         if !choices.is_empty(){members=(0..count).map(|j|choices[(idx+j)%choices.len()].clone()).collect();}
                     }
                     if members.is_empty(){startup_missing+=1;continue;}
-                    // Find distinct nodes through actual graph edges near the smart.
-                    let mut candidates=vec![terrain.node];let mut cursor=0;
-                    while cursor<candidates.len()&&candidates.len()<64{
-                        let n=candidates[cursor];cursor+=1;
-                        for to in nav.links(n){
-                            if candidates.len()>=64{break;}
-                            if !candidates.contains(&to){candidates.push(to);}
-                        }
-                    }
+                    // Place each generated member on a reachable node with
+                    // horizontal capsule clearance, including earlier squads.
                     for (j,member) in members.into_iter().take(8).enumerate(){
                         if seeds.len()>=128{break;}
                         if field(&member,"class").is_none(){startup_missing+=1;continue;}
-                        let Some(n)=candidates.iter().copied().find(|&n|!seeds.iter().any(|s|s.node==n)) else{startup_missing+=1;continue;};
+                        let occupied=seeds.iter().filter_map(|s|nav.position(s.node)).collect::<Vec<_>>();
+                        let Some(n)=nav.spawn_node(terrain.node,terrain.position,&occupied,16.)else{startup_missing+=1;spawn_unplaced+=1;continue;};
                         let Some(position)=nav.position(n) else{continue;};
                         seeds.push(Seed{id:0x8000_0000|(idx as u32*16+j as u32),squad:None,section:member.clone(),visual:visual_for(&member),position,node:n});
                         let id=0x8000_0000|(idx as u32*16+j as u32);
@@ -204,7 +204,10 @@ impl Installation{
             let i=patrols.len();patrols.push(Patrol{name:format!("xrr.cover.{name}"),nodes:vec![cover.node],links:vec![]});cover_paths.insert(name.clone(),i);
         }
         let (jobs,logic)=self.smart_jobs(level,&terrains,&patrols,&cover_paths,&covers);
-        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
+        let mut simulation=Simulation::new(nav,terrains,patrols,seeds);simulation.covers=covers;
+        for a in &simulation.agents{spawn_yaws.entry(a.seed.id).or_insert_with(||xray_alife::animation::individual_phase(a.seed.id)*std::f32::consts::TAU);}
+        for (id,yaw) in spawn_yaws{simulation.set_spawn_yaw(id,yaw);}
+        println!("XRAY_NPC_PLACEMENT: adjusted={spawn_adjusted}; no_clear_node={spawn_unplaced}; min_horizontal_spacing=0.85");println!("XRAY_SMART_COVERS: {}",simulation.covers.len());
         let assigned=assignments.into_iter().filter(|&(id,node)|simulation.assign_terrain(id,node)).count();
         let discovered=jobs.len();let job_count=simulation.install_jobs(jobs);let dynamic=simulation.install_logic(logic);println!("XRAY_NPC_LOGIC: active={dynamic}");
         println!("XRAY_SMART_ASSIGNMENTS: {assigned}; supported_jobs={discovered}; occupied_jobs={job_count}; groups={}",simulation.groups().len());

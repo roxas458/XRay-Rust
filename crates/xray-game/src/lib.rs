@@ -49,11 +49,20 @@ pub fn locomotion(speed:f32)->Motion{
 }
 /// Prototype clip matching, not the original game's animation graph.
 pub fn select_clip<'a>(names:&'a [String],motion:Motion)->Option<&'a str>{
+    // Prefer complete standing locomotion cycles rather than short head,
+    // torso, scripted animpoint, transition or item-specific idle fragments.
+    let preferred:&[&str]=match motion{
+        Motion::Idle=>&["idle_0_idle_1","idle_0_idle_0","stand_idle_0","idle_0","idle","stand"],
+        Motion::Walk=>&["walk_fwd_0","walk_fwd","walk_forward","walk"],
+        Motion::Run=>&["run_fwd_0","run_fwd","run_forward","run"],
+    };
+    for key in preferred{if let Some(n)=names.iter().find(|n|n.eq_ignore_ascii_case(key)){return Some(n);}}
     let tags=match motion{Motion::Idle=>["idle","stand"],Motion::Walk=>["walk","move"],Motion::Run=>["run","sprint"]};
+    let excluded=["death","dead","attack","hit","wounded","reload","fire","shoot","turn","back","left","right","head","torso","legs","animpoint","crouch","sit","sleep","jump","panic","transition","_into","_out","_in_","_end","_start","aim","look","talk"];
     tags.into_iter().find_map(|tag|names.iter().filter(|n|{
-        let s=n.to_ascii_lowercase();s.contains(tag)&&!["death","dead","attack","hit","wounded","reload","fire","shoot","turn","back","left","right"].iter().any(|v|s.contains(v))
+        let s=n.to_ascii_lowercase();s.split('_').any(|p|p==tag)&&!excluded.iter().any(|v|s.contains(v))
     }).min_by_key(|n|{
-        let s=n.to_ascii_lowercase();let penalty=if s.contains("fwd")||s.contains("forward"){0}else{1};(penalty,s.len())
+        let s=n.to_ascii_lowercase();let prefix=if s.starts_with(tag){0}else{1};let direction=if motion==Motion::Idle||s.contains("fwd")||s.contains("forward"){0}else{1};(prefix,direction,s.len(),s)
     }).map(String::as_str))
 }
 
@@ -74,3 +83,10 @@ pub mod inventory;
 mod clip_compat_tests{use super::*;#[test]fn forward_not_turn(){let n=vec!["walk_turn".into(),"walk_fwd".into(),"walk".into()];assert_eq!(select_clip(&n,Motion::Walk),Some("walk_fwd"));}}
 
 pub mod skeleton;
+
+#[cfg(test)]
+mod clip_0554_tests{
+    use super::*;
+    #[test]fn whole_body_idle_preferred(){let n=["head_idle_0","idle_0_idle_1","animpoint_sit_normal_idle_1","idle"].map(str::to_owned);assert_eq!(select_clip(&n,Motion::Idle),Some("idle_0_idle_1"));}
+    #[test]fn reject_partial_and_special_idle(){let n=["head_idle_0","animpoint_sit_normal_idle_1","jump_idle","panic_stand_0"].map(str::to_owned);assert_eq!(select_clip(&n,Motion::Idle),None);}
+}

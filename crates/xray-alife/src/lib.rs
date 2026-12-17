@@ -12,6 +12,9 @@ fn turn_toward(current:f32,target:f32,max_step:f32)->f32{
     let diff=(target-current+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
     (current+diff.clamp(-max_step,max_step)).rem_euclid(std::f32::consts::TAU)
 }
+pub fn spawn_separated(a:Point,b:Point)->bool{
+    (a[1]-b[1]).abs()>=1.78||(a[0]-b[0]).hypot(a[2]-b[2])>=0.85
+}
 fn valid(p:Point)->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 #[derive(Clone,Copy,Debug)]
 pub struct Node{pub position:Point,pub links:[u32;4]}
@@ -41,6 +44,24 @@ impl Navigation{
         if self.position(id).is_some_and(|x|distance(x,p)<=8.){Some(id)}else{self.nearest(p,8.)}
     }
     /// A* over authored directed links, Euclidean cost and admissible Euclidean heuristic.
+    /// Bounded directed neighbourhood for initial placement. Distinct nodes
+    /// alone are insufficient: adjacent AI cells can overlap actor capsules.
+    pub fn spawn_neighbourhood(&self,start:u32,origin:Point,radius:f32)->Vec<u32>{
+        if self.position(start).is_none()||!valid(origin)||!radius.is_finite()||radius<=0.{return Vec::new();}
+        let mut seen=std::collections::BTreeSet::from([start]);let mut queue=std::collections::VecDeque::from([start]);let mut result=Vec::new();
+        while let Some(n)=queue.pop_front(){
+            if result.len()>=512{break;}
+            let Some(p)=self.position(n)else{continue;};
+            if distance(p,origin)>radius|| (p[1]-origin[1]).abs()>0.85{continue;}
+            result.push(n);
+            for to in self.links(n){if seen.len()<1024&&seen.insert(to){queue.push_back(to);}}
+        }
+        result.sort_by(|a,b|distance(self.position(*a).unwrap(),origin).total_cmp(&distance(self.position(*b).unwrap(),origin)).then(a.cmp(b)));
+        result
+    }
+    pub fn spawn_node(&self,start:u32,origin:Point,occupied:&[Point],radius:f32)->Option<u32>{
+        self.spawn_neighbourhood(start,origin,radius).into_iter().find(|&n|self.position(n).is_some_and(|p|occupied.iter().all(|q|spawn_separated(p,*q))))
+    }
     pub fn route(&self,start:u32,goal:u32,budget:usize)->Option<Vec<u32>>{
         self.route_avoiding(start,goal,budget,|_,_|false)
     }
@@ -139,6 +160,10 @@ impl Simulation{
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
         }
         Self{nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
+    }
+    pub fn set_spawn_yaw(&mut self,id:u32,yaw:f32)->bool{
+        if !yaw.is_finite(){return false;}
+        let Some(a)=self.agents.iter_mut().find(|a|a.seed.id==id)else{return false;};a.yaw=yaw.rem_euclid(std::f32::consts::TAU);true
     }
     /// Keep a starting agent associated with its authored smart terrain.
     pub fn assign_terrain(&mut self,id:u32,node:u32)->bool{
@@ -546,4 +571,11 @@ mod job_tests{
     }
     #[test]fn exact_section_required(){let mut s=sim();assert_eq!(s.install_jobs(vec![Job{name:"one".into(),terrain:0,section:"other".into(),patrol:0,priority:1}]),0);}
     #[test]fn startup_group_identity(){let mut s=sim();s.advance(0.1,[0.;3]);assert_eq!(s.groups(),vec![Group{key:0x8000_0000,members:vec![0x8000_0000,0x8000_0001],online:2}]);}
+}
+
+#[cfg(test)]
+mod spawn_0554_tests{
+    use super::*;
+    #[test]fn placement_uses_clear_linked_nodes(){let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[0.3,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[NONE;4]},Node{position:[0.,0.,1.],links:[NONE;4]}]).unwrap();assert_eq!(n.spawn_node(0,[0.;3],&[[0.;3]],3.),Some(2));assert_eq!(n.spawn_node(0,[0.;3],&[[0.;3],[1.,0.,0.]],3.),None);}
+    #[test]fn different_floor_is_not_overlap(){assert!(spawn_separated([0.;3],[0.,3.,0.]));assert!(!spawn_separated([0.;3],[0.2,0.,0.]));}
 }
