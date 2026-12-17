@@ -33,7 +33,7 @@ pub fn texture_path(s:&str)->Option<String>{
     if p.is_empty()||p.len()>256||p.contains(':')||p.split('\\').any(|s|s==".."||s=="."||s.is_empty()){return None;}
     if p.starts_with("ui_")&&!p.contains('\\'){p=format!("ui\\{p}");}
     if !p.starts_with("textures\\"){p=format!("textures\\{p}");}
-    if !p.starts_with("textures\\ui\\"){return None;}
+    if !p.starts_with("textures\\ui\\")&&!p.starts_with("textures\\fonts\\"){return None;}
     for ext in [".tga",".bmp",".ogm",".png"]{if p.ends_with(ext){p.truncate(p.len()-ext.len());break;}}
     if !p.ends_with(".dds"){p.push_str(".dds");}Some(p)
 }
@@ -213,6 +213,7 @@ impl MapImage{
 /// use Windows-1251 for Cyrillic; ASCII is shared across both variants.
 pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
     if source.len()>2*1024*1024{return Err("font metadata exceeds limit".into());}
+    let source=source.trim_start_matches('\u{feff}');
     let mut group="";let mut rows=BTreeMap::<u32,[f32;3]>::new();let mut height=0.;let mut unicode=false;
     let mut widths=BTreeMap::<u32,f32>::new();let mut fixed=[0f32;3];
     for line in source.lines(){
@@ -232,7 +233,7 @@ pub fn bitmap_font(texture:String,source:&str)->Result<BitmapFont,String>{
         if group=="mb_symbol_coords"{unicode=true;}
         if k.trim()=="height"{height=v.trim().parse::<f32>().unwrap_or(0.);continue;}
         let Ok(id)=k.trim().parse::<u32>()else{continue;};
-        let values=v.split(',').filter_map(|s|s.trim().parse::<f32>().ok()).collect::<Vec<_>>();
+        let values=v.split(',').map(|s|s.trim().parse::<f32>()).collect::<Result<Vec<_>,_>>().unwrap_or_default();
         if values.len()==3&&rows.len()<65536{rows.insert(id,[values[0],values[1],values[2]]);}
     }
     if rows.is_empty()&&!widths.is_empty(){
@@ -338,6 +339,17 @@ impl ResourceIndex{
         out
     }
     pub fn exact(&self,path:&str)->Option<&str>{self.paths.get(&normalize(path)).map(String::as_str)}
+    pub fn font_candidates(&self,font:&str,alias:&str)->Vec<String>{
+        let leaf=|s:&str|normalize(s).rsplit('\\').next().unwrap_or("").trim_end_matches(".dds").to_owned();
+        let aliases=[leaf(alias),leaf(font)];let canonical=|s:&str|s.trim_start_matches("ui_").trim_start_matches("font_").to_owned();
+        let mut candidates=self.paths.iter().filter_map(|(key,path)|{
+            if !key.starts_with("textures\\")||!key.ends_with(".ini"){return None;}
+            let stem=key.rsplit('\\').next()?.trim_end_matches(".ini");let stem=canonical(stem);
+            let mut rank=None;
+            for (i,a) in aliases.iter().enumerate(){let a=canonical(a);if a.is_empty(){continue;}if stem==a{rank=Some(rank.map_or(i,|r:usize|r.min(i)));}else if let Some(suffix)=stem.strip_prefix(&a).and_then(|v|v.strip_prefix('_')){if !suffix.is_empty()&&suffix.split('_').all(|v|matches!(v,"rus"|"ru"|"eng"|"en"|"cyr"|"cent"|"west"|"800"|"1024"|"1600"|"1920")){let r=2+i;rank=Some(rank.map_or(r,|v|v.min(r)));}}}
+            let rank=rank?;let dds=key.trim_end_matches(".ini").to_owned()+".dds";self.exact(&dds)?;Some((rank,path.clone()))
+        }).collect::<Vec<_>>();candidates.sort();candidates.into_iter().take(24).map(|(_,p)|p).collect()
+    }
     pub fn ui_texture(&self,path:&str)->Option<&str>{
         let key=normalize(path);
         if let Some(p)=self.exact(&key){return Some(p);}
@@ -598,4 +610,13 @@ mod stability_055_tests{
     }
     #[test]fn aspect_fit_does_not_stretch_ultrawide(){assert_eq!(canvas_size(2560.,1080.,true),[1920.,1080.]);assert_eq!(canvas_size(1920.,1080.,false),[1440.,1080.]);assert_eq!(canvas_size(800.,1200.,false),[800.,600.]);}
     #[test]fn sound_whitelist(){let a=action_sounds("<action_sounds><snd_open>interface/inv_open</snd_open><snd_close>../bad</snd_close><unknown>other</unknown></action_sounds>").unwrap();assert_eq!(a.len(),1);}
+}
+
+#[cfg(test)]
+mod resource_0551_tests{
+    use super::*;
+    #[test]fn font_pairs_include_authored_prefix_and_suffix(){
+        let idx=ResourceIndex::new(&["textures/font/ui_font_graffiti32_cyr.ini".into(),"textures/font/ui_font_graffiti32_cyr.dds".into(),"textures/ui/ui_graffiti320.ini".into(),"textures/ui/ui_graffiti32_eng.ini".into()]);
+        assert_eq!(idx.font_candidates("graffiti32","ui_font_graffiti32"),vec!["textures/font/ui_font_graffiti32_cyr.ini"]);
+    }
 }

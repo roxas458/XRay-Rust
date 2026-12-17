@@ -14,7 +14,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_UI_ATLAS: files={}",atlas_files.len());
     for p in atlas_files{
         match expand(&norm(p),&mut |p|install.ui_source(p)).and_then(|s|parse_atlas(&s)){
-            Ok(rows)=>{println!("XRAY_UI_ATLAS_FILE: {p}; sprites={}",rows.len());for (k,v) in rows{if catalog.sprites.len()<65536{catalog.sprites.entry(k).or_insert(v);}}},
+            Ok(rows)=>{println!("XRAY_UI_ATLAS_FILE: {p}; sprites={}",rows.len());for (k,v) in rows{if catalog.sprites.len()<65536{let available=|p:&str|index.ui_texture(p).is_some()||index.exact(p).is_some();match catalog.sprites.entry(k){std::collections::btree_map::Entry::Vacant(e)=>{e.insert(v);},std::collections::btree_map::Entry::Occupied(mut e)=>{if !available(&e.get().texture)&&available(&v.texture){e.insert(v);}}}}}},
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
@@ -57,20 +57,25 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     for font in font_names.iter().take(16){
         let alias=install.font_texture(font).unwrap_or_else(|_|font.clone());
         let alias=norm(&alias);
-        let leaf=alias.rsplit('\\').next().unwrap_or(&alias).trim_end_matches(".dds");
-        let wanted=if leaf.starts_with("ui_"){leaf.to_owned()}else{format!("ui_{leaf}")};
         println!("XRAY_UI_FONT: {font}; texture={alias}");
-        for ini in mounted.iter().filter(|p|{
-            let n=norm(p);n.starts_with("textures\\")&&n.rsplit('\\').next().is_some_and(|s|s==format!("{wanted}.ini")||s==format!("{wanted}_rus.ini")||s==format!("{wanted}_eng.ini")||s==format!("{wanted}_ru.ini"))
-        }).take(8){
+        let mut best=None;
+        for ini in index.font_candidates(font,&alias){
             let path=ini[..ini.len()-4].to_owned()+".dds";
-            let Ok(source)=install.read(ini,2*1024*1024)else{continue;};
-            let Ok(source)=String::from_utf8(source)else{continue;};
-            if let Ok(parsed)=xray_rust::ui::retail::bitmap_font(norm(&path),&source){
-                if catalog.menu_font.is_none()||catalog.layouts.get("ui_mm_main").and_then(|l|l.font.as_ref())==Some(font){catalog.menu_font=Some(parsed.clone());}
-                catalog.fonts.insert(font.clone(),parsed);break;
+            let Ok(source)=install.read(&ini,2*1024*1024)else{continue;};
+            let Ok(source)=String::from_utf8(source)else{println!("XRAY_UI_FONT_SKIP: {ini}: encoding");continue;};
+            match xray_rust::ui::retail::bitmap_font(norm(&path),&source){
+                Ok(parsed)=>{
+                    let score=parsed.glyphs.keys().filter(|c|c.is_ascii_alphabetic()||('А'..='я').contains(c)).count();
+                    if best.as_ref().is_none_or(|(old,_)|score>*old){best=Some((score,parsed));}
+                }
+                Err(e)=>println!("XRAY_UI_FONT_SKIP: {ini}: {e}")
             }
         }
+        if let Some((score,parsed))=best{
+            println!("XRAY_UI_FONT_READY: {font}; texture={}; alphabet_glyphs={score}",parsed.texture);
+            if catalog.menu_font.is_none()||catalog.layouts.get("ui_mm_main").and_then(|l|l.font.as_ref())==Some(font){catalog.menu_font=Some(parsed.clone());}
+            catalog.fonts.insert(font.clone(),parsed);
+        }else{println!("XRAY_UI_FONT_MISSING: {font}; alias={alias}");}
     }
     println!("XRAY_UI_STAGE: cursor");
     let cursor="textures\\ui\\ui_ani_cursor.dds";
@@ -78,7 +83,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
     println!("XRAY_UI_STAGE: map");
-    if !menu_only{if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}catalog.global_map=install.global_map_texture().ok();}
+    if !menu_only{match install.level_map_resource(level){Ok((texture,bounds))=>{println!("XRAY_UI_MAP_READY: {level}; {texture}; {bounds:?}");catalog.map=Some(xray_rust::ui::retail::MapImage{texture:norm(&texture),bounds});},Err(e)=>println!("XRAY_UI_MAP_MISSING: {level}: {e}")}catalog.global_map=install.global_map_texture().ok().map(|p|norm(&p));}
     println!("XRAY_UI_STAGE: video_discovery");
     let mut videos=BTreeMap::new();
     // Match video by the same texture reference in an authored menu picture.
@@ -125,7 +130,11 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         if !wanted.contains(&extra){wanted.push(extra);}
     }
     for font in catalog.fonts.values(){if !wanted.contains(&font.texture){wanted.push(font.texture.clone());}}
-    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path||catalog.map.as_ref().is_some_and(|m|&m.texture==p)||catalog.global_map.as_ref()==Some(p){1}else{2});
+    let mut essential=catalog.fonts.values().map(|f|f.texture.clone()).collect::<std::collections::BTreeSet<_>>();
+    essential.extend(catalog.map.iter().map(|m|m.texture.clone()));essential.extend(catalog.global_map.iter().cloned());
+    if !menu_only{essential.insert(icon_path.to_owned());essential.extend(catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")||l.source.contains("actor_menu")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)));}
+    let priority=|p:&String|if essential.contains(p){0}else if menu.contains(p){1}else{2};
+    wanted.sort_by_key(priority);
     let mut seq_frames=std::collections::BTreeSet::new();
     for path in wanted.clone().into_iter().take(128){
         let seq=format!("{}.seq",path.trim_end_matches(".dds"));
@@ -134,9 +143,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
     }
     for frame in seq_frames{menu.insert(frame.clone());if !wanted.contains(&frame){wanted.push(frame);}}
-    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path||catalog.map.as_ref().is_some_and(|m|&m.texture==p)||catalog.global_map.as_ref()==Some(p){1}else{2});
+    wanted.sort_by_key(|p|if essential.contains(p){0}else if menu.contains(p){1}else{2});
     for path in wanted.into_iter().take(128){
-        let actual=index.ui_texture(&path).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
+        let actual=index.exact(&path).or_else(||index.ui_texture(&path)).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{
             // A video reference is not expected to have a separate DDS.
             if index.exact(&format!("{}.ogm",path.trim_end_matches(".dds"))).is_none(){failed+=1;if failed<=20{println!("XRAY_UI_TEXTURE_SKIP: {path}: unresolved mounted DDS");}}
@@ -144,7 +153,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         };
         match install.read(&actual,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
             Ok(t)=>{
-                if t.width.max(t.height)>4096||bytes+t.pixels.len()>64*1024*1024{failed+=1;continue;}
+                if t.width.max(t.height)>4096||bytes+t.pixels.len()>64*1024*1024{failed+=1;println!("XRAY_UI_TEXTURE_BUDGET_SKIP: {path}; {}x{}; bytes={}",t.width,t.height,t.pixels.len());continue;}
                 let image=Texture{width:t.width,height:t.height,rgba:t.pixels};
                 if image.validate().is_ok(){bytes+=image.rgba.len();println!("XRAY_UI_TEXTURE: {path} -> {actual}; {}x{}",image.width,image.height);images.insert(path,image);}
             },

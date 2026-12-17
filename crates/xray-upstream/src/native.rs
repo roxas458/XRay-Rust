@@ -284,12 +284,13 @@ impl Installation{
         use xrf_ltx_project::{LtxProject,LtxProjectOptions};
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let config=project.config_path("game_maps_single.ltx").and_then(|p|project.read_resolution(&p)).map_err(err)?;
-        let bounds=config.ltx.get_from(level,"bound_rect").ok_or("map bounds missing")?.split(',').map(|s|s.trim().parse::<f32>().map_err(|_|"invalid map bounds")).collect::<Result<Vec<_>,_>>()?;
+        let alternate=format!("{level}_map");
+        let section=if config.ltx.get_from(level,"bound_rect").is_some(){level}else{alternate.as_str()};
+        let bounds=config.ltx.get_from(section,"bound_rect").ok_or_else(||format!("map bounds missing for {level}"))?.split(',').map(|s|s.trim().parse::<f32>().map_err(|_|"invalid map bounds")).collect::<Result<Vec<_>,_>>()?;
         let bounds:[f32;4]=bounds.try_into().map_err(|_|"map rectangle needs four coordinates")?;
         if bounds.iter().any(|v|!v.is_finite())||bounds[2]<=bounds[0]||bounds[3]<=bounds[1]{return Err("invalid map bounds".into());}
-        let reference=config.ltx.get_from(level,"texture").ok_or("map texture missing")?;
-        let r=self.search.resolve(xrf_vfs::XrayAssetType::Dds,reference).map_err(err)?;
-        Ok((r.get_asset().ok_or("map texture not found")?.get_logical_path().as_str().to_owned(),bounds))
+        let reference=config.ltx.get_from(section,"texture").ok_or("map texture missing")?;
+        Ok((self.resolve_ui_texture(reference)?,bounds))
     }
 }
 
@@ -297,16 +298,22 @@ impl Installation{
 impl Installation{
     /// Resolve engine texture names through the same mounted VFS used by world materials.
     pub fn resolve_ui_texture(&self,reference:&str)->Result<String,String>{
-        let r=self.search.resolve(xrf_vfs::XrayAssetType::Dds,reference).map_err(err)?;
-        Ok(r.get_asset().ok_or("UI DDS not found")?.get_logical_path().as_str().to_owned())
+        let reference=reference.trim().trim_matches('"').replace('/',"\\").to_ascii_lowercase();
+        if reference.is_empty()||reference.contains(':')||reference.split('\\').any(|p|matches!(p,""|"."|"..")){return Err("invalid texture reference".into());}
+        let mut logical=if reference.starts_with("textures\\"){reference.clone()}else{format!("textures\\{reference}")};
+        if !logical.ends_with(".dds"){logical.push_str(".dds");}
+        if self.search.read_size(&logical).is_some(){return Ok(logical);}
+        let r=self.search.resolve(xrf_vfs::XrayAssetType::Dds,&reference).map_err(err)?;
+        Ok(r.get_asset().ok_or_else(||format!("UI DDS not found: {reference}"))?.get_logical_path().as_str().to_owned())
     }
     pub fn font_texture(&self,font:&str)->Result<String,String>{
         use xrf_ltx_project::{LtxProject,LtxProjectOptions};
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let config=project.system_ltx().map_err(err)?;
-        if let Some(t)=config.ltx.get_from(font,"texture"){return Ok(t.trim().trim_matches('"').to_owned());}
+        for section in [font,&format!("ui_font_{font}"),&format!("font_{font}")]{for key in ["texture","texture1024","texture1600","texture800"]{if let Some(t)=config.ltx.get_from(section,key){return Ok(t.trim().trim_matches('"').to_owned());}}}
         let config=project.config_path("fonts.ltx").and_then(|p|project.read_resolution(&p)).map_err(err)?;
-        config.ltx.get_from(font,"texture").map(|t|t.trim().trim_matches('"').to_owned()).ok_or("font texture alias not found".into())
+        for section in [font,&format!("ui_font_{font}"),&format!("font_{font}")]{for key in ["texture","texture1024","texture1600","texture800"]{if let Some(t)=config.ltx.get_from(section,key){return Ok(t.trim().trim_matches('"').to_owned());}}}
+        Err("font texture alias not found".into())
     }
 }
 
