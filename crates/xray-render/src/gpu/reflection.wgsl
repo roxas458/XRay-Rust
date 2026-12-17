@@ -33,7 +33,8 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
     if gloss<0.12||distance>90.0{discard;}
     let ray=reflect(incoming,oriented);
     let origin=world+oriented*0.10;
-    let mut previous=-1.0;
+    var previous=-1.0;
+    var bracket=false;
     for(var i=0u;i<24u;i+=1u){
         let t=0.20+0.12*f32(i)+0.045*f32(i*i);
         let point=origin+ray*t;
@@ -44,11 +45,11 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
         if any(uv<=vec2<f32>(0.0))||any(uv>=vec2<f32>(1.0))||ndc.z<0.0||ndc.z>1.0{break;}
         let q=vec2<i32>(uv*size);
         let hit_z=textureLoad(depth_tex,q,0);
-        if hit_z>=1.0||all(abs(q-coord)<=vec2<i32>(2)){previous=-1.0;continue;}
+        if hit_z>=1.0||all(abs(q-coord)<=vec2<i32>(2)){bracket=false;continue;}
         let hit=reconstruct(vec2<f32>(q)+vec2<f32>(0.5),size,hit_z);
         let hit_depth=(camera.vp*vec4<f32>(hit,1.0)).w;
         let diff=clip.w-hit_depth;
-        if previous<0.0&&diff>=0.0&&diff<0.25+t*0.045{
+        if bracket&&previous<0.0&&diff>=0.0&&diff<0.25+t*0.045{
             let ss=vec2<i32>(textureDimensions(scene,0));
             let color=textureLoad(scene,clamp(vec2<i32>(uv*vec2<f32>(ss)),vec2<i32>(0),ss-vec2<i32>(1)),0).rgb;
             let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
@@ -56,7 +57,7 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
             let alpha=gloss*(0.2+0.65*fresnel)*smoothstep(0.0,0.09,edge)*(1.0-smoothstep(15.0,28.0,t));
             return vec4<f32>(color,clamp(alpha,0.0,0.85));
         }
-        previous=diff;
+        previous=diff;bracket=true;
     }
-    discard;
+    return vec4<f32>(0.0);
 }

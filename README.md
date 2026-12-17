@@ -347,3 +347,8 @@ XRAY_SSAO=1 enables experimental contact occlusion; local spot shadows have stab
 ## 0.46.0 — Native Advanced Shadows & Atmospheric Rendering
 
 Optional `XRAY_CSM=1` enables three nested, texel-snapped directional shadow maps; `XRAY_LOCAL_SHADOWS=1` now supports two ranked spotlights. HDR composition includes sky, water, transparent meshes and rain before tone mapping; UI remains LDR. `XRAY_ATMOSPHERE=1` enables experimental height fog and four-sample shadowed sunlight scattering. See [runtime notes](docs/render-0460.md). Manual Windows validation only; no GPU parity claim.
+
+
+## 0.47.0 — Native Advanced Reflections & Water Rendering
+
+Authored weather sky cubemaps are reused for material reflections and water; no duplicate cubemap allocation. Optional `XRAY_WET_SURFACES=1` adds time-smoothed rain wetness. `XRAY_SSR=1` and `XRAY_WATER_REFRACTION=1` request the experimental deferred HDR path and a half-resolution opaque scene snapshot. SSR is limited to opaque glossy/wet surfaces; water uses sky reflection and depth-guarded screen refraction. See [runtime notes](docs/render-0470.md). Windows validation remains manual-only.

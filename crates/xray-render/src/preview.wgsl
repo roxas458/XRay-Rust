@@ -257,10 +257,12 @@ fn shade_forward(v:Out)->vec4<f32>{
         let center=vec2<i32>(v.clip.xy*0.5);
         let q=clamp(center+vec2<i32>(round(wave*3.0)),vec2<i32>(0),size-vec2<i32>(1));
         let edge=min(min(v.clip.x,v.clip.y),min(f32(size.x)*2.0-v.clip.x,f32(size.y)*2.0-v.clip.y));
-        let transmission=textureLoad(opaque_snapshot,q,0).rgb*vec3<f32>(0.62,0.82,0.87);
+        let refracted=textureLoad(opaque_snapshot,q,0);
+        let transmission=refracted.rgb*vec3<f32>(0.62,0.82,0.87);
         let eye=atmosphere.eye.xyz-v.world_pos;
         let facing=abs(eye.y)/max(length(eye),0.0001);
-        let factor=smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*0.55;
+        let behind=smoothstep(0.08,0.45,refracted.a-v.depth);
+        let factor=smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*behind*0.55;
         c=vec4<f32>(mix(c.rgb,transmission,factor),c.a);
     }
     return c;
