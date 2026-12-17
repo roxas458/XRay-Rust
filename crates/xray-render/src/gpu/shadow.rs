@@ -105,10 +105,13 @@ impl Shadow{
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,group,&[]);
         let mut triangles=0u64;
         for m in candidates{
-            let n=u64::from(m.count)/3;
-            if triangles+n>budget{continue;}
-            pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);
-            triangles+=n;
+            let mut bound=false;
+            for range in m.ranges(&frustum){
+                let n=u64::from(range.end-range.start)/3;
+                if triangles+n>budget{continue;}
+                if !bound{pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);bound=true;}
+                pass.draw_indexed(range,0,0..1);triangles+=n;
+            }
         }triangles
     }
 }

@@ -39,10 +39,12 @@ impl GrassStream{
                 wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&normal_view)}]});
             let center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage:wgpu::BufferUsages::VERTEX});
-            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&m.indices),usage:wgpu::BufferUsages::INDEX});
-            triangles+=m.indices.len()/3;
+            let mut index_data=m.indices;
+            let spatial=if super::visibility::enabled(){super::visibility::partition(&m.vertices,&mut index_data)}else{Vec::new()};
+            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
+            triangles+=index_data.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
-            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:false,shadowless:false,center,bounds,dynamic:false});
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:false,shadowless:false,center,bounds,dynamic:false,spatial});
         }
         meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
         println!("XRAY_GRASS: batches={}; triangles={triangles}; rebuild_ms={:.1}",meshes.len()-self.first,started.elapsed().as_secs_f64()*1000.);

@@ -1,32 +1,165 @@
-//! Conservative sphere/frustum tests. Animated mesh bounds are not culled.
-use super::{Mat4,Vec3,Vertex};
-#[derive(Clone,Copy,Debug)]
-pub(super) struct Bounds{pub center:Vec3,pub radius:f32}
-impl Bounds{
-    pub fn from_vertices(v:&[Vertex])->Self{
-        let mut min=Vec3::splat(f32::INFINITY);let mut max=Vec3::splat(f32::NEG_INFINITY);
-        for p in v{let p=Vec3::from_array(p.position);min=min.min(p);max=max.max(p);}
-        let center=(min+max)*0.5;
-        Self{center,radius:(max-min).length()*0.5+0.6}
+//! Conservative spatial batches for static geometry; animated meshes remain uncullable.
+use super::{Mat4, Vec3, Vertex};
+use std::{collections::BTreeMap, ops::Range};
+const CELL: f32 = 64.;
+const MIN_TRIANGLES: usize = 512;
+const MAX_CHUNKS: usize = 128;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bounds { pub center: Vec3, pub radius: f32 }
+impl Bounds {
+    fn extents(min: Vec3, max: Vec3) -> Self {
+        Self { center: (min + max) * 0.5, radius: (max - min).length() * 0.5 + 0.6 }
     }
+    pub fn from_vertices(v: &[Vertex]) -> Self {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for p in v { let p = Vec3::from_array(p.position); min = min.min(p); max = max.max(p); }
+        Self::extents(min, max)
+    }
+    fn valid(self) -> bool { self.center.is_finite() && self.radius.is_finite() && self.radius >= 0. }
     #[cfg(test)]
-    pub fn visible(self,vp:Mat4)->bool{Frustum::new(vp).visible(self)}
+    pub fn visible(self, vp: Mat4) -> bool { Frustum::new(vp).visible(self) }
 }
-/// Extract and normalize clip planes once per view, not for each mesh.
-pub(super) struct Frustum{planes:[glam::Vec4;6]}
-impl Frustum{
-    pub fn new(vp:Mat4)->Self{
-        let t=vp.transpose();let r=t.to_cols_array_2d();
-        let a=glam::Vec4::from_array(r[0]);let b=glam::Vec4::from_array(r[1]);let c=glam::Vec4::from_array(r[2]);let d=glam::Vec4::from_array(r[3]);
-        Self{planes:[d+a,d-a,d+b,d-b,c,d-c].map(|p|{let l=p.truncate().length();if l.is_finite()&&l>1.0e-8{p/l}else{glam::Vec4::ZERO}})}
+
+/// Extract normalized WebGPU clip planes once per view.
+pub(super) struct Frustum { planes: [glam::Vec4; 6] }
+impl Frustum {
+    pub fn new(vp: Mat4) -> Self {
+        let r = vp.transpose().to_cols_array_2d();
+        let [a,b,c,d] = r.map(glam::Vec4::from_array);
+        Self { planes: [d+a,d-a,d+b,d-b,c,d-c].map(|p| {
+            let l = p.truncate().length();
+            if p.is_finite() && l.is_finite() && l > 1.0e-8 { p/l } else { glam::Vec4::ZERO }
+        }) }
     }
-    pub fn visible(&self,bounds:Bounds)->bool{
-        self.planes.iter().all(|p|p.truncate().dot(bounds.center)+p.w>=-bounds.radius)
+    pub fn visible(&self, b: Bounds) -> bool {
+        !b.valid() || self.planes.iter().all(|p| p.truncate().dot(b.center)+p.w >= -b.radius)
     }
+    fn contains(&self, b: Bounds) -> bool {
+        b.valid() && self.planes.iter().all(|p| p.truncate().dot(b.center)+p.w >= b.radius)
+    }
+}
+#[derive(Debug)]
+pub(super) struct Chunk { range: Range<u32>, bounds: Bounds }
+
+pub(super) fn enabled() -> bool {
+    std::env::var("XRAY_SPATIAL_CULL").as_deref() != Ok("0")
+}
+
+/// Keep one vertex/index buffer and one material per mesh. Reorder complete
+/// triangles by centroid cell; bounds contain every referenced vertex, including
+/// triangles crossing cell boundaries. Never reorder transparent or dynamic meshes.
+pub(super) fn partition(vertices: &[Vertex], indices: &mut Vec<u32>) -> Vec<Chunk> {
+    if indices.len()/3 < MIN_TRIANGLES || indices.len()%3 != 0 || indices.len() > u32::MAX as usize {
+        return Vec::new();
+    }
+    let mut groups = BTreeMap::<[i32;3], Vec<u32>>::new();
+    for tri in indices.chunks_exact(3) {
+        let Some(a) = vertices.get(tri[0] as usize) else { return Vec::new(); };
+        let Some(b) = vertices.get(tri[1] as usize) else { return Vec::new(); };
+        let Some(c) = vertices.get(tri[2] as usize) else { return Vec::new(); };
+        let p = (Vec3::from_array(a.position) + Vec3::from_array(b.position) + Vec3::from_array(c.position))/3.;
+        if !p.is_finite() { return Vec::new(); }
+        let cell = p.to_array().map(|x| (x/CELL).floor() as i32);
+        groups.entry(cell).or_default().extend_from_slice(tri);
+        if groups.len() > MAX_CHUNKS { return Vec::new(); }
+    }
+    if groups.len() < 2 { return Vec::new(); }
+    indices.clear();
+    let mut chunks = Vec::with_capacity(groups.len());
+    for (_, group) in groups {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for &i in &group {
+            let p = Vec3::from_array(vertices[i as usize].position);
+            min = min.min(p); max = max.max(p);
+        }
+        let start = indices.len() as u32;
+        indices.extend(group);
+        chunks.push(Chunk { range: start..indices.len() as u32, bounds: Bounds::extents(min,max) });
+    }
+    chunks
+}
+
+/// Allocate nothing per frame, preserve a single draw for fully visible meshes,
+/// and merge adjacent visible index ranges. Dynamic meshes always retain their
+/// entire original index range because their rest bounds may be stale.
+pub(super) fn ranges<'a>(frustum: &'a Frustum, bounds: Bounds, dynamic: bool,
+    chunks: &'a [Chunk], count: u32) -> impl Iterator<Item=Range<u32>> + 'a {
+    let visible = dynamic || frustum.visible(bounds);
+    let whole = visible && (dynamic || chunks.is_empty() || frustum.contains(bounds));
+    let partial = visible && !whole;
+    let mut pending = whole.then_some(0..count);
+    let mut next = chunks.iter().filter(move |c| partial && frustum.visible(c.bounds)).map(|c| c.range.clone());
+    std::iter::from_fn(move || {
+        let mut range = pending.take().or_else(|| next.next())?;
+        for other in next.by_ref() {
+            if range.end == other.start { range.end = other.end; }
+            else { pending = Some(other); break; }
+        }
+        Some(range)
+    })
 }
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
-    #[test]fn identity_clip(){let b=|x,z|Bounds{center:Vec3::new(x,0.,z),radius:0.1};
-        assert!(b(0.,0.5).visible(Mat4::IDENTITY));assert!(!b(2.,0.5).visible(Mat4::IDENTITY));assert!(!b(0.,-1.).visible(Mat4::IDENTITY));assert!(b(1.05,0.5).visible(Mat4::IDENTITY));}
+    fn b(x:f32,z:f32) -> Bounds { Bounds { center: Vec3::new(x,0.,z), radius: 0.1 } }
+    fn vertex(x:f32,y:f32,z:f32) -> Vertex { Vertex { position:[x,y,z], uv:[0.;2], light:1. } }
+    fn fixture() -> (Vec<Vertex>, Vec<u32>) {
+        let v = vec![vertex(0.,0.,0.5),vertex(0.1,0.,0.5),vertex(0.,0.1,0.5),
+                     vertex(130.,0.,0.5),vertex(130.1,0.,0.5),vertex(130.,0.1,0.5)];
+        let i = (0..256).flat_map(|_| [3,4,5,0,1,2]).collect();
+        (v,i)
+    }
+    #[test] fn identity_clip() {
+        assert!(b(0.,0.5).visible(Mat4::IDENTITY)); assert!(!b(2.,0.5).visible(Mat4::IDENTITY));
+        assert!(!b(0.,-1.).visible(Mat4::IDENTITY)); assert!(b(1.05,0.5).visible(Mat4::IDENTITY));
+    }
+    #[test] fn partition_preserves_triangles_and_count() {
+        let (v,mut i)=fixture(); let original=i.clone(); let c=partition(&v,&mut i);
+        assert_eq!(c.len(),2); assert_eq!(i.len(),original.len());
+        let sorted=|a:&[u32]| { let mut t:Vec<_>=a.chunks_exact(3).map(|p|[p[0],p[1],p[2]]).collect(); t.sort_unstable(); t };
+        assert_eq!(sorted(&i),sorted(&original));
+        assert_eq!(c[0].range,0..768); assert_eq!(c[1].range,768..1536);
+    }
+    #[test] fn distant_cell_culled_and_dynamic_preserved() {
+        let (v,mut i)=fixture(); let c=partition(&v,&mut i); let f=Frustum::new(Mat4::IDENTITY);
+        let bounds=Bounds::from_vertices(&v);
+        assert_eq!(ranges(&f,bounds,false,&c,i.len() as u32).collect::<Vec<_>>(),vec![0..768]);
+        assert_eq!(ranges(&f,bounds,true,&c,i.len() as u32).collect::<Vec<_>>(),vec![0..1536]);
+    }
+    #[test] fn adjacent_ranges_merge_and_gaps_remain() {
+        let f=Frustum::new(Mat4::IDENTITY);
+        let c=[Chunk{range:0..3,bounds:b(0.,0.5)},Chunk{range:3..6,bounds:b(0.,0.5)},
+               Chunk{range:6..9,bounds:b(8.,0.5)},Chunk{range:9..12,bounds:b(0.,0.5)}];
+        let bounds=Bounds{center:Vec3::ZERO,radius:10.};
+        assert_eq!(ranges(&f,bounds,false,&c,12).collect::<Vec<_>>(),vec![0..6,9..12]);
+    }
+    #[test] fn full_visibility_and_outside() {
+        let f=Frustum::new(Mat4::IDENTITY); let c=[Chunk{range:0..3,bounds:b(0.,0.5)}];
+        assert_eq!(ranges(&f,b(0.,0.5),false,&c,3).collect::<Vec<_>>(),vec![0..3]);
+        assert_eq!(ranges(&f,b(5.,0.5),false,&c,3).count(),0);
+    }
+    #[test] fn crossing_triangle_bounds_cover_vertices() {
+        let (mut v,mut i)=fixture(); v[0].position[0]=-100.;
+        let c=partition(&v,&mut i);
+        assert_eq!(c.len(),2);
+        for chunk in c { for &id in &i[chunk.range.start as usize..chunk.range.end as usize] {
+            assert!(chunk.bounds.center.distance(Vec3::from_array(v[id as usize].position)) <= chunk.bounds.radius);
+        }}
+    }
+    #[test] fn small_or_invalid_mesh_unchanged() {
+        let (v,mut i)=fixture(); let mut small=vec![0,1,2];
+        assert!(partition(&v,&mut small).is_empty()); assert_eq!(small,vec![0,1,2]);
+        i[0]=99; let original=i.clone(); assert!(partition(&v,&mut i).is_empty()); assert_eq!(i,original);
+    }
+    #[test] fn excessive_cell_count_falls_back_without_reordering() {
+        let mut v=Vec::new(); let mut i=Vec::new();
+        for n in 0..129 { for _ in 0..4 { let a=v.len() as u32;
+            v.extend([vertex(n as f32*128.,0.,0.),vertex(n as f32*128.+1.,0.,0.),vertex(n as f32*128.,1.,0.)]);
+            i.extend([a,a+1,a+2]);
+        }}
+        let original=i.clone(); assert!(partition(&v,&mut i).is_empty()); assert_eq!(i,original);
+    }
 }
