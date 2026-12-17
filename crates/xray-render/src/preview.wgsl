@@ -44,7 +44,15 @@ fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
     if h.w<=0.0 {return 1.0;}
     let c=h.xyz/h.w;let uv=vec2<f32>(c.x*0.5+0.5,0.5-c.y*0.5);
     if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||c.z<0.0||c.z>1.0{return 1.0;}
-    return textureSampleCompareLevel(spot_depth,shadow_sampler,uv,c.z-(0.001+0.002*(1.0-slope)));
+    let bias=0.001+0.002*(1.0-slope);
+    let texel=0.75/vec2<f32>(textureDimensions(spot_depth,0));
+    var visibility=0.0;
+    for(var y=0u;y<2u;y+=1u){for(var x=0u;x<2u;x+=1u){
+        let offset=(vec2<f32>(f32(x),f32(y))*2.0-vec2<f32>(1.0))*texel;
+        visibility+=textureSampleCompareLevel(spot_depth,shadow_sampler,uv+offset,c.z-bias);
+    }}
+    let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+    return mix(1.0,visibility*0.25,smoothstep(0.0,0.04,edge));
 }
 struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) light: f32, }
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world_pos: vec3<f32>, @location(2) light: f32, @location(3) depth: f32, }
@@ -116,7 +124,7 @@ fn sample_surface(v:Out)->SurfaceSample {
     if ((mode == 1.0 || mode == 2.0) && texel.a < material.values.y) { discard; }
     return SurfaceSample(texel,normal,gloss,clamp(v.light,0.0,1.0),material.surface.y);
 }
-fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32,position:vec3<f32>)->vec3<f32>{
+fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32,position:vec3<f32>,contact_ao:f32)->vec3<f32>{
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(ao,0.0,1.0);
     var rgb = albedo * light;
     if atmosphere.distance.w > 0.5 {
@@ -126,7 +134,7 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         // Separate diffuse ambient and direct sunlight rather than applying
         // the same attenuation to both. This is not a dynamic shadow map.
         
-        let indirect=atmosphere.ambient.rgb*(0.30+0.70*ao);
+        let indirect=atmosphere.ambient.rgb*(0.30+0.70*ao)*contact_ao;
         var visibility=1.0;
         let sc=shadow.matrix*vec4<f32>(position,1.0);
         let suv=vec2<f32>(sc.x*0.5+0.5,0.5-sc.y*0.5);
@@ -144,6 +152,12 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
         let direct=atmosphere.sun.rgb*(sun+highlight)*ao*ao*mix(0.18,1.0,visibility);
         let local=local_illumination(position,normal);
         rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045));
+        // Low-cost analytic sky response, not a reflected scene or cubemap.
+        let facing=abs(dot(normal,view_dir));
+        let sky_reflection=reflect(-view_dir,select(-normal,normal,dot(normal,view_dir)>=0.0));
+        let sky_weight=clamp(sky_reflection.y*0.5+0.5,0.0,1.0);
+        let fresnel=0.04+0.96*pow(1.0-clamp(facing,0.0,1.0),5.0);
+        rgb+=mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,sky_weight)*gloss*fresnel*0.12*contact_ao;
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
     // Authored self-lit materials retain visible color in darkness. This
@@ -156,13 +170,16 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32
 @fragment fn fs_main(v:Out)->@location(0) vec4<f32>{
     let surface=sample_surface(v);
     let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
-    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,surface.emission,v.world_pos);
+    var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,surface.emission,v.world_pos,1.0);
     var alpha = 1.0;
     if mode == 2.0 { alpha = texel.a; }
     if mode == 3.0 {
         let ripple=sin(v.world_pos.x*0.42+atmosphere.direction.w*1.2)*cos(v.world_pos.z*0.36-atmosphere.direction.w);
-        let fresnel=pow(1.0-clamp(abs(normal.y),0.0,1.0),2.0);
-        let reflected=atmosphere.fog.rgb*(0.8+0.12*ripple);
+        let eye=atmosphere.eye.xyz-v.world_pos;
+        let view=eye/max(length(eye),0.0001);
+        let water_normal=normalize(vec3<f32>(0.04*ripple,1.0,0.025*cos(v.world_pos.z*0.3+atmosphere.direction.w)));
+        let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(view,water_normal)),0.0,1.0),5.0);
+        let reflected=mix(atmosphere.ambient.rgb,atmosphere.fog.rgb,clamp(reflect(-view,water_normal).y*0.5+0.5,0.0,1.0))*(0.8+0.12*ripple);
         rgb=mix(rgb,mix(vec3<f32>(0.06,0.16,0.18),reflected,0.42+0.38*fresnel),0.70);
         alpha = 0.70;
     }
@@ -184,7 +201,7 @@ struct GBufferOut {
         vec4<f32>(s.normal*0.5+vec3<f32>(0.5),s.gloss),
         vec4<f32>(s.emission*0.5,material.values.z,0.0,0.0));
 }
-struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
+struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, settings:vec4<f32>, }
 @group(3) @binding(0) var g_albedo:texture_2d<f32>;
 @group(3) @binding(1) var g_normal:texture_2d<f32>;
 @group(3) @binding(2) var g_properties:texture_2d<f32>;
@@ -193,6 +210,34 @@ struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
 @vertex fn vs_resolve(@builtin(vertex_index) id:u32)->@builtin(position) vec4<f32>{
     let p=vec2<f32>(f32((id<<1u)&2u),f32(id&2u));
     return vec4<f32>(p*2.0-vec2<f32>(1.0),0.0,1.0);
+}
+fn world_from_depth(coord:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
+    let ndc=vec2<f32>(coord.x/size.x*2.0-1.0,1.0-coord.y/size.y*2.0);
+    let p=resolve_camera.inverse_vp*vec4<f32>(ndc,z,1.0);
+    return p.xyz/max(p.w,0.0000001);
+}
+fn screen_ao(coord:vec2<i32>,size:vec2<f32>,world:vec3<f32>,normal:vec3<f32>)->f32{
+    if resolve_camera.settings.x<0.5{return 1.0;}
+    let eye=atmosphere.eye.xyz-world;
+    let distance=length(eye);
+    if distance>45.0{return 1.0;}
+    let n=select(-normal,normal,dot(normal,eye)>=0.0);
+    let radius=clamp(size.y*0.35/max(distance,1.0),2.0,18.0);
+    var sum=0.0;
+    for(var i=0u;i<8u;i+=1u){
+        let angle=f32(i)*0.78539816;
+        let ring=select(0.55,1.0,(i%2u)==0u);
+        let q=coord+vec2<i32>(round(vec2<f32>(cos(angle),sin(angle))*radius*ring));
+        if any(q<vec2<i32>(0))||any(q>=vec2<i32>(size)){continue;}
+        let z=textureLoad(g_depth,q,0);
+        if z>=1.0{continue;}
+        let delta=world_from_depth(vec2<f32>(q)+vec2<f32>(0.5),size,z)-world;
+        let len=length(delta);
+        if len>0.025&&len<1.2{
+            sum+=max(dot(n,delta/len)-0.12,0.0)*(1.0-smoothstep(0.15,1.2,len));
+        }
+    }
+    return 1.0-clamp(sum/8.0*1.6,0.0,0.55)*(1.0-smoothstep(25.0,45.0,distance));
 }
 fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     let coord=vec2<i32>(pixel.xy);
@@ -208,7 +253,8 @@ fn resolve_surface(pixel:vec4<f32>,hdr:bool)->vec4<f32>{
     let flags=textureLoad(g_properties,coord,0);
     let v=n.xyz*2.0-vec3<f32>(1.0);
     let normal=v/max(length(v),0.000001);
-    var rgb=shade_surface(a.rgb,normal,n.w,a.a,flags.x*2.0,world);
+    let contact_ao=screen_ao(coord,size,world,normal);
+    var rgb=shade_surface(a.rgb,normal,n.w,a.a,flags.x*2.0,world,contact_ao);
     // Initial bounded highlight shoulder on opaque geometry only. This is
     // not a full scene HDR target, exposure or post-processing chain.
     if !hdr {rgb=rgb/(vec3<f32>(1.0)+max(rgb-vec3<f32>(0.8),vec3<f32>(0.0)));}

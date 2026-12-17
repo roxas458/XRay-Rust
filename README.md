@@ -340,3 +340,5 @@ Optional XRAY_PARALLAX=1 enables declared material height offsets; detail sampli
 ## 0.45.0 — Native HDR Rendering & Advanced Post-Processing
 
 Optional XRAY_HDR=1 enables deferred opaque HDR lighting, GPU exposure adaptation, quarter-resolution bloom and tone mapping. Forward remains default. See [runtime notes](docs/render-0450.md). Manual Windows validation only.
+
+XRAY_SSAO=1 enables experimental contact occlusion; local spot shadows have stabilized selection and filtered edges. Analytic water/gloss reflection response, not scene reflections.

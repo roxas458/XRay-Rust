@@ -9,7 +9,7 @@ fn fits_hdr(w:u32,h:u32)->bool{bytes(w,h).saturating_add(super::post::bytes(w,h)
 struct Targets{_textures:[wgpu::Texture;3],views:[wgpu::TextureView;3],group:wgpu::BindGroup}
 pub(super) struct Deferred{
     geometry:wgpu::RenderPipeline,resolve:wgpu::RenderPipeline,layout:wgpu::BindGroupLayout,
-    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,last:std::cell::Cell<std::time::Instant>,
+    empty:wgpu::BindGroup,uniform:wgpu::Buffer,targets:Targets,post:Option<super::post::Post>,ssao:bool,last:std::cell::Cell<std::time::Instant>,
 }
 impl Targets{
     fn new(device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView,layout:&wgpu::BindGroupLayout,uniform:&wgpu::Buffer)->Self{
@@ -47,10 +47,11 @@ impl Deferred{
         let resolve=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("deferred light resolve"),layout:Some(&resolve_layout),
             vertex:wgpu::VertexState{module:shader,entry_point:"vs_resolve",buffers:&[]},fragment:Some(wgpu::FragmentState{module:shader,entry_point:if post.is_some(){"fs_resolve_hdr"}else{"fs_resolve"},targets:&[Some(wgpu::ColorTargetState{format:output,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None});
-        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:128,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("inverse camera"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let targets=Targets::new(device,w,h,depth,&layout,&uniform);
-        println!("XRAY_HDR: enabled={}",post.is_some());
-        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,last:std::cell::Cell::new(std::time::Instant::now())})
+        let ssao=std::env::var("XRAY_SSAO").as_deref()==Ok("1");
+        println!("XRAY_HDR: enabled={}; ssao={ssao}",post.is_some());
+        Some(Self{geometry,resolve,layout,empty,uniform,targets,post,ssao,last:std::cell::Cell::new(std::time::Instant::now())})
     }
     pub fn resize(&mut self,device:&wgpu::Device,w:u32,h:u32,depth:&wgpu::TextureView)->bool{
         if !fits(w,h,device.limits().max_texture_dimension_2d){return false;}
@@ -59,7 +60,8 @@ impl Deferred{
         if let Some(p)=self.post.as_mut(){p.resize(device,w,h);}true
     }
     pub fn prepare(&self,queue:&wgpu::Queue,vp:Mat4){
-        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&[vp.inverse().to_cols_array(),vp.to_cols_array()]));
+        let mut data=[0.0_f32;36];data[..16].copy_from_slice(&vp.inverse().to_cols_array());data[16..32].copy_from_slice(&vp.to_cols_array());data[32]=if self.ssao{1.}else{0.};
+        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));
     }
     pub fn geometry<'a>(&'a self,encoder:&mut wgpu::CommandEncoder,depth:&wgpu::TextureView,camera:&'a wgpu::BindGroup,meshes:impl Iterator<Item=&'a GpuMesh>)->(usize,u64){
         let colors=self.targets.views.each_ref().map(|view|Some(wgpu::RenderPassColorAttachment{view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}}));
@@ -81,6 +83,7 @@ impl Deferred{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn combined_hdr_budget(){assert!(fits_hdr(1920,1080));assert!(fits_hdr(2560,1440));assert!(!fits_hdr(3840,2160));}
     #[test]fn target_budget(){assert_eq!(bytes(1920,1080),33_177_600);assert!(fits(1920,1080,8192));assert!(!fits(3840,2160,8192));assert!(!fits(0,720,8192));}
     #[test]fn inverse_lh_projection_round_trip(){
         let vp=Mat4::perspective_lh(1.,1.5,0.06,2000.)*Mat4::look_at_lh(glam::Vec3::new(1.,2.,3.),glam::Vec3::new(0.,2.,10.),glam::Vec3::Y);

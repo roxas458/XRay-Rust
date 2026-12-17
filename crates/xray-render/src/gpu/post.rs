@@ -1,7 +1,7 @@
 //! GPU-only exposure and bloom on the opaque HDR lighting buffer.
 const FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba16Float;
 fn quarter(w:u32,h:u32)->(u32,u32){(w.div_ceil(4),h.div_ceil(4))}
-pub(super) fn bytes(w:u32,h:u32)->u64{let (a,b)=quarter(w,h);8*(u64::from(w)*u64::from(h)+u64::from(a)*u64::from(b))}
+pub(super) fn bytes(w:u32,h:u32)->u64{let (a,b)=quarter(w,h);8u64.saturating_mul((u64::from(w)*u64::from(h)).saturating_add(u64::from(a)*u64::from(b)))}
 struct Targets{_hdr:wgpu::Texture,hdr:wgpu::TextureView,_bloom:wgpu::Texture,bloom:wgpu::TextureView,group:wgpu::BindGroup,bloom_group:wgpu::BindGroup,exposure_group:wgpu::BindGroup}
 pub(super) struct Post{targets:Targets,layout:wgpu::BindGroupLayout,exposure_layout:wgpu::BindGroupLayout,exposure:wgpu::Buffer,params:wgpu::Buffer,sampler:wgpu::Sampler,adapt:wgpu::ComputePipeline,bloom:wgpu::RenderPipeline,tone:wgpu::RenderPipeline}
 fn target(device:&wgpu::Device,w:u32,h:u32)->wgpu::Texture{

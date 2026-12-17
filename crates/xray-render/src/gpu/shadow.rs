@@ -3,7 +3,7 @@ use super::{Mat4,Vec3,GpuMesh,Vertex};
 pub(super) struct Shadow{
     pub layout:wgpu::BindGroupLayout,pub group:wgpu::BindGroup,
     light_group:wgpu::BindGroup,uniform:wgpu::Buffer,view:wgpu::TextureView,_texture:wgpu::Texture,pipeline:wgpu::RenderPipeline,
-    spot_group:wgpu::BindGroup,spot_uniform:wgpu::Buffer,spot_view:wgpu::TextureView,_spot_texture:wgpu::Texture,spot_enabled:bool,
+    spot_group:wgpu::BindGroup,spot_uniform:wgpu::Buffer,spot_view:wgpu::TextureView,_spot_texture:wgpu::Texture,spot_enabled:bool,previous_spot:std::cell::Cell<Option<[[f32;4];4]>>,
 }
 impl Shadow{
     pub fn new(device:&wgpu::Device,materials:&wgpu::BindGroupLayout)->Self{
@@ -36,7 +36,7 @@ impl Shadow{
         let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("local sun depth"),layout:Some(&pipeline_layout),vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32]}]},
             fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[]}),primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
             depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:true,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:wgpu::DepthBiasState{constant:2,slope_scale:1.5,clamp:0.}}),multisample:Default::default(),multiview:None});
-        Self{layout,group,light_group,uniform,view,_texture:texture,pipeline,spot_group,spot_uniform,spot_view,_spot_texture:spot_texture,spot_enabled}
+        Self{layout,group,light_group,uniform,view,_texture:texture,pipeline,spot_group,spot_uniform,spot_view,_spot_texture:spot_texture,spot_enabled,previous_spot:std::cell::Cell::new(None)}
     }
     pub fn prepare(&self,queue:&wgpu::Queue,eye:Vec3,direction:Vec3,time:f32,enabled:bool)->Option<Mat4>{
         let dir=direction.normalize_or_zero();
@@ -51,7 +51,9 @@ impl Shadow{
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&data));active.then_some(vp)
     }
     pub fn prepare_spot(&self,queue:&wgpu::Queue,lights:&[[[f32;4];4];crate::lighting::ACTIVE_LIGHTS],time:f32)->Option<(Mat4,Vec3)>{
-        let candidate=if self.spot_enabled{lights.iter().enumerate().find_map(|(i,l)|spot_projection(l).map(|(vp,p)|(i,vp,p)))}else{None};
+        let chosen=if self.spot_enabled{choose_spot(lights,self.previous_spot.get())}else{None};
+        self.previous_spot.set(chosen.map(|i|lights[i]));
+        let candidate=chosen.and_then(|i|spot_projection(&lights[i]).map(|(vp,p)|(i,vp,p)));
         let mut data=[0f32;20];let vp=candidate.map_or(Mat4::IDENTITY,|(_,vp,_)|vp);
         data[..16].copy_from_slice(&vp.to_cols_array());data[16]=if candidate.is_some(){1.}else{0.};data[17]=time;data[18]=candidate.map_or(-1.,|(i,_,_)|i as f32);
         queue.write_buffer(&self.spot_uniform,0,bytemuck::cast_slice(&data));candidate.map(|(_,vp,p)|(vp,p))
@@ -80,6 +82,13 @@ impl Shadow{
     }
 }
 
+fn choose_spot(lights:&[[[f32;4];4]],previous:Option<[[f32;4];4]>)->Option<usize>{
+    // Keep an eligible previous light among the first three ranked spots.
+    let mut ranked=lights.iter().enumerate().filter(|(_,l)|spot_projection(l).is_some());
+    let first=ranked.next()?.0;
+    if previous==Some(lights[first]){return Some(first);}
+    ranked.take(2).find(|(_,l)|Some(**l)==previous).map(|(i,_)|i).or(Some(first))
+}
 fn spot_projection(l:&[[f32;4];4])->Option<(Mat4,Vec3)>{
     if l[1][3]<0.5||l[0][3]<0.5||l[0][3]>120.{return None;}
     let p=Vec3::from_array([l[0][0],l[0][1],l[0][2]]);
@@ -98,6 +107,11 @@ fn snap_center(eye:Vec3,dir:Vec3,up:Vec3)->Vec3{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn spotlight_selection_preserves_recent_ranked_light(){
+        let a=[[0.,0.,0.,10.],[1.,1.,1.,1.],[0.,0.,1.,0.5],[1.,0.,0.,0.8]];
+        let mut b=a;b[0][0]=2.;let mut c=a;c[0][0]=3.;let mut d=a;d[0][0]=4.;
+        assert_eq!(choose_spot(&[a,b,c,d],Some(c)),Some(2));assert_eq!(choose_spot(&[a,b,c,d],Some(d)),Some(0));assert_eq!(choose_spot(&[a,b],None),Some(0));
+    }
     #[test]fn spotlight_projection_matches_authored_direction(){
         let l=[[0.,0.,0.,10.],[1.,1.,1.,1.],[0.,0.,1.,0.5],[1.,0.,0.,0.8]];
         let (vp,_)=spot_projection(&l).unwrap();let center=vp.project_point3(Vec3::Z*5.);

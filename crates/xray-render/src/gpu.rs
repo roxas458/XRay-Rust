@@ -164,7 +164,7 @@ impl State {
         let sky=environment.as_mut().and_then(|e|e.take_sky()).and_then(|s|sky::SkyRenderer::new(&device,&queue,config.format,s));
         let d=depth(&device,config.width,config.height);
         if let Some(error)=device.pop_error_scope().await {return Err(format!("GPU initialization validation: {error}"));}
-        let deferred=if player.is_some()&&(std::env::var("XRAY_DEFERRED").as_deref()==Ok("1")||std::env::var("XRAY_HDR").as_deref()==Ok("1")){
+        let deferred=if player.is_some()&&(std::env::var("XRAY_DEFERRED").as_deref()==Ok("1")||std::env::var("XRAY_HDR").as_deref()==Ok("1")||std::env::var("XRAY_SSAO").as_deref()==Ok("1")){
             device.push_error_scope(wgpu::ErrorFilter::Validation);
             let candidate=deferred::Deferred::new(&device,&camera_layout,&material_layout,&shadow.layout,&shader,config.format,config.width,config.height,&d);
             if let Some(e)=device.pop_error_scope().await{eprintln!("XRAY_DEFERRED: forward fallback: {e}");None}else{candidate}
