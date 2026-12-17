@@ -53,6 +53,7 @@ pub(crate) fn write_bytes(path:&Path,bytes:&[u8])->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn replacement_and_stale_temp_do_not_block_write(){let dir=std::env::temp_dir().join(format!("xray-prefs-055-{}-{:?}",std::process::id(),std::thread::current().id()));std::fs::create_dir_all(&dir).unwrap();let path=dir.join("profile.json");std::fs::write(dir.join("profile.json.tmp"),b"old").unwrap();write_bytes(&path,b"first").unwrap();write_bytes(&path,b"second").unwrap();assert_eq!(std::fs::read(&path).unwrap(),b"second");std::fs::remove_dir_all(dir).unwrap();}
     #[test]fn forward_disables_deferred_effects(){let mut g=Graphics::default();g.effects.fill(true);assert!(g.environment().iter().all(|(_,v)|!*v));}
     #[test]fn preferences_roundtrip(){let mut p=Preferences::default();p.graphics.renderer=Renderer::Hdr;p.graphics.resolution=Resolution::R1920x1080;let q:Preferences=serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();assert_eq!(p.graphics,q.graphics);assert!(q.settings.validate().is_ok());}
 }

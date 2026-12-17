@@ -389,3 +389,8 @@ Uses mounted actor menu grid geometry and DDS item icons, available equipment an
 ## 0.54.0 — Native PDA & Dialogue Interface
 
 Uses mounted PDA/task/map and talk XML layouts with separate local and global map texture loading, bounded mouse pan and zoom, active task zone markers, journal filtering, and session-local dialogue history. Dialogue choices still use the existing validated story and Lua runtime. See [runtime notes](docs/ui-0540.md). Windows validation remains manual-only.
+
+
+## 0.55.0 — Full Retail UI Integration & Stability
+
+Integrated UI transition cleanup, task snapshot notifications, legacy animation timing, font and language fallback, aspect-correct 4:3/16:9 canvas fitting, inventory action audio, bounded resource diagnostics, save metadata freshness and safer temporary file replacement. Static integration review only: Windows check/test/build and retail visual validation are still required. See [audit notes](docs/ui-0550.md). Manual Windows validation only.

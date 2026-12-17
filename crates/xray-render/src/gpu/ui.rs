@@ -18,6 +18,9 @@ pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>,effects:BTreeMap<String,String>}
 impl GameUi{
     pub fn new(window:&Window,device:&wgpu::Device,format:wgpu::TextureFormat,mut config:UiConfig)->Self{
+        config.text_ru.retain(|_,v|!v.trim().is_empty());config.text_en.retain(|_,v|!v.trim().is_empty());
+        for (k,v) in &config.text_en{config.text_ru.entry(k.clone()).or_insert_with(||v.clone());}
+        for (k,v) in &config.text_ru{config.text_en.entry(k.clone()).or_insert_with(||v.clone());}
         let context=egui::Context::default();let mut style=(*context.style()).clone();
         style.visuals=egui::Visuals::dark();style.visuals.widgets.active.bg_fill=egui::Color32::from_rgb(100,109,74);
         style.spacing.button_padding=egui::vec2(16.,8.);context.set_style(style);
@@ -28,7 +31,7 @@ impl GameUi{
         let mut menu_audio=None;
         let retail=config.retail.take().map(|assets|{
             menu_audio=Some(MenuAudio{bank:assets.audio,music:assets.music,click:assets.click,effects:assets.catalog.action_sounds.clone()});
-            let images=assets.images.into_iter().map(|(path,t)|{
+            let images=assets.images.into_iter().filter(|(_,t)|t.validate().is_ok()&&t.width.max(t.height)<=device.limits().max_texture_dimension_2d).map(|(path,t)|{
                 let size=[t.width as usize,t.height as usize];
                 let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
                 (path,(tex,t.width,t.height))
@@ -178,7 +181,7 @@ impl GameUi{
         }
         if let Some(menu)=&self.menu_audio{
             let active=self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Loading;
-            let changed=before!=self.panels.screen||!actions.is_empty()||self.panels.menu_sound;
+            let changed=self.last_screen!=self.panels.screen||before!=self.panels.screen||!actions.is_empty()||self.panels.menu_sound;
             let inventory_sound=if self.last_screen!=self.panels.screen&&self.panels.screen==xray_ui::panels::Screen::Inventory{menu.effects.get("snd_open")}else if self.last_screen!=self.panels.screen&&self.last_screen==xray_ui::panels::Screen::Inventory{menu.effects.get("snd_close")}else{None};
             if let Some(env)=s.environment.as_mut(){env.menu_audio(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed&&inventory_sound.is_none());if let Some(key)=inventory_sound{env.ui_sound(&menu.bank,key);}}
             else{
@@ -186,10 +189,12 @@ impl GameUi{
                 if let Some(a)=self.menu_output.as_mut(){a.menu(&menu.bank,menu.music.as_deref(),menu.click.as_deref(),active,changed,f64::from(self.panels.effective_settings().volume)*0.45);}
             }
         }
+        let previous_screen=self.last_screen;
         self.last_screen=self.panels.screen;
         self.panels.menu_sound=false;
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
+            let effect=match &action{Action::Equip(..)=>Some("snd_item_to_slot"),Action::Unequip(..)|Action::Exchange{..}=>Some("snd_item_to_ruck"),Action::Drop(..)=>Some("snd_drop_item"),_=>None};
             let result=match action{
                 Action::Save(slot)=>{let result=self.save(s,slot);if result.is_ok(){self.save_labels=slot_summaries(&self.config.path);}result},Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
                 Action::ApplySettings=>{
@@ -224,6 +229,7 @@ impl GameUi{
                 Action::StartDialogue=>{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.start_dialogue(s)},Action::Choose(id)=>self.choose(s,&id),
                 Action::Quit=>{self.quit=true;Ok(())}
             };
+            if result.is_ok(){if let (Some(key),Some(menu),Some(env))=(effect,self.menu_audio.as_ref(),s.environment.as_mut()){if let Some(sound)=menu.effects.get(key){env.ui_sound(&menu.bank,sound);}}}
             self.panels.status=match result{Ok(())=>self.panels.settings.language.text("Done","Готово").into(),Err(e)=>e};
         }
         if let Some(i)=s.inventory.as_mut(){
@@ -233,7 +239,7 @@ impl GameUi{
             let next=i.story.tasks().map(|(key,state)|(key.to_owned(),state)).collect::<BTreeMap<_,_>>();
             let lang=self.panels.settings.language;
             let table=if lang==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
-            let messages=next.iter().filter(|(key,state)|self.task_states.get(*key)!=Some(*state)).map(|(key,state)|{
+            let messages=next.iter().filter(|(key,state)|self.task_states.get(*key)!=Some(*state)).take(32).map(|(key,state)|{
                 let title=i.campaign.tasks.get(key).map(|t|t.title.as_str()).unwrap_or(key);
                 let label=table.get(title).map(String::as_str).unwrap_or(title);
                 let verb=match state{xray_script::TaskState::Active=>lang.text("New task","Новое задание"),xray_script::TaskState::Completed=>lang.text("Task completed","Задание выполнено"),xray_script::TaskState::Failed=>lang.text("Task failed","Задание провалено")};
@@ -243,7 +249,7 @@ impl GameUi{
             for message in messages{self.notice(message);}
         }
         self.notices.retain(|(at,_)|at.elapsed().as_secs_f32()<5.);
-        if before==xray_ui::panels::Screen::Dialogue&&self.panels.screen!=before{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;}
+        if (before==xray_ui::panels::Screen::Dialogue||previous_screen==xray_ui::panels::Screen::Dialogue)&&self.panels.screen!=xray_ui::panels::Screen::Dialogue{self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;}
         if self.panels.paused(){s.held.clear();s.looking=false;s.jump=false;}
         if let Some(e)=s.environment.as_mut(){e.set_volume(self.panels.effective_settings().volume);}
         let mode=if self.panels.effective_settings().vsync{wgpu::PresentMode::AutoVsync}else{wgpu::PresentMode::AutoNoVsync};

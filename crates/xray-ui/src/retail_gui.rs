@@ -443,7 +443,9 @@ impl Skin{
                 let cell_h=(area.height()/spec.rows as f32).max(4.);
                 let (grid,_)=ui.allocate_exact_size(Vec2::new(cell*spec.cols as f32,cell_h*height as f32),Sense::hover());
                 let painter=ui.painter();
-                for y in 0..height{for x in 0..spec.cols{
+                let first=((area.top()-grid.top())/cell_h).floor().max(0.) as usize;
+                let end=(((area.bottom()-grid.top())/cell_h).ceil().max(0.) as usize).min(height);
+                for y in first.min(height)..end{for x in 0..spec.cols{
                     let r=egui::Rect::from_min_size(grid.min+Vec2::new(x as f32*cell,y as f32*cell_h),Vec2::new(cell,cell_h));
                     if painter.clip_rect().intersects(r){painter.rect_filled(r.shrink(1.),0.,Color32::from_rgba_unmultiplied(35,38,32,220));painter.rect_stroke(r,0.,egui::Stroke::new(1.,Color32::from_gray(75)));}
                 }}
@@ -458,7 +460,7 @@ impl Skin{
                     if response.clicked()||response.drag_started(){*selected=Some(row.id);}
                     if response.drag_started(){*drag=Some(row.id);}
                     if released&&ui.input(|i|i.pointer.interact_pos().is_some_and(|v|rect.contains(v))){*selected=Some(row.id);}
-                    response.on_hover_text(&row.name);
+                    response.on_hover_text(format!("{}\n{:.2} kg{}",row.name,row.grams as f32/1000.,if row.description.is_empty(){String::new()}else{format!("\n{}",row.description.chars().take(240).collect::<String>())}));
                 }
             });
         });released

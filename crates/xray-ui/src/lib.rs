@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use serde::{Serialize,Deserialize};
-use std::{fs,io::{Read,Write},path::Path};
+use std::{fs,io::Read,path::Path};
 use xray_game::inventory::InventorySave;
 use xray_script::StorySave;
 #[cfg(feature="gui")]
@@ -81,11 +81,7 @@ impl Save{
         self.validate()?;
         let bytes=serde_json::to_vec(self).map_err(|e|e.to_string())?;
         if bytes.len()>MAX_SAVE{return Err("save exceeds byte budget".into());}
-        let mut tmp=path.as_os_str().to_os_string();tmp.push(".tmp");let tmp=std::path::PathBuf::from(tmp);
-        let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e|e.to_string())?;
-        let result=(||{file.write_all(&bytes)?;file.sync_all()?;drop(file);fs::rename(&tmp,path)})();
-        if result.is_err(){let _=fs::remove_file(&tmp);}
-        result.map_err(|e|e.to_string())
+        preferences::write_bytes(path,&bytes)
     }
 }
 #[cfg(test)]
