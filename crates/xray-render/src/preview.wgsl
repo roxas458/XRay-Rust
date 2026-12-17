@@ -224,8 +224,8 @@ fn pbr_local(albedo:vec3<f32>,n:vec3<f32>,v:vec3<f32>,p:vec3<f32>,rough:f32,meta
 }
 fn legacy_roughness(gloss:f32,base:f32)->f32{return clamp(base-gloss*0.65,0.12,1.0);}
 fn puddle_factor(p:vec3<f32>,n:vec3<f32>,wet:f32,eligible:f32)->f32{
-    let patch=sin(p.x*0.47+sin(p.z*0.27))*cos(p.z*0.39)+0.3*sin(p.x*1.1+p.z*0.8);
-    return atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(n.y))*smoothstep(0.1,0.65,patch);
+    let puddle_pattern=sin(p.x*0.47+sin(p.z*0.27))*cos(p.z*0.39)+0.3*sin(p.x*1.1+p.z*0.8);
+    return atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(n.y))*smoothstep(0.1,0.65,puddle_pattern);
 }
 fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,emission:f32,position:vec3<f32>,contact_ao:f32,profile:vec3<f32>)->vec3<f32>{
     let light = (0.50 + 0.50 * abs(dot(normal,normalize(vec3<f32>(0.4,1.0,0.25))))) * clamp(ao,0.0,1.0);

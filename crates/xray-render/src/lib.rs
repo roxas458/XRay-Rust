@@ -130,9 +130,17 @@ pub mod diagnostics;
 #[cfg(test)]
 mod shader_tests{
     #[test]fn validate_wgsl(){
-        for source in [include_str!("preview.wgsl"),include_str!("gpu/sky.wgsl"),include_str!("gpu/shadow.wgsl"),include_str!("gpu/rain.wgsl"),include_str!("gpu/skinning.wgsl"),include_str!("gpu/exposure.wgsl"),include_str!("gpu/post.wgsl"),include_str!("gpu/reflection.wgsl"),include_str!("gpu/snapshot.wgsl"),include_str!("gpu/ssgi.wgsl")]{
-            let module=naga::front::wgsl::parse_str(source).expect("WGSL syntax");
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&module).expect("WGSL validation");
+        let mut failures=Vec::new();
+        for (name,source) in [("preview.wgsl",include_str!("preview.wgsl")),("gpu/sky.wgsl",include_str!("gpu/sky.wgsl")),("gpu/shadow.wgsl",include_str!("gpu/shadow.wgsl")),("gpu/rain.wgsl",include_str!("gpu/rain.wgsl")),("gpu/skinning.wgsl",include_str!("gpu/skinning.wgsl")),("gpu/exposure.wgsl",include_str!("gpu/exposure.wgsl")),("gpu/post.wgsl",include_str!("gpu/post.wgsl")),("gpu/reflection.wgsl",include_str!("gpu/reflection.wgsl")),("gpu/snapshot.wgsl",include_str!("gpu/snapshot.wgsl")),("gpu/ssgi.wgsl",include_str!("gpu/ssgi.wgsl"))]{
+            match naga::front::wgsl::parse_str(source){
+                Ok(module)=>{
+                    if let Err(e)=naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&module){
+                        failures.push(format!("{name}: WGSL validation\n{}",e.emit_to_string(source)));
+                    }
+                }
+                Err(e)=>failures.push(format!("{name}: WGSL syntax\n{}",e.emit_to_string(source))),
+            }
         }
+        assert!(failures.is_empty(),"{}",failures.join("\n\n"));
     }
 }

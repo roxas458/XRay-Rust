@@ -46,8 +46,8 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
     let props=textureLoad(properties_tex,coord,0);
     let eligible=select(1.0,0.0,props.w>0.95||props.x>0.25);
     let wet=eligible*rain_exposure(world)*atmosphere.environment.w*smoothstep(0.45,0.9,abs(normal.y))*(1.0-smoothstep(35.0,100.0,distance));
-    let patch=sin(world.x*0.47+sin(world.z*0.27))*cos(world.z*0.39)+0.3*sin(world.x*1.1+world.z*0.8);
-    let puddle=atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(normal.y))*smoothstep(0.1,0.65,patch);
+    let puddle_pattern=sin(world.x*0.47+sin(world.z*0.27))*cos(world.z*0.39)+0.3*sin(world.x*1.1+world.z*0.8);
+    let puddle=atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(normal.y))*smoothstep(0.1,0.65,puddle_pattern);
     let rough=mix(mix(clamp(props.w-packed.w*0.65,0.12,1.0),0.24,wet),0.08,puddle);
     let gloss=mix(mix(packed.w,max(packed.w,0.7),wet),max(1.0-rough,props.z*0.55),atmosphere.controls.x);
     let reflectivity=max(gloss,puddle);
