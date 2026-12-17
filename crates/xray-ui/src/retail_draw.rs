@@ -9,8 +9,7 @@ pub enum TextAlign{Left,Center,Right}
 pub struct TextStyle{pub font:Option<String>,pub color:Option<[u8;4]>,pub align:TextAlign,pub caption:Option<String>}
 /// Transform a logical rectangle into the fitted screen coordinate space.
 pub fn project(canvas:Rect,r:Rect)->Rect{
-    let sx=canvas.w/1024.;let sy=canvas.h/768.;
-    Rect{x:canvas.x+r.x*sx,y:canvas.y+r.y*sy,w:r.w*sx,h:r.h*sy}
+    crate::core::Canvas{screen:canvas}.project(r)
 }
 /// A fixed-size edge does not stretch with its center. Narrow destinations
 /// proportionally shrink both edges to avoid inverted rectangles.

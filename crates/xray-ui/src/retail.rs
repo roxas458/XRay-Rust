@@ -88,6 +88,8 @@ pub fn expand(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>)->Resul
         let source=read(path)?;
         *budget=budget.checked_add(source.len()).ok_or("UI include overflow")?;
         if *budget>8*1024*1024{return Err("UI include byte budget exceeded".into());}
+        // Comments must be removed before include discovery, not afterward.
+        let (source,_)=strip_legacy_comments(&source)?;
         let mut out=String::new();
         for line in source.lines(){
             let l=line.trim_start();
@@ -152,7 +154,7 @@ pub fn parse_layout_with_colors(source:&str,text:&str,colors:&BTreeMap<String,[u
         if let Some(rect)=rectangle(n){
             // Authored child geometry is relative to its layout parents.
             let r=Rect{x:origin[0],y:origin[1],..rect};
-            if !r.valid(){continue;}
+            if !r.valid()||!visible{continue;}
             let name=n.attribute("name").or_else(||n.attribute("id")).unwrap_or(tag).to_owned();
             l.anchors.entry(name.clone()).or_insert(r);
             if let Some(t)=n.children().find(|c|c.has_tag_name("text")||c.has_tag_name("list_font")){
@@ -533,7 +535,11 @@ impl Layout{
         let mut node=Some(p.node);
         while let Some(i)=node{let Some(n)=self.nodes.get(i)else{break;};if n.name==name{return true;}node=n.parent;}false
     }
-    pub fn anchor(&self,name:&str)->Option<Rect>{self.anchors.get(name).copied()}
+    pub fn anchor(&self,name:&str)->Option<Rect>{
+        let mut ids=self.nodes.iter().enumerate().filter(|(i,n)|n.name==name&&crate::core::absolute(&self.nodes,*i).is_some());
+        let (id,_)=ids.next()?;if ids.next().is_some(){return None;}
+        crate::core::absolute(&self.nodes,id)
+    }
     // Main-dialog controls are attached to the dialog by retail scripts, not
     // necessarily nested in its XML node.
     pub fn dialog_anchor(&self,name:&str)->Option<Rect>{
@@ -607,11 +613,12 @@ impl Layout{
     /// Some retail C++ dialogs attach sibling XML anchors to a parent window.
     /// Apply its offset only when the child is not already nested in that window.
     pub fn map_viewport(&self)->Option<Rect>{
-        let index=self.nodes.iter().enumerate().find(|(i,n)|n.name=="level_frame"&&n.rect.is_some()&&self.node_within(*i,"map_wnd")).map(|(i,_)|i)?;
+        let map=crate::core::unique_visible(&self.nodes,"map_wnd",None)?;
+        let index=crate::core::unique_visible(&self.nodes,"level_frame",Some(map))?;
         let n=&self.nodes[index];let local=n.rect?;
         let r=Rect{x:n.origin[0],y:n.origin[1],..local};
-        let main=self.nodes.iter().enumerate().find(|(i,n)|n.name=="main_wnd"&&n.rect.is_some()&&self.node_within(*i,"map_wnd"));
-        if let Some((_,parent))=main{if !self.node_within(index,"main_wnd"){return Some(Rect{x:r.x+parent.rect?.x,y:r.y+parent.rect?.y,..r});}}
+        let main=crate::core::unique_visible(&self.nodes,"main_wnd",Some(map));
+        if let Some(main)=main{if !crate::core::within(&self.nodes,index,main){let parent=&self.nodes[main];return Some(Rect{x:r.x+parent.rect?.x,y:r.y+parent.rect?.y,..r});}}
         Some(r)
     }
     pub fn attached_anchor(&self,name:&str,parent:&str)->Option<Rect>{
@@ -685,11 +692,11 @@ impl Layout{
     /// Resolve a child relative to its own authored group, even when another
     /// tab contains a control of the same name.
     pub fn scoped_rect(&self,group:&str,name:&str)->Option<Rect>{
-        let parent=self.nodes.iter().position(|n|n.name==group)?;
+        let parent=crate::core::unique_visible(&self.nodes,group,None)?;
         let p=&self.nodes[parent];
-        let (i,n)=self.nodes.iter().enumerate().find(|(i,n)|*i!=parent&&n.name==name&&n.rect.is_some()&&self.node_within(*i,group))?;
-        let _=i;
-        Some(Rect{x:n.origin[0]-p.origin[0],y:n.origin[1]-p.origin[1],..n.rect?})
+        let id=crate::core::unique_visible(&self.nodes,name,Some(parent))?;
+        let r=crate::core::absolute(&self.nodes,id)?;
+        Some(Rect{x:r.x-p.origin[0],y:r.y-p.origin[1],..r})
     }
 }
 #[cfg(test)]
@@ -702,6 +709,16 @@ mod draw_0552_tests{
 #[cfg(test)]
 mod grid_0552_tests{
     use super::*;
+    #[test]fn hidden_controls_do_not_shadow_visible_inventory(){
+        let l=parse_layout("actor_menu","<prototype visible='0'><dragdrop_bag x='1' width='10' height='10' cols_num='2'/></prototype><dragdrop_bag x='30' width='300' height='400' cols_num='7'/>").unwrap();
+        assert_eq!(l.anchor("dragdrop_bag").unwrap().x,30.);assert_eq!(l.grids["dragdrop_bag"].cols,7);
+    }
+    #[test]fn commented_include_is_not_loaded(){
+        let result=expand("configs/ui/test.xml",&mut |path|{
+            assert_eq!(path,"configs\\ui\\test.xml");
+            Ok("<!-- ----\n#include \"missing.xml\"\n---- -->\n<root/>".into())
+        }).unwrap();assert!(result.contains("<root/>"));assert!(!result.contains("missing.xml"));
+    }
     #[test]fn authored_cell_dimensions(){let l=parse_layout("actor_menu","<dragdrop_bag width='308' height='590' cols_num='7' rows_num='14' cell_width='41' cell_height='41'/>").unwrap();assert_eq!(l.grids["dragdrop_bag"].cell,Some([41.,41.]));}
 }
 

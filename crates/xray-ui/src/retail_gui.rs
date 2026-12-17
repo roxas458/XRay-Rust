@@ -33,9 +33,11 @@ impl Video{
 }
 fn fitted_canvas(canvas:egui::Rect,layout:&Layout)->egui::Rect{
     let wide=layout.source.to_ascii_lowercase().contains("_16.xml");
-    let [w,h]=crate::retail::canvas_size(canvas.width(),canvas.height(),wide);
-    egui::Rect::from_center_size(canvas.center(),Vec2::new(w,h))
+    crate::core::Canvas::fitted(logical_rect(canvas),wide).map(|c|screen_rect(c.screen)).unwrap_or(canvas)
 }
+fn logical_rect(r:egui::Rect)->Rect{Rect{x:r.left(),y:r.top(),w:r.width(),h:r.height()}}
+fn screen_rect(r:Rect)->egui::Rect{egui::Rect::from_min_size(Pos2::new(r.x,r.y),Vec2::new(r.w,r.h))}
+fn fit_image(r:egui::Rect,aspect:f32)->egui::Rect{crate::core::fit(logical_rect(r),aspect).map(screen_rect).unwrap_or(r)}
 fn option_rect(area:egui::Rect,r:Rect)->egui::Rect{let sx=area.width()/445.;let sy=area.height()/344.;egui::Rect::from_min_size(area.min+Vec2::new(r.x*sx,r.y*sy),Vec2::new(r.w*sx,r.h*sy))}
 fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
     let p=crate::retail_draw::project(Rect{x:canvas.left(),y:canvas.top(),w:canvas.width(),h:canvas.height()},r);
@@ -55,7 +57,7 @@ impl Skin{
     }
     fn layout(&self,name:&str,canvas:egui::Rect)->Option<&Layout>{self.catalog.layout(name,canvas.width()/canvas.height().max(1.)>1.45)}
     pub fn backgrounds(&self,ui:&egui::Ui,name:&str,canvas:egui::Rect)->usize{
-        let Some(l)=self.layout(name,canvas)else{return 0;};let mut count=0;
+        let Some(l)=self.layout(name,canvas)else{return 0;};let canvas=fitted_canvas(canvas,l);let mut count=0;
         for p in &l.pictures{
             if let Some((tex,uv))=self.picture_at(p,self.media_start.elapsed().as_secs_f64()){
                 if l.moving_art(p){continue;}
@@ -86,7 +88,8 @@ impl Skin{
     }
     pub fn map(&self,ui:&mut egui::Ui,m:&Model,size:Vec2)->bool{
         let Some(map)=&self.catalog.map else{return false;};let Some((tex,w,h))=self.images.get(&map.texture)else{return false;};let Some([u,v])=map.position(m.position)else{return false;};
-        let size=Vec2::new(size.x,size.y.min(size.x*(*h as f32/ *w as f32)));let (rect,_)=ui.allocate_exact_size(size,Sense::hover());
+        if *w==0||*h==0{return false;}
+        let (outer,_)=ui.allocate_exact_size(size,Sense::hover());let rect=fit_image(outer,*w as f32 / *h as f32);
         ui.painter().image(tex.id(),rect,egui::Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);let p=rect.min+Vec2::new(rect.width()*u,rect.height()*v);ui.painter().circle_filled(p,4.,Color32::from_rgb(220,210,120));true
     }
     pub fn radar(&self,ui:&mut egui::Ui,m:&Model,size:f32)->bool{
@@ -110,7 +113,8 @@ impl Skin{
     pub fn item_size(&self,section:&str)->(usize,usize){self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())).and_then(|s|s.rect).map_or((1,1),|r|((r.w/50.).ceil() as usize,(r.h/50.).ceil() as usize))}
     pub fn paint_item(&self,ui:&egui::Ui,section:&str,rect:egui::Rect)->bool{
         let key=format!("item:{}",section.to_ascii_lowercase());let Some(s)=self.catalog.sprites.get(&key)else{return false;};let Some((t,w,h))=self.images.get(&s.texture)else{return false;};let Some(u)=uv(s.rect,*w,*h)else{return false;};
-        ui.painter().image(t.id(),rect,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
+        let aspect=s.rect.map(|r|r.w/r.h).unwrap_or(*w as f32/(*h).max(1) as f32);
+        ui.painter().image(t.id(),fit_image(rect,aspect),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);true
     }
     pub fn item_icon(&self,ui:&mut egui::Ui,section:&str){
         let key=format!("item:{}",section.to_ascii_lowercase());
@@ -448,6 +452,7 @@ impl Skin{
         let Some(map)=&self.catalog.map else{return false;};
         let Some((tex,_,_))=self.images.get(&map.texture)else{return false;};
         if map.position(m.position).is_none(){return false;}
+        let rect=fit_image(rect,1.);let painter=painter.with_clip_rect(rect);
         let radius=65.;let c=rect.center();let half=rect.size()*0.5;
         let mut mesh=egui::Mesh::with_texture(tex.id());
         let Some(center)=crate::retail::radar_uv(map,m.position,m.yaw,[0.,0.])else{return false;};
@@ -502,7 +507,7 @@ impl Skin{
         let radar_rect=zone.and_then(|z|z.scoped_anchor("minimap","level_frame").or_else(||z.anchor("level_frame"))).filter(|r|r.w>=16.&&r.h>=16.).map(|r|place(zone_canvas,r))
             .or_else(||layout.hud_anchor(&["minimap","minimap_rect","map_area","map_frame","zone_map"]).map(|r|place(canvas,r)))
             .unwrap_or_else(||place(canvas,Rect{x:18.,y:18.,w:150.,h:150.}));
-        // Keep authored frame extent, including non-square XML variants.
+        // Keep the frame geometry; the radar content fits a physical circle.
         // Some authored map frames are opaque. Paint the frame first so the
         // actual map cannot disappear underneath its background.
         if let Some(z)=zone{if let Some(pic)=z.scoped_picture("minimap","background").or_else(||z.hud_picture(&["background"])){if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(zone_canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}}}
@@ -511,7 +516,7 @@ impl Skin{
             if let Some(z)=zone{
                 if let Some(pic)=z.scoped_picture("minimap","compass").or_else(||z.hud_picture(&["compass"])).filter(|p|p.rect.w>=8.&&p.rect.h>=8.){
                     if let Some((t,uv))=self.picture(pic){
-                        let r=place(zone_canvas,pic.rect);let center=r.center();let (s,c)=(-m.yaw).sin_cos();
+                        let r=fit_image(place(zone_canvas,pic.rect),1.);let center=r.center();let (s,c)=(-m.yaw).sin_cos();
                         let mut mesh=egui::Mesh::with_texture(t.id());
                         for (pos,uv) in [(r.left_top(),uv.left_top()),(r.right_top(),uv.right_top()),(r.right_bottom(),uv.right_bottom()),(r.left_bottom(),uv.left_bottom())]{
                             let d=pos-center;mesh.vertices.push(egui::epaint::Vertex{pos:center+Vec2::new(c*d.x-s*d.y,s*d.x+c*d.y),uv,color:Color32::from_white_alpha(pic.opacity)});
@@ -520,7 +525,7 @@ impl Skin{
                     }
                 }
                 if let Some(pic)=z.scoped_picture("minimap","center").or_else(||z.hud_picture(&["center"])){if let Some((t,uv))=self.picture(pic){
-                    let r=egui::Rect::from_center_size(radar_rect.center(),place(zone_canvas,pic.rect).size());
+                    let r=fit_image(egui::Rect::from_center_size(radar_rect.center(),place(zone_canvas,pic.rect).size()),pic.rect.w/pic.rect.h);
                     painter.image(t.id(),r,uv,Color32::WHITE);
                 }}
                 if let Some(r)=z.scoped_anchor("minimap","clock_wnd").or_else(||z.anchor("clock_wnd")){self.hud_text(&painter,place(zone_canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
@@ -589,6 +594,8 @@ mod difficulty_tests{use super::*;#[test]fn known_buttons(){assert_eq!(difficult
 
 impl Skin{
     fn inventory_cells(&self,ui:&mut egui::Ui,area:egui::Rect,spec:crate::retail::GridSpec,rows:&[crate::panels::Row],order:&[u32],selected:&mut Option<u32>,drag:&mut Option<u32>,side:&str)->bool{
+        let Some(clip)=crate::core::dialog_region(logical_rect(ui.clip_rect()),logical_rect(area))else{return false;};
+        let area=screen_rect(clip);
         let released=ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|area.contains(p)));
         let dimensions=order.iter().filter_map(|id|rows.iter().find(|r|r.id==*id)).map(|r|{let(w,h)=self.item_size(&r.section);(r.id,w,h)}).collect::<Vec<_>>();
         let cells=crate::grid::pack(&dimensions,spec.cols);
@@ -598,7 +605,8 @@ impl Skin{
             egui::ScrollArea::vertical().id_source(("retail_inventory",side)).max_height(area.height()).show(ui,|ui|{
                 let max_cell=((area.width()-15.)/spec.cols as f32).max(4.);
                 let cell=spec.cell.map(|[w,_]|w*area.width()/spec.rect.w.max(1.)).unwrap_or(max_cell).clamp(4.,max_cell);
-                let cell_h=spec.cell.map(|[_,h]|h*area.height()/spec.rect.h.max(1.)).unwrap_or(area.height()/spec.rows as f32).max(4.);
+                // One common physical scale keeps square authored cells square.
+                let cell_h=spec.cell.map(|[w,h]|cell*h/w).unwrap_or(cell).max(4.);
                 let (grid,_)=ui.allocate_exact_size(Vec2::new(cell*spec.cols as f32,cell_h*height as f32),Sense::hover());
                 let painter=ui.painter();
                 let first=((area.top()-grid.top())/cell_h).floor().max(0.) as usize;
@@ -611,13 +619,15 @@ impl Skin{
                     let Some(row)=rows.iter().find(|r|r.id==c.id)else{continue;};
                     let rect=egui::Rect::from_min_size(grid.min+Vec2::new(c.x as f32*cell,c.y as f32*cell_h),Vec2::new(c.w as f32*cell,c.h as f32*cell_h)).shrink(1.);
                     if !area.intersects(rect){continue;}
-                    let response=ui.interact(rect,ui.id().with((side,c.id)),Sense::click_and_drag());
+                    let hit_rect=rect.intersect(area).intersect(ui.clip_rect());
+                    if hit_rect.width()<=0.||hit_rect.height()<=0.{continue;}
+                    let response=ui.interact(hit_rect,ui.id().with((side,c.id)),Sense::click_and_drag());
                     if *selected==Some(row.id)||response.hovered(){if !self.draw_sprite(ui.painter(),"ui_grid_selected",rect){ui.painter().rect_filled(rect,1.,Color32::from_rgb(58,62,47));}}
                     if !self.paint_item(ui,&row.section,rect){ui.painter().text(rect.center(),Align2::CENTER_CENTER,"?",FontId::proportional(14.),Color32::LIGHT_GRAY);}
                     if *selected==Some(row.id)||response.hovered(){ui.painter().rect_stroke(rect,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
                     if response.clicked()||response.drag_started(){*selected=Some(row.id);}
                     if response.drag_started(){*drag=Some(row.id);}
-                    if released&&ui.input(|i|i.pointer.interact_pos().is_some_and(|v|rect.contains(v))){*selected=Some(row.id);}
+                    if released&&ui.input(|i|i.pointer.interact_pos().is_some_and(|v|hit_rect.contains(v))){*selected=Some(row.id);}
                     response.on_hover_ui(|ui|{ui.set_max_width(320.);let (title,_)=ui.allocate_exact_size(Vec2::new(280.,26.),Sense::hover());self.draw_strip(ui.painter(),"ui_ingame2_servers_list_button",title);self.text_box(ui.painter(),title.shrink(3.),&row.name,None,Color32::LIGHT_GRAY,crate::retail_draw::TextAlign::Center,18.);ui.label(format!("{:.2} kg",row.grams as f32/1000.));if !row.description.is_empty(){ui.label(row.description.chars().take(240).collect::<String>());}});
                 }
             });
@@ -715,10 +725,10 @@ impl Skin{
         if let Some(target)=p.map_view.pending.take(){if !p.global_map{if let Some(uv)=local.and_then(|map|map.position(target)){p.map_view.center=uv;p.map_view.zoom=p.map_view.zoom.max(2.);}}}
         p.map_view.normalize();
         let available=Vec2::new(size.x.min(ui.available_width()).max(1.),size.y.min(ui.available_height()).max(1.));
-        let aspect=*w as f32/(*h).max(1) as f32;
-        let fit=Vec2::new(available.x.min(available.y*aspect),available.y.min(available.x/aspect));
+        if *w==0||*h==0{return false;}
+        let aspect=*w as f32/ *h as f32;
         let (outer,_)=ui.allocate_exact_size(available,Sense::hover());
-        let rect=egui::Rect::from_center_size(outer.center(),fit);
+        let rect=fit_image(outer,aspect);
         let response=ui.interact(rect,ui.id().with("pda_map_view"),Sense::click_and_drag());
         if response.dragged(){let delta=ui.input(|i|i.pointer.delta());p.map_view.pan([delta.x/rect.width().max(1.),delta.y/rect.height().max(1.)]);}
         if response.hovered(){
@@ -801,7 +811,7 @@ impl Skin{
                     }else{Rect{x:45.,y:105.,w:930.,h:595.}}
                 }else{Rect{x:45.,y:105.,w:930.,h:595.}};
                 let fallback=place(canvas,Rect{x:45.,y:105.,w:930.,h:595.});
-                let content=place(canvas,area).intersect(fallback);
+                let content=crate::core::dialog_region(logical_rect(fallback),logical_rect(place(canvas,area))).map(screen_rect).unwrap_or(fallback);
                 let area=if content.width()>=160.&&content.height()>=120.{content}else{fallback};
                 if p.pda_tab==0{self.draw_strip(ui.painter(),"ui_ingame2_servers_list_button",egui::Rect::from_min_size(area.min,Vec2::new(area.width(),22.)));}
                 ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));

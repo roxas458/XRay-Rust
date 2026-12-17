@@ -6,13 +6,14 @@ impl Layout{
     /// Resolve a unique visible descendant of a named window. Identically
     /// named controls in other windows cannot shadow the desired control.
     pub fn scoped_anchor(&self,scope:&str,name:&str)->Option<Rect>{
-        let mut rows=self.nodes.iter().enumerate().filter(|(i,n)|
-            n.name==name&&n.visible&&n.rect.is_some()&&self.node_within(*i,scope));
-        let (_,n)=rows.next()?;if rows.next().is_some(){return None;}
-        let r=Rect{x:n.origin[0],y:n.origin[1],..n.rect?};r.valid().then_some(r)
+        let parent=crate::core::unique_visible(&self.nodes,scope,None)?;
+        let mut rows=self.nodes.iter().enumerate().filter(|(i,n)|n.name==name&&crate::core::within(&self.nodes,*i,parent)&&*i!=parent&&crate::core::absolute(&self.nodes,*i).is_some());
+        let (id,_)=rows.next()?;if rows.next().is_some(){return None;}
+        crate::core::absolute(&self.nodes,id)
     }
     pub fn scoped_picture(&self,scope:&str,name:&str)->Option<&Picture>{
-        let mut rows=self.pictures.iter().filter(|p|p.name==name&&self.node_within(p.node,scope));
+        let parent=crate::core::unique_visible(&self.nodes,scope,None)?;
+        let mut rows=self.pictures.iter().filter(|p|p.name==name&&crate::core::within(&self.nodes,p.node,parent));
         let p=rows.next()?;if rows.next().is_some(){return None;}Some(p)
     }
     /// For controls attached in engine code, first prefer a genuine child.
@@ -61,6 +62,10 @@ mod tests{
     #[test]fn scoped_geometry_excludes_prototypes_and_hidden_rows(){
         let l=parse_layout("hud","<prototype><clock x='5' y='6' width='10' height='10'/></prototype><minimap x='20' y='30' width='200' height='200'><clock x='8' y='9' width='40' height='10'/><clock visible='0' x='1' y='2' width='3' height='4'/></minimap>").unwrap();
         assert_eq!(l.scoped_anchor("minimap","clock"),Some(Rect{x:28.,y:39.,w:40.,h:10.}));
+    }
+    #[test]fn ambiguous_scope_cannot_select_another_window(){
+        let l=parse_layout("hud","<minimap><clock width='10' height='10'/></minimap><minimap><clock width='20' height='20'/></minimap>").unwrap();
+        assert!(l.scoped_anchor("minimap","clock").is_none());assert!(l.anchor("clock").is_none());
     }
     #[test]fn attached_sibling_does_not_double_count_wrapper(){
         let l=parse_layout("talk","<root x='10' y='20'><frame x='30' y='40' width='100' height='100'/><list x='5' y='6' width='20' height='20'/></root>").unwrap();

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.77.0 — Native xrUICore & Original Game Interface (geometry foundation)
+
+- Renderer-independent window identity, fitted canvas, static aspect fitting and dialog clipping. Hidden XML controls no longer populate visible geometry tables; scoped lookup rejects ambiguity; commented includes are skipped. Integrate with existing menu/HUD, inventory/trade and PDA drawing. Seven new regression fixtures; compilation and retail validation pending. [Migration notes](ui-0770.md).
+
 ## 0.76.0 — Original Quest & Campaign Runtime (info and task foundation)
 
 - Authored info-portion disable lists with atomic updates and restore-safe configuration, selected Lua status functor adapter, explicit pending/nil task alternatives and staged initialization/rewards. Five regression fixtures added; compilation and retail validation pending. [Migration notes](campaign-0760.md).
