@@ -1,6 +1,7 @@
 //! Bounded declarative subset of authored CoP logic. Unknown callbacks fail closed.
 use crate::{Story,Effect,dialogue::Gate};
 use std::collections::{BTreeMap,BTreeSet};
+pub mod tasks;
 #[derive(Clone,Debug)]
 pub struct Branch{pub gate:Gate,pub next:Option<String>,pub effects:Vec<Effect>,pub terminal:bool,pub zones:Vec<(String,bool)>}
 fn identifier(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'@'||b==b'.')}
@@ -90,7 +91,7 @@ impl Machine{
 #[derive(Clone,Debug)]
 pub struct TaskMeta{pub title:String,pub description:String,pub target:String}
 #[derive(Default)]
-pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,pub story_npcs:BTreeMap<u32,u32>,pub npc_bindings:BTreeMap<u32,String>,pub objects:std::sync::Arc<xray_game::objects::Catalog>,pub declared_info:std::sync::Arc<BTreeSet<String>>,pub task_status_callbacks:BTreeMap<String,String>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
+pub struct Runtime{pub machines:Vec<Machine>,pub tasks:BTreeMap<String,TaskMeta>,pub difficulty:Option<Difficulty>,pub exits:Vec<LevelExit>,pub changers:Vec<LevelChanger>,pub zones:BTreeMap<String,Zone>,pub npc_dialogues:crate::dialogue::Bindings,pub story_objects:BTreeMap<u32,StoryObject>,pub story_npcs:BTreeMap<u32,u32>,pub npc_bindings:BTreeMap<u32,String>,pub objects:std::sync::Arc<xray_game::objects::Catalog>,pub declared_info:std::sync::Arc<BTreeSet<String>>,pub task_status_callbacks:BTreeMap<String,String>,pub task_plans:BTreeMap<String,tasks::TaskPlan>,inside:Option<BTreeSet<String>>,elapsed:f32,ages:BTreeMap<String,(String,f32)>}
 #[derive(Clone,Debug)]
 pub struct StoryObject{pub spawn_id:u16,pub name:String,pub section:String}
 #[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]

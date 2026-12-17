@@ -36,13 +36,13 @@ impl Program{
 struct Context{
     story:Story,tasks:BTreeSet<String>,zones:BTreeMap<String,bool>,objects:BTreeMap<u32,StoryObject>,
     npcs:BTreeMap<u32,Npc>,story_npcs:BTreeMap<u32,u32>,catalog:std::sync::Arc<xray_game::objects::Catalog>,declared_info:std::sync::Arc<BTreeSet<String>>,feet:[f32;3],writable:bool,
-    binding_target:Option<u32>,pending_binder:Option<RegistryKey>,
+    binding_target:Option<u32>,pending_binder:Option<RegistryKey>,native_tasks:BTreeSet<String>,
 }
 impl Context{
     fn new(story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Self{
         Self{story:story.clone(),tasks:campaign.tasks.keys().cloned().collect(),
             zones:campaign.zones.keys().filter_map(|n|campaign.zone_status(n).map(|v|(n.clone(),v))).collect(),
-            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),catalog:campaign.objects.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable,binding_target:None,pending_binder:None}
+            objects:campaign.story_objects.clone(),story_npcs:campaign.story_npcs.clone(),catalog:campaign.objects.clone(),declared_info:campaign.declared_info.clone(),npcs:npcs.iter().take(128).map(|n|(n.id,n.clone())).collect(),feet,writable,binding_target:None,pending_binder:None,native_tasks:campaign.task_plans.keys().cloned().collect()}
     }
     fn write(&self)->mlua::Result<()>{
         if self.writable{Ok(())}else{Err(runtime("story writes are not permitted in this callback phase"))}
@@ -216,6 +216,7 @@ impl SessionVm{
         let c=context.clone();api.set("set_task_state",lua.create_function(move |_,(id,status):(String,String)|{
             let mut c=c.borrow_mut();c.write()?;if !c.tasks.contains(&id){return Err(runtime("unresolved task"));}
             let state=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("invalid task state"))};
+            if state!=TaskState::Active&&c.native_tasks.contains(&id){return Err(runtime("native-managed task must finish through authored conditions"));}
             c.story.set_task(&id,state).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
         // Original API name; only session-local imported NPC IDs are

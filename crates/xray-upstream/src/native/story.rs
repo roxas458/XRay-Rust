@@ -118,13 +118,14 @@ impl Installation{
             let title=get("title");let description=get("descr").or_else(||get("description"));
             let target=get("target");let status=get("status_functor");
             if title.is_none()&&description.is_none()&&status.is_none(){continue;}
-            result.push(TaskConfig{id:section.into(),title,description,target,status_functor:status});
+            let rows=config.ltx.section(section).map(|s|s.iter().map(|(k,v)|(k.to_owned(),v.to_owned())).collect::<BTreeMap<String,String>>()).unwrap_or_default();
+            result.push(TaskConfig{id:section.into(),title,description,target,status_functor:status,rows});
         }
         Ok(result)
     }
 }
 #[derive(Debug)]
-pub struct TaskConfig{pub id:String,pub title:Option<String>,pub description:Option<String>,pub target:Option<String>,pub status_functor:Option<String>}
+pub struct TaskConfig{pub id:String,pub title:Option<String>,pub description:Option<String>,pub target:Option<String>,pub status_functor:Option<String>,pub rows:BTreeMap<String,String>}
 
 
 pub(super) fn expand_dialog(path:&str,read:&mut dyn FnMut(&str)->Result<String,String>,stack:&mut std::collections::BTreeSet<String>,budget:&mut usize,depth:usize)->Result<String,String>{

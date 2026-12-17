@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.68.0 — Native Quest System & Original Campaign Runtime (task lifecycle foundation)
+
+- Import supported CoP task condlists and actions, preserve ambiguous/unsupported task metadata without executing it, atomically commit terminal states and static money rewards, resolve exact live NPC targets and guard native task transitions in Lua. Four tests added; not run. [Quest migration notes](quest-0680.md).
+
 ## 0.67.0 — Native Inventory, Trading & Object Interactions (authored supplies foundation)
 
 - Import unconditional supply counts, explicit character XML supplies and packet balances; use typed generated item records and merchant-specific pricing, equip replacement and read-only Lua inventory count. Four new tests pending. [Inventory migration notes](inventory-0670.md).

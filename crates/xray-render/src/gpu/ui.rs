@@ -172,7 +172,11 @@ impl GameUi{
         }).collect()};
         let tasks=i.story.tasks().take(256).map(|(key,state)|{
             let meta=i.campaign.tasks.get(key);
-            let target=meta.and_then(|t|i.campaign.task_zone_target(&t.target));
+            let target=meta.and_then(|t|i.campaign.task_zone_target(&t.target).or_else(||{
+                let mut ids=i.campaign.story_objects.iter().filter(|(_,o)|o.name==t.target).filter_map(|(id,_)|i.campaign.story_npcs.get(id));
+                let id=*ids.next()?;if ids.next().is_some(){return None;}
+                s.live.as_ref()?.sim.agents.iter().find(|a|a.seed.id==id&&a.online).map(|a|a.position)
+            }));
             xray_ui::pda::Task{id:key.to_owned(),title:text(meta.map(|t|t.title.as_str()).unwrap_or(key)),description:meta.filter(|t|!t.description.is_empty()).map(|t|text(&t.description)).unwrap_or_default(),state:match state{xray_script::TaskState::Active=>xray_ui::pda::TaskState::Active,xray_script::TaskState::Completed=>xray_ui::pda::TaskState::Completed,xray_script::TaskState::Failed=>xray_ui::pda::TaskState::Failed},target}
         }).collect();
         let speaker=self.speaker.map(|id|s.live.as_ref().and_then(|l|l.sim.characters.get(&id)).map(|c|c.display_name(table).to_owned()).filter(|n|!n.is_empty()).or_else(||s.live.as_ref().and_then(|l|l.sim.agents.iter().find(|a|a.seed.id==id)).map(|a|text(&a.seed.section))).unwrap_or_else(||format!("NPC {id}"))).unwrap_or_default();

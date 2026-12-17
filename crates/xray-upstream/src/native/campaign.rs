@@ -53,13 +53,20 @@ impl Installation{
             let machine=Machine{id:format!("{short}_actor"),initial:initial.to_owned(),states};
             if blocked==blocked_before&&machine.validate().is_ok(){println!("XRAY_ACTOR_LOGIC: {relative}");out.machines.push(machine);break;}else{blocked+=1;}
         }
-        for path in self.story_catalog().tasks.into_iter().filter(|p|p.to_ascii_lowercase().contains(short)||p.to_ascii_lowercase().contains(level)).take(32){
+        let mut task_rows=BTreeMap::<String,BTreeMap<String,String>>::new();let mut conflicts=std::collections::BTreeSet::new();
+        for path in self.story_catalog().tasks.into_iter().filter(|p|{let p=p.to_ascii_lowercase();p.contains(short)||p.contains(level)||p.ends_with("\\task_manager.ltx")}).take(32){
             if let Ok(rows)=self.task_sections(&path){for t in rows.into_iter().take(1024){
                 if out.tasks.len()>=8192{break;}
+                if task_rows.get(&t.id).is_some_and(|old|old!=&t.rows){conflicts.insert(t.id.clone());}else{task_rows.insert(t.id.clone(),t.rows.clone());}
                 if let Some(callback)=t.status_functor.as_ref().filter(|v|!v.trim().is_empty()){out.task_status_callbacks.entry(t.id.clone()).or_insert_with(||callback.clone());}
                 out.tasks.entry(t.id.clone()).or_insert(TaskMeta{title:t.title.unwrap_or(t.id),description:t.description.unwrap_or_default(),target:t.target.unwrap_or_default()});
             }}
         }
+        for (id,rows) in task_rows{
+            if conflicts.contains(&id){eprintln!("XRAY_TASK_PLAN_SKIP: {id}: ambiguous definitions");continue;}
+            match xray_script::campaign::tasks::TaskPlan::parse(&rows){Ok(Some(plan))=>{out.task_plans.insert(id,plan);},Ok(None)=>{},Err(e)=>eprintln!("XRAY_TASK_PLAN_SKIP: {id}: {e}")}
+        }
+        println!("XRAY_NATIVE_TASK_PLANS: {}",out.task_plans.len());
         println!("XRAY_CAMPAIGN: actor_machines={}; task_metadata={}; graph_exits={}; unsupported_rules={blocked}",out.machines.len(),out.tasks.len(),out.exits.len());
         println!("XRAY_QUEST_CATALOG: declared_info={}; status_functors={} (catalog only)",out.declared_info.len(),out.task_status_callbacks.len());
         Ok(out)
