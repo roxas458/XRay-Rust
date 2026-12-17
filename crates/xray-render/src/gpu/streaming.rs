@@ -88,7 +88,7 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
                     stats.resident+=1;stats.bytes+=cost;stats.uploaded+=cost;
                 }
             }else if let (Some(path),Some(client))=(&entry.archive_path,archive.as_mut()){
-                if client.closed(){entry.failed=true;}else{client.submit(crate::archive::Request{mesh:i,path:path.clone(),side:entry.size[0].max(entry.size[1])});}
+                if client.closed(){entry.failed=true;}else if client.ready(){client.submit(crate::archive::Request{mesh:i,path:path.clone(),side:entry.size[0].max(entry.size[1])});}
             }
         }
         m.stream=Some(entry);

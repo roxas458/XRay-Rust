@@ -12,6 +12,7 @@ impl Client{
     }
     pub fn poll(&mut self)->Option<Response>{match self.rx.try_recv(){Ok(r)=>{self.pending=false;Some(r)},Err(TryRecvError::Disconnected)=>{self.closed=true;self.pending=false;None},Err(TryRecvError::Empty)=>None}}
     pub fn closed(&self)->bool{self.closed}
+    pub fn ready(&self)->bool{!self.pending&&!self.closed}
 }
 pub fn spawn<F,L>(paths:BTreeMap<String,String>,factory:F)->Client
 where F:FnOnce()->L+Send+'static,L:FnMut(&str,u32)->Result<Texture,String>+'static{

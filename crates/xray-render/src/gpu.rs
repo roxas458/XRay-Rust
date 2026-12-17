@@ -27,12 +27,12 @@ mod reflection;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,impostor:Option<crate::impostor::Group>,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,impostor:Option<crate::impostor::Group>,facet_cache:std::cell::Cell<Option<u32>>,
 }
 impl GpuMesh {
     fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum,eye:Option<Vec3>)->impl Iterator<Item=std::ops::Range<u32>>+'a {
         let authored=!self.lod.is_empty()&&!self.dynamic;
-        let facet=self.impostor.zip(eye).filter(|(g,e)|g.far(e.to_array())).map(|(g,e)|{let i=g.facet(e.to_array())*6;i..i+6});
+        let facet=self.impostor.zip(eye).filter(|(g,e)|g.far(e.to_array())).map(|(g,e)|{let facet=g.stable_facet(e.to_array(),self.facet_cache.get());self.facet_cache.set(Some(facet));let i=facet*6;i..i+6});
         let normal=visibility::ranges(frustum,self.bounds,self.dynamic,&self.spatial,self.count).take(if authored||self.impostor.is_some(){0}else{usize::MAX});
         let draws=if authored{self.lod.as_slice()}else{&[]};
         normal.chain(visibility::lod_ranges(draws,frustum,eye)).chain(facet)
@@ -207,7 +207,7 @@ impl State {
             let sectors=scene.mesh_sectors.remove(&meshes.len()).unwrap_or_default();
             let archive_path=scene.archive.as_ref().and_then(|a|a.path(&m.material.name)).map(str::to_owned);
             let stream=source.map(|source|streaming::Entry::new(source,archive_path,texture.clone(),properties.clamped));
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor});
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor,facet_cache:std::cell::Cell::new(None)});
         }
         println!("XRAY_SPATIAL: enabled={spatial_enabled}; partitioned_meshes={}; chunks={}",meshes.iter().filter(|m|!m.spatial.is_empty()).count(),meshes.iter().map(|m|m.spatial.len()).sum::<usize>());
         println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());

@@ -255,12 +255,13 @@ impl LivePreview{
             let fresh=visual.blend.last.is_none();
             let alpha=visual.blend.update(&sample,elapsed);
             // Do not skip uploads during the short transition.
-            let far=xray_alife::distance(a.position,observer)>55.;
+            let observer_distance=xray_alife::distance(a.position,observer);
+            let far=observer_distance>55.;
             let channel_transition=visual.blend.channels.active()||matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
             // Never retain a hidden slot or outdated world transform on reassignment.
             let stable=!fresh&&alpha>=1.&&!channel_transition&&named_key_is_locomotion(&sample)&&same_yaw(visual.blend.last_uploaded_yaw,a.yaw)&&meshes.get(visual.first).is_some_and(|m|!m.hidden&&(m.center-Vec3::from_array(feet)).length_squared()<0.0001);
             let idle=a.motion==Motion::Idle;
-            let skip=if xray_alife::distance(a.position,observer)>110.{skip_pose_at_rate(true,idle,stable,visual.elapsed,elapsed,5.)}else{skip_far_pose(far,idle,stable,visual.elapsed,elapsed)};
+            let skip=if observer_distance>110.{skip_pose_at_rate(true,idle,stable,visual.elapsed,elapsed,5.)}else{skip_far_pose(far,idle,stable,visual.elapsed,elapsed)};
             if skip{continue;}
             visual.blend.last_uploaded_yaw=Some(a.yaw);
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
@@ -286,7 +287,7 @@ impl LivePreview{
                     let target=visual.model.bone_pose(&sample)?;
                     if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target}
                 };
-                if named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<(if a.motion==Motion::Run{10.}else{18.}){
+                if named_key_is_locomotion(&sample)&&observer_distance<(if a.motion==Motion::Run{10.}else{18.}){
                     ik::apply(rig,&mut pose,feet,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
                 }else{visual.blend.ik=Default::default();}
                 rig.palette(&pose)

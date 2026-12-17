@@ -1,11 +1,14 @@
-//! Conservative experimental HOM: reject a batch only when one authored
-//! triangle covers its entire projected padded bounding box at a nearer depth.
+//! Conservative experimental HOM: direct triangle coverage and two-level
+//! screen tile depth coverage. Every rejected tile must be fully covered.
 //! No depth readback, no guessed occluders, no temporal false-occlusion reuse.
 use super::{Mat4,Vec3,visibility::Bounds};
 use glam::Vec2;
 use crate::portal::{Aperture,Portal};
 const EPS:f32=0.002;
 const MAX_OCCLUDERS:usize=64;
+const SIDE:usize=32;
+const BLOCK:usize=4;
+const COARSE:usize=SIDE/BLOCK;
 fn project(vp:Mat4,p:Vec3)->Option<Vec3>{
     let p=vp*p.extend(1.);
     if !p.is_finite()||p.w<=1e-4||p.z<=0.{return None;}
@@ -43,12 +46,13 @@ impl Occluder{
         [(a,b),(b,c),(c,a)].into_iter().all(|(a,b)|cross(b-a,q-a)*sign>EPS*(b-a).length())
     }
 }
-pub(super) struct HomFrame{vp:Mat4,occluders:Vec<Occluder>}
+pub(super) struct HomFrame{vp:Mat4,occluders:Vec<Occluder>,depth:Option<TileDepth>}
 impl HomFrame{
     pub fn new(vp:Mat4,triangles:&[[[f32;3];3]])->Self{
         let mut occluders=triangles.iter().filter_map(|&t|Occluder::new(vp,t)).collect::<Vec<_>>();
-        occluders.sort_unstable_by(|a,b|b.area.total_cmp(&a.area));occluders.truncate(MAX_OCCLUDERS);
-        Self{vp,occluders}
+        if occluders.len()>MAX_OCCLUDERS{occluders.select_nth_unstable_by(MAX_OCCLUDERS,|a,b|b.area.total_cmp(&a.area));occluders.truncate(MAX_OCCLUDERS);}
+        let depth=(occluders.len()>1).then(||TileDepth::new(&occluders));
+        Self{vp,occluders,depth}
     }
     pub fn count(&self)->usize{self.occluders.len()}
     pub fn occluded(&self,b:Bounds)->bool{
@@ -59,7 +63,47 @@ impl HomFrame{
             lo=lo.min(v.truncate());hi=hi.max(v.truncate());depth=depth.min(v.z);
         }}}
         let corners=[lo,hi,Vec2::new(lo.x,hi.y),Vec2::new(hi.x,lo.y)];
-        self.occluders.iter().any(|o|o.depth+EPS<depth&&corners.iter().all(|&q|o.covers(q)))
+        self.depth.as_ref().is_some_and(|tiles|tiles.occluded(lo,hi,depth))||self.occluders.iter().any(|o|o.depth+EPS<depth&&corners.iter().all(|&q|o.covers(q)))
+    }
+}
+/// A cell stores a far-depth upper bound only if a single triangle covers
+/// all four corners. Combining covered cells cannot invent coverage at seams.
+struct TileDepth{fine:[f32;SIDE*SIDE],coarse:[f32;COARSE*COARSE]}
+fn tile(v:f32)->usize{(((v+1.)*0.5*SIDE as f32).floor() as usize).min(SIDE-1)}
+fn coord(i:usize)->f32{2.*i as f32/SIDE as f32-1.}
+impl TileDepth{
+    fn new(occluders:&[Occluder])->Self{
+        let mut fine=[f32::INFINITY;SIDE*SIDE];
+        for o in occluders{
+            let lo=o.p.iter().copied().fold(Vec2::splat(f32::INFINITY),Vec2::min);
+            let hi=o.p.iter().copied().fold(Vec2::splat(f32::NEG_INFINITY),Vec2::max);
+            if hi.x< -1.||hi.y< -1.||lo.x>1.||lo.y>1.{continue;}
+            for y in tile(lo.y)..=tile(hi.y){for x in tile(lo.x)..=tile(hi.x){
+                let z=&mut fine[y*SIDE+x];if o.depth>=*z{continue;}
+                let (l,r,b,t)=(coord(x),coord(x+1),coord(y),coord(y+1));
+                if [Vec2::new(l,b),Vec2::new(r,b),Vec2::new(l,t),Vec2::new(r,t)].into_iter().all(|p|o.covers(p)){*z=o.depth;}
+            }}
+        }
+        let mut coarse=[0.;COARSE*COARSE];
+        for y in 0..COARSE{for x in 0..COARSE{
+            let mut z=0f32;
+            for dy in 0..BLOCK{for dx in 0..BLOCK{z=z.max(fine[(y*BLOCK+dy)*SIDE+x*BLOCK+dx]);}}
+            coarse[y*COARSE+x]=z;
+        }}
+        Self{fine,coarse}
+    }
+    fn occluded(&self,lo:Vec2,hi:Vec2,depth:f32)->bool{
+        if !lo.is_finite()||!hi.is_finite()||lo.x< -1.||lo.y< -1.||hi.x>1.||hi.y>1.||lo.x>hi.x||lo.y>hi.y{return false;}
+        let (x0,x1,y0,y1)=(tile(lo.x),tile(hi.x),tile(lo.y),tile(hi.y));
+        for cy in y0/BLOCK..=y1/BLOCK{for cx in x0/BLOCK..=x1/BLOCK{
+            if self.coarse[cy*COARSE+cx]+EPS<depth{continue;}
+            for y in y0.max(cy*BLOCK)..=y1.min(cy*BLOCK+BLOCK-1){
+                for x in x0.max(cx*BLOCK)..=x1.min(cx*BLOCK+BLOCK-1){
+                    if self.fine[y*SIDE+x]+EPS>=depth{return false;}
+                }
+            }
+        }}
+        true
     }
 }
 #[cfg(test)]mod tests{
@@ -67,5 +111,18 @@ impl HomFrame{
     fn frame()->HomFrame{HomFrame::new(Mat4::IDENTITY,&[[[-1.,-1.,0.2],[1.,-1.,0.2],[0.,1.,0.2]]])}
     #[test]fn full_coverage_and_depth_required(){let f=frame();assert!(f.occluded(Bounds{center:Vec3::new(0.,0.,0.7),radius:0.05}));assert!(!f.occluded(Bounds{center:Vec3::new(0.,0.,0.1),radius:0.05}));assert!(!f.occluded(Bounds{center:Vec3::new(0.9,0.9,0.7),radius:0.05}));}
     #[test]fn near_crossing_and_empty_are_visible(){let f=frame();assert!(!f.occluded(Bounds{center:Vec3::new(0.,0.,0.02),radius:0.05}));assert!(!HomFrame::new(Mat4::IDENTITY,&[]).occluded(Bounds{center:Vec3::new(0.,0.,0.7),radius:0.05}));}
+    #[test]fn tile_union_respects_gaps_and_far_depth(){
+        let mut t=TileDepth{fine:[0.2;SIDE*SIDE],coarse:[0.2;COARSE*COARSE]};
+        let lo=Vec2::new(-0.2,-0.2);let hi=Vec2::new(0.2,0.2);
+        assert!(t.occluded(lo,hi,0.5));assert!(!t.occluded(lo,hi,0.1));
+        t.fine[16*SIDE+16]=f32::INFINITY;t.coarse[4*COARSE+4]=f32::INFINITY;
+        assert!(!t.occluded(lo,hi,0.5));
+        assert!(!t.occluded(Vec2::new(-2.,0.),hi,0.5));
+    }
+    #[test]fn real_tile_coverage_never_fills_uncovered_corner(){
+        let f=HomFrame::new(Mat4::IDENTITY,&[[[-1.,-1.,0.2],[1.,-1.,0.2],[0.,1.,0.2]],[[-1.,-1.,0.3],[1.,-1.,0.3],[0.,1.,0.3]]]);
+        assert!(f.depth.as_ref().unwrap().occluded(Vec2::new(-0.05,-0.05),Vec2::new(0.05,0.05),0.7));
+        assert!(!f.depth.as_ref().unwrap().occluded(Vec2::new(0.8,0.8),Vec2::new(0.9,0.9),0.7));
+    }
     #[test]fn portal_near_plane_fallback(){let p=Portal{sectors:[0,1],vertices:vec![[5.,0.,-0.1],[5.,1.,0.1],[6.,0.,0.1]]};assert_eq!(portal_window(&p,Mat4::IDENTITY,Vec3::ZERO),Some(Aperture::FULL));}
 }
