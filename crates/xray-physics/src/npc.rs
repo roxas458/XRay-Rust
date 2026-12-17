@@ -52,7 +52,8 @@ impl CollisionWorld{
                 if next<=y && (y-state.feet[1])<=0.25{next=y;state.vertical=0.;state.grounded=true;}
             }
             if next<anchor[1]-0.3||next>anchor[1]+0.3{next=next.clamp(anchor[1]-0.3,anchor[1]+0.3);state.vertical=0.;}
-            state.feet[1]=next;
+            let candidate=[anchor[0],next,anchor[2]];
+            if self.clear_static(candidate,STAND){state.feet[1]=next;}else{state.vertical=0.;state.grounded=false;}
             if let Some(body)=self.npc.actors.get_mut(&id){
                 if body.state.feet!=state.feet{if let Some(c)=self.colliders.get_mut(body.handle){c.set_position(pose(state.feet,STAND));dirty=true;}}
                 body.state=state;

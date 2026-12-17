@@ -218,7 +218,7 @@ impl Installation{
                 if let Some((clip,seconds))=clips.get(key){
                     let speed=d.get_playback_speed();
                     if d.flags&(1<<5)!=0{
-                        meta.root_speed=rig.root_speed(clip,*seconds);
+                        meta.root_speed=rig.root_speed(clip,*seconds);meta.root_yaw=rig.root_yaw(clip);
                         if let Some(c)=rig.root_curve(clip,*seconds){let cost=c.bytes();if bytes.saturating_add(cost)<=budget{bytes+=cost;meta.root_curve=Some(std::sync::Arc::new(c));}}
                     }
                     for mark in d.marks.iter().take(32){

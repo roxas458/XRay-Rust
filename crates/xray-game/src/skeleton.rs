@@ -101,10 +101,10 @@ impl RootCurve{
 #[derive(Clone,Debug)]
 pub struct MotionMeta{
     pub flags:u32,pub power:f32,pub accrue:f32,pub falloff:f32,
-    pub marks:Vec<MotionMark>,pub root_speed:Option<f32>,pub root_curve:Option<std::sync::Arc<RootCurve>>
+    pub marks:Vec<MotionMark>,pub root_speed:Option<f32>,pub root_curve:Option<std::sync::Arc<RootCurve>>,pub root_yaw:Option<f32>
 }
 impl Default for MotionMeta{
-    fn default()->Self{Self{flags:0,power:1.,accrue:5.,falloff:5.,marks:Vec::new(),root_speed:None,root_curve:None}}
+    fn default()->Self{Self{flags:0,power:1.,accrue:5.,falloff:5.,marks:Vec::new(),root_speed:None,root_curve:None,root_yaw:None}}
 }
 impl MotionMeta{
     pub fn fade_rate(&self,incoming:bool)->f32{
@@ -153,6 +153,19 @@ impl Rig{
         let d=clip.frames.last()?.get(i)?.translation-clip.frames.first()?.get(i)?.translation;
         let speed=Vec3::new(d.x,0.,d.z).length()/seconds;
         (speed.is_finite()&&(0.1..=12.).contains(&speed)).then_some(speed)
+    }
+    /// Measure cumulative yaw from sampled root orientations; reject nearly
+    /// vertical forward axes. Diagnostic metadata, not world-space rotation.
+    pub fn root_yaw(&self,clip:&BoneClip)->Option<f32>{
+        let i=self.single_root()?;let mut previous:Option<f32>=None;let mut total=0.0_f32;
+        for frame in &clip.frames{
+            let forward=frame.get(i)?.rotation*Vec3::Z;
+            if !forward.is_finite()||forward.x.hypot(forward.z)<0.2{return None;}
+            let yaw=forward.x.atan2(forward.z);
+            if let Some(p)=previous{total+=(yaw-p+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;}
+            previous=Some(yaw);
+        }
+        (clip.frames.len()>=2&&total.is_finite()).then_some(total)
     }
     pub fn root_curve(&self,clip:&BoneClip,seconds:f32)->Option<RootCurve>{
         let i=self.single_root()?;
@@ -336,6 +349,11 @@ mod tests{
         let out=apply_additive(&base,&base,&target,&[0.5,0.],1.).unwrap();
         assert_eq!(out[0].translation,Vec3::Y*0.5);assert_eq!(out[1].translation,base[1].translation);
         assert!(apply_additive(&base,&base,&target,&[f32::NAN,0.],1.).is_none());
+    }
+    #[test]fn root_yaw_measures_short_turn(){
+        let r=rig();let start=r.bind_pose();let mut end=start.clone();
+        end[0].rotation=Quat::from_rotation_y(0.4)*start[0].rotation;
+        assert!((r.root_yaw(&BoneClip{frames:vec![start,end]}).unwrap()-0.4).abs()<0.0001);
     }
     #[test]fn root_curve_tracks_nonuniform_frames_and_wrap(){
         let c=RootCurve::new(vec![0.,0.25,2.],1.).unwrap();

@@ -4,8 +4,14 @@ use std::{cmp::Ordering,collections::{BinaryHeap,HashMap}};
 use xray_game::Motion;
 pub type Point=[f32;3];
 pub const NONE:u32=u32::MAX;
+/// NPC ID, next node, route goal, edge progress, optional root mode/distance.
+pub type SavedMotion=(u32,u32,u32,f32,Option<(bool,f32)>);
 const MAX_NODES:usize=4_000_000;
 pub fn distance(a:Point,b:Point)->f32{a.iter().zip(b).map(|(x,y)|(x-y).powi(2)).sum::<f32>().sqrt()}
+fn turn_toward(current:f32,target:f32,max_step:f32)->f32{
+    let diff=(target-current+std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)-std::f32::consts::PI;
+    (current+diff.clamp(-max_step,max_step)).rem_euclid(std::f32::consts::TAU)
+}
 fn valid(p:Point)->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 #[derive(Clone,Copy,Debug)]
 pub struct Node{pub position:Point,pub links:[u32;4]}
@@ -351,7 +357,7 @@ impl Simulation{
                 if fraction<0.95{obstructed=true;}
                 let moved=requested*fraction;
                 if moved<=0.0001{break;}
-                a.yaw=delta[0].atan2(delta[2]);a.motion=if running{Motion::Run}else{Motion::Walk};
+                a.yaw=turn_toward(a.yaw,delta[0].atan2(delta[2]),dt*(if running{8.}else{6.}));a.motion=if running{Motion::Run}else{Motion::Walk};
                 a.distance_travelled+=moved;
                 if fraction>=1.&&len<=travel{a.position=target;a.node=n;a.cursor+=1;travel=(travel-len).max(0.);}
                 else{for i in 0..3{a.position[i]+=delta[i]*moved/len;}break;}
@@ -382,11 +388,26 @@ mod tests{
         assert_eq!(n.route_avoiding(0,3,20,|a,b|a==0&&b==1),Some(vec![0,2,3]));
         assert!(n.route_avoiding(0,3,20,|a,_|a==0).is_none());
     }
+    #[test]fn turn_uses_short_arc(){
+        let a=turn_toward(6.2,0.1,0.05);
+        assert!(a>6.2&&a<6.26);
+        assert!((turn_toward(6.2,0.1,0.3)-0.1).abs()<0.0001);
+    }
     #[test]fn directed_path(){let n=nav();assert_eq!(n.route(0,2,20),Some(vec![0,1,2]));assert!(n.route(2,0,20).is_none());}
     #[test]fn search_limit(){assert!(nav().route(0,2,0).is_none());}
     #[test]fn invalid_links(){assert!(Navigation::new(vec![Node{position:[0.;3],links:[2;4]}]).is_err());}
     #[test]fn nearest(){assert_eq!(nav().nearest([1.1,0.,0.],0.5),Some(1));assert_eq!(nav().nearest([10.,0.,0.],1.),None);}
     #[test]fn weighted_global(){let v=|edges|GameVertex{level:0,position:[0.;3],level_node:0,edges};let g=GameGraph::new(vec![v(vec![(1,8.),(2,1.)]),v(vec![]),v(vec![(1,1.)])]).unwrap();assert_eq!(g.route(0,1),Some(vec![0,2,1]));}
+    #[test]fn partial_edge_and_root_phase_roundtrip(){
+        use xray_game::skeleton::RootCurve;
+        let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,2],links:vec![(0,1)]}],vec![seed()]);
+        s.register_root_curves(1,Some(std::sync::Arc::new(RootCurve::new(vec![0.,0.25,2.],1.).unwrap())),None);
+        s.advance_checked(0.1,[0.;3],|_,_|1.);
+        let position=s.agents[0].position;let phase=s.agents[0].root_phase;let nodes=s.saved_nodes();let rows=s.motion_snapshot();
+        assert_eq!(rows.len(),1);s.restore_nodes(&nodes).unwrap();s.restore_motion(&rows).unwrap();
+        assert!(distance(s.agents[0].position,position)<0.0001);assert_eq!(s.agents[0].root_phase,phase);
+        let mut bad=rows;bad[0].1=2;assert!(s.validate_motion_save(&bad,&nodes).is_err());
+    }
     #[test]fn sampled_root_curve_uses_accepted_distance(){
         use xray_game::skeleton::RootCurve;
         let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,2],links:vec![(0,1)]}],vec![seed()]);
@@ -417,6 +438,47 @@ mod tests{
 
 
 impl Simulation{
+    pub fn motion_snapshot(&self)->Vec<SavedMotion>{
+        self.agents.iter().filter_map(|a|{
+            if self.exits.contains_key(&a.seed.id){return None;}
+            let next=*a.route.get(a.cursor)?;let goal=*a.route.last()?;
+            if !self.nav.links(a.node).any(|n|n==next){return None;}
+            let from=self.nav.position(a.node)?;let to=self.nav.position(next)?;let len=distance(from,to);
+            if len<0.001{return None;}
+            let progress=distance(from,a.position)/len;
+            if !progress.is_finite()||!(0.0..1.0).contains(&progress){return None;}
+            let expected:Point=std::array::from_fn(|i|from[i]+(to[i]-from[i])*progress);
+            if distance(expected,a.position)>0.002{return None;}
+            let root=a.root_mode.and_then(|m|self.root_curves.get(&a.seed.id)?.get(usize::from(m))?.as_ref().map(|_|(m,a.root_distance)));
+            Some((a.seed.id,next,goal,progress,root))
+        }).collect()
+    }
+    pub fn validate_motion_save(&self,rows:&[SavedMotion],nodes:&[(u32,u32,f32)])->Result<(),String>{
+        if rows.len()>128{return Err("NPC motion save budget".into());}
+        let mut ids=std::collections::BTreeSet::new();
+        for (id,next,goal,progress,root) in rows{
+            let node=nodes.iter().find(|r|r.0==*id).ok_or("motion anchor missing")?.1;
+            if !ids.insert(*id)||!progress.is_finite()||!(0.0..1.0).contains(progress)||!self.nav.links(node).any(|n|n==*next)||self.nav.route(*next,*goal,12_000).is_none(){return Err("invalid NPC motion route".into());}
+            if let Some((running,d))=root{
+                let c=self.root_curves.get(id).and_then(|c|c[usize::from(*running)].as_ref()).ok_or("saved root curve unavailable")?;
+                if !d.is_finite()||*d<0.||*d>=c.total(){return Err("invalid root distance".into());}
+            }
+        }Ok(())
+    }
+    pub fn restore_motion(&mut self,rows:&[SavedMotion])->Result<(),String>{
+        self.validate_motion_save(rows,&self.saved_nodes())?;
+        for (id,next,goal,progress,root) in rows{
+            let a=self.agents.iter_mut().find(|a|a.seed.id==*id).ok_or("motion NPC missing")?;
+            let from=self.nav.position(a.node).ok_or("motion anchor missing")?;let to=self.nav.position(*next).ok_or("motion target missing")?;
+            let mut path=vec![a.node];path.extend(self.nav.route(*next,*goal,12_000).ok_or("motion route missing")?);
+            a.position=std::array::from_fn(|i|from[i]+(to[i]-from[i])* *progress);a.route=path;a.cursor=1;a.pause=0.;
+            if let Some((running,d))=root{
+                let c=self.root_curves[id][usize::from(*running)].as_ref().unwrap();
+                a.root_mode=Some(*running);a.root_distance=*d;a.root_phase=Some(c.phase_at(*d));
+                a.motion=if *running{Motion::Run}else{Motion::Walk};
+            }
+        }Ok(())
+    }
     pub fn saved_nodes(&self)->Vec<(u32,u32,f32)>{self.agents.iter().map(|a|(a.seed.id,a.node,a.yaw)).collect()}
     pub fn validate_nodes(&self,rows:&[(u32,u32,f32)])->Result<(),String>{
         if rows.len()!=self.agents.len(){return Err("NPC count mismatch".into());}

@@ -34,7 +34,9 @@ pub struct Save{
     #[serde(default)]
     pub npc_exits:Vec<(u32,String,String,String,f32)>,
     #[serde(default)]
-    pub npc_channels:Vec<SavedChannel>,pub settings:Settings,
+    pub npc_channels:Vec<SavedChannel>,
+    #[serde(default)]
+    pub npc_motion:Vec<(u32,u32,u32,f32,Option<(bool,f32)>)>,pub settings:Settings,
     pub crouched:bool,pub doors:Vec<(u32,bool)>,
 }
 /// NPC, clip, normalized phase, loop, weight, current vs outgoing.
@@ -60,6 +62,10 @@ impl Save{
             !p.is_finite()||!(0.0..=1.0).contains(p)||(*wrap&&*p>=1.)||!w.is_finite()||*w<=0.||*w>1.||
             (*current&&(!incoming.insert(*id)||!self.npc_animations.iter().any(|r|r.0==*id&&r.2==*name)))
         }){return Err("invalid animation channel save".into());}
+        let mut motion_ids=std::collections::BTreeSet::new();
+        if self.npc_motion.len()>128||self.npc_motion.iter().any(|(id,_,_,progress,root)|!motion_ids.insert(*id)||exit_ids.contains(id)||!self.npc_nodes.iter().any(|r|r.0==*id)||!progress.is_finite()||!(0.0..1.0).contains(progress)||root.is_some_and(|(_,d)|!d.is_finite()||d<0.)){
+            return Err("invalid NPC motion save".into());
+        }
         validate_doors(&self.doors)?;
         self.settings.validate()
     }
@@ -86,7 +92,7 @@ impl Save{
 mod tests{
     use super::*;
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
-        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
     #[test]fn disk_roundtrip(){
         let path=std::env::temp_dir().join(format!("xray-save-test-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -113,6 +119,12 @@ mod tests{
     #[test]fn legacy_save_without_timers(){
         let mut data=serde_json::to_value(sample()).unwrap();data.as_object_mut().unwrap().remove("campaign_timers");
         let s:Save=serde_json::from_value(data).unwrap();assert!(s.validate().is_ok());assert!(s.campaign_timers.states.is_empty());
+    }
+    #[test]fn motion_rows_are_optional_and_bounded(){
+        let mut s=sample();s.npc_nodes=vec![(7,0,0.)];s.npc_motion=vec![(7,1,2,0.4,Some((false,0.2)))];
+        assert!(s.validate().is_ok());s.npc_motion[0].3=1.;assert!(s.validate().is_err());s.npc_motion[0].3=0.4;
+        let mut data=serde_json::to_value(s).unwrap();data.as_object_mut().unwrap().remove("npc_motion");
+        let s:Save=serde_json::from_value(data).unwrap();assert!(s.npc_motion.is_empty());
     }
     #[test]fn channel_rows_validate_and_default(){
         let mut s=sample();s.npc_nodes=vec![(7,0,0.)];

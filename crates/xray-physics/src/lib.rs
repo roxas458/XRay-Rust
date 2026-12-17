@@ -80,7 +80,7 @@ impl CollisionWorld {
         if !fraction.is_finite(){return 0.;}
         let fraction=fraction.clamp(0.,1.);
         let error=moved-delta*fraction;
-        if vector![error.x,0.,error.z].norm()>0.05||error.y.abs()>if grounded{0.25}else{0.05}{return 0.;}
+        if vector![error.x,0.,error.z].norm()>0.05||error.y.abs()>(if grounded{0.25}else{0.05}){return 0.;}
         if fraction>0.999{1.}else{fraction}
     }
     /// Local foot contact ray without player capsule-clearance requirement.
