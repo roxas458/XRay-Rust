@@ -1,4 +1,4 @@
-//! Opt-in bounded deferred opaque pass. Water, blends and sky remain forward.
+//! Opt-in deferred opaque lighting with forward scene composition before HDR post.
 use super::{GpuMesh,Mat4,Vertex};
 const FORMATS:[wgpu::TextureFormat;3]=[wgpu::TextureFormat::Rgba16Float,wgpu::TextureFormat::Rgba8Unorm,wgpu::TextureFormat::Rgba8Unorm];
 const BUDGET:u64=64*1024*1024;
@@ -71,12 +71,14 @@ impl Deferred{
         for m in meshes{pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);pass.draw_indexed(0..m.count,0,0..1);count+=1;triangles+=u64::from(m.count)/3;}
         (count,triangles)
     }
-    pub fn resolve(&self,encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup,queue:&wgpu::Queue){
-        let target=self.post.as_ref().map_or(view,|p|p.view());
+    pub fn hdr_view(&self)->Option<&wgpu::TextureView>{self.post.as_ref().map(|p|p.view())}
+    pub fn resolve(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup){
         {
-        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred resolve"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:target,resolve_target:None,ops:wgpu::Operations{load:if self.post.is_some(){wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load},store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
+        let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("deferred resolve"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:target,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
         pass.set_pipeline(&self.resolve);pass.set_bind_group(0,camera,&[]);pass.set_bind_group(1,&self.empty,&[]);pass.set_bind_group(2,shadow,&[]);pass.set_bind_group(3,&self.targets.group,&[]);pass.draw(0..3,0..1);
         }
+    }
+    pub fn finish_post(&self,encoder:&mut wgpu::CommandEncoder,queue:&wgpu::Queue,view:&wgpu::TextureView){
         if let Some(p)=&self.post{let now=std::time::Instant::now();let dt=now.duration_since(self.last.replace(now)).as_secs_f32();p.draw(encoder,queue,view,dt);}
     }
 }

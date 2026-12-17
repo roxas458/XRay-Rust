@@ -3,7 +3,7 @@ use crate::Texture;
 use super::Vec3;
 pub struct SkyAssets{pub cubes:Vec<[Texture;6]>,pub frames:Vec<Option<usize>>,pub clouds:Vec<Texture>,pub cloud_frames:Vec<Option<usize>>}
 pub(super) struct SkyRenderer{
-    pipeline:wgpu::RenderPipeline,uniform:wgpu::Buffer,groups:Vec<wgpu::BindGroup>,_textures:Vec<wgpu::Texture>,frames:Vec<Option<usize>>,cloud_groups:Vec<wgpu::BindGroup>,cloud_frames:Vec<Option<usize>>,_cloud_textures:Vec<wgpu::Texture>,
+    pipeline:wgpu::RenderPipeline,hdr_pipeline:wgpu::RenderPipeline,uniform:wgpu::Buffer,groups:Vec<wgpu::BindGroup>,_textures:Vec<wgpu::Texture>,frames:Vec<Option<usize>>,cloud_groups:Vec<wgpu::BindGroup>,cloud_frames:Vec<Option<usize>>,_cloud_textures:Vec<wgpu::Texture>,
 }
 impl SkyRenderer{
     pub fn new(device:&wgpu::Device,queue:&wgpu::Queue,format:wgpu::TextureFormat,assets:SkyAssets)->Option<Self>{
@@ -21,10 +21,11 @@ impl SkyRenderer{
         let cloud_sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
         let pipeline_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("sky pipeline layout"),bind_group_layouts:&[&layout,&layout,&cloud_layout],push_constant_ranges:&[]});
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("retail sky"),source:wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into())});
-        let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("sky pipeline"),layout:Some(&pipeline_layout),
+        let make_pipeline=|format|device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("sky pipeline"),layout:Some(&pipeline_layout),
             vertex:wgpu::VertexState{module:&shader,entry_point:"vs_main",buffers:&[]},
             fragment:Some(wgpu::FragmentState{module:&shader,entry_point:"fs_main",targets:&[Some(wgpu::ColorTargetState{format,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:Default::default(),depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:false,depth_compare:wgpu::CompareFunction::Always,stencil:Default::default(),bias:Default::default()}),multisample:Default::default(),multiview:None});
+        let pipeline=make_pipeline(format);let hdr_pipeline=make_pipeline(wgpu::TextureFormat::Rgba16Float);
         let mut groups=Vec::new();let mut textures=Vec::new();let mut bytes=0usize;
         for faces in assets.cubes{
             let side=faces[0].width;
@@ -53,7 +54,7 @@ impl SkyRenderer{
             cloud_textures.push(tex);
         }
         println!("XRAY_SKY_GPU: cubes={}; texture_bytes={bytes}",textures.len());
-        Some(Self{pipeline,uniform,groups,_textures:textures,frames:assets.frames,cloud_groups,cloud_frames:assets.cloud_frames,_cloud_textures:cloud_textures})
+        Some(Self{pipeline,hdr_pipeline,uniform,groups,_textures:textures,frames:assets.frames,cloud_groups,cloud_frames:assets.cloud_frames,_cloud_textures:cloud_textures})
     }
     pub fn prepare(&self,queue:&wgpu::Queue,s:xray_audio::weather::Sample,forward:Vec3,aspect:f32,time:f32)->Option<(usize,usize,usize)>{
         let a=self.frames.get(s.previous).copied().flatten();
@@ -67,7 +68,7 @@ impl SkyRenderer{
         let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],0.],s.clouds,[time,0.,0.,0.]];
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&values));Some((a,b,cloud))
     }
-    pub fn draw<'a>(&'a self,id:(usize,usize,usize),pass:&mut wgpu::RenderPass<'a>){
-        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.groups[id.0],&[]);pass.set_bind_group(1,&self.groups[id.1],&[]);pass.set_bind_group(2,&self.cloud_groups[id.2],&[]);pass.draw(0..3,0..1);
+    pub fn draw<'a>(&'a self,id:(usize,usize,usize),pass:&mut wgpu::RenderPass<'a>,hdr:bool){
+        pass.set_pipeline(if hdr{&self.hdr_pipeline}else{&self.pipeline});pass.set_bind_group(0,&self.groups[id.0],&[]);pass.set_bind_group(1,&self.groups[id.1],&[]);pass.set_bind_group(2,&self.cloud_groups[id.2],&[]);pass.draw(0..3,0..1);
     }
 }

@@ -1,4 +1,4 @@
-//! GPU-only exposure and bloom on the opaque HDR lighting buffer.
+//! GPU-only exposure and bloom after full world composition.
 const FORMAT:wgpu::TextureFormat=wgpu::TextureFormat::Rgba16Float;
 fn quarter(w:u32,h:u32)->(u32,u32){(w.div_ceil(4),h.div_ceil(4))}
 pub(super) fn bytes(w:u32,h:u32)->u64{let (a,b)=quarter(w,h);8u64.saturating_mul((u64::from(w)*u64::from(h)).saturating_add(u64::from(a)*u64::from(b)))}
@@ -59,7 +59,7 @@ impl Post{
         {let mut p=encoder.begin_compute_pass(&wgpu::ComputePassDescriptor{label:Some("exposure"),timestamp_writes:None});p.set_pipeline(&self.adapt);p.set_bind_group(0,&self.targets.exposure_group,&[]);p.dispatch_workgroups(1,1,1);}
         {let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("quarter bloom"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&self.targets.bloom,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
         p.set_pipeline(&self.bloom);p.set_bind_group(0,&self.targets.bloom_group,&[]);p.draw(0..3,0..1);}
-        {let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("tone mapping"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:output,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
+        {let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("tone mapping"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:output,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
         p.set_pipeline(&self.tone);p.set_bind_group(0,&self.targets.group,&[]);p.draw(0..3,0..1);}
     }
 }

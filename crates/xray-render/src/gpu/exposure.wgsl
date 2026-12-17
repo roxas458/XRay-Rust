@@ -8,10 +8,8 @@
         for(var x=0u;x<8u;x+=1u){
             let p=vec2<i32>(min((vec2<u32>(x,y)*2u+vec2<u32>(1u))*size/16u,size-vec2<u32>(1u)));
             let c=textureLoad(hdr,p,0);
-            if c.a>0.5 {
-                total+=log(max(dot(max(c.rgb,vec3<f32>(0.0)),vec3<f32>(0.2126,0.7152,0.0722)),0.001));
-                count+=1.0;
-            }
+            total+=log(max(dot(max(c.rgb,vec3<f32>(0.0)),vec3<f32>(0.2126,0.7152,0.0722)),0.001));
+            count+=1.0;
         }
     }
     if count>0.0{
