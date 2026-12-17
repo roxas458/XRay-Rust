@@ -306,7 +306,7 @@ impl Simulation{
             let d=distance(a.position,observer);
             let was=a.online;a.online=if was{d<=100.}else{d<=80.};
             // Do not spend accumulated offline time in a single online sweep.
-            if a.online&&!was{a.offline_time=0.;}
+            if a.online&&!was{a.offline_time=0.;a.blocked_time=0.;a.avoid=None;}
         }
         let mut bodies=self.agents.iter().map(|a|(a.seed.id,a.position,a.online)).collect::<Vec<_>>();
         let mut reroute_budget=2;

@@ -21,7 +21,30 @@ impl Joint{
 #[derive(Clone,Copy,Debug)]
 pub struct Influence{pub indices:[u16;4],pub weights:[f32;4]}
 #[derive(Debug)]
-pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>,names:Vec<String>,bind_heights:Vec<f32>}
+pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>,names:Vec<String>,bind_heights:Vec<f32>,physics:Vec<BonePhysics>}
+/// Validated, bone-local collision metadata in original OGF coordinates.
+/// Stored independently of render-space matrices. No physics activation.
+#[derive(Clone,Debug)]
+pub enum BoneShape{
+    Box{center:[f32;3],axes:[[f32;3];3],half:[f32;3]},
+    Sphere{center:[f32;3],radius:f32},
+    Cylinder{center:[f32;3],axis:[f32;3],height:f32,radius:f32},
+}
+#[derive(Clone,Debug)]
+pub struct BonePhysics{pub bone:usize,pub mass:f32,pub center_of_mass:[f32;3],pub shape:BoneShape}
+impl BonePhysics{
+    fn valid(&self,n:usize)->bool{
+        let point=|p:[f32;3]|p.iter().all(|v|v.is_finite()&&v.abs()<=10.);
+        let size=|v:f32|v.is_finite()&&(0.001..=5.).contains(&v);
+        let unit=|p:[f32;3]|point(p)&&(Vec3::from_array(p).length()-1.).abs()<0.05;
+        self.bone<n&&self.mass.is_finite()&&(0.001..=500.).contains(&self.mass)&&point(self.center_of_mass)&&match &self.shape{
+            BoneShape::Box{center,axes,half}=>point(*center)&&axes.iter().copied().all(unit)&&half.iter().copied().all(size)&&
+                (0..3).all(|i|(i+1..3).all(|j|Vec3::from_array(axes[i]).dot(Vec3::from_array(axes[j])).abs()<0.05)),
+            BoneShape::Sphere{center,radius}=>point(*center)&&size(*radius),
+            BoneShape::Cylinder{center,axis,height,radius}=>point(*center)&&unit(*axis)&&size(*height)&&size(*radius),
+        }
+    }
+}
 #[derive(Debug)]
 pub struct BoneClip{pub frames:Vec<Vec<Joint>>}
 impl BoneClip{
@@ -187,8 +210,20 @@ impl Rig{
         let Some(i)=self.single_root()else{return false;};
         let Some(first)=clip.frames.first().and_then(|f|f.get(i))else{return false;};
         let Some(p)=pose.get_mut(i)else{return false;};
-        p.translation.x=first.translation.x;p.translation.z=first.translation.z;true
+        p.translation.x=first.translation.x;p.translation.z=first.translation.z;
+        // Navigation already owns heading; remove only model-space yaw drift.
+        let a=first.rotation*Vec3::Z;let b=p.rotation*Vec3::Z;
+        if a.x.hypot(a.z)>0.2&&b.x.hypot(b.z)>0.2{
+            let delta=b.x.atan2(b.z)-a.x.atan2(a.z);
+            p.rotation=(Quat::from_rotation_y(-delta)*p.rotation).normalize();
+        }
+        true
     }
+    pub fn with_physics(mut self,rows:Vec<BonePhysics>)->Self{
+        let mut seen=std::collections::BTreeSet::new();
+        self.physics=rows.into_iter().take(256).filter(|r|r.valid(self.joint_count())&&seen.insert(r.bone)).collect();self
+    }
+    pub fn physics_shapes(&self)->&[BonePhysics]{&self.physics}
     pub fn influences(&self,part:usize)->Option<&[Influence]>{self.skins.get(part)?.as_deref()}
     pub fn joint_count(&self)->usize{self.parents.len()}
     pub fn with_names(mut self,names:Vec<String>)->Self{
@@ -308,7 +343,7 @@ impl Rig{
         let inverse_bind=world.iter().map(|m|m.inverse()).collect();
         let bind=Self::localize(&parents,&world).ok_or("invalid local bind")?;
         let bind_heights=world.iter().map(|m|m.w_axis.y).collect();
-        Ok(Self{parents,order,inverse_bind,bind,skins,names:Vec::new(),bind_heights})
+        Ok(Self{parents,order,inverse_bind,bind,skins,names:Vec::new(),bind_heights,physics:Vec::new()})
     }
     fn localize(parents:&[Option<usize>],world:&[Mat4])->Option<Vec<Joint>>{
         if parents.len()!=world.len(){return None;}
@@ -324,7 +359,7 @@ impl Rig{
     }
     pub fn bind_pose(&self)->Vec<Joint>{self.bind.clone()}
     pub fn bytes(&self)->usize{
-        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())+self.names.iter().map(|n|n.len()+std::mem::size_of::<String>()).sum::<usize>()+self.bind_heights.len()*std::mem::size_of::<f32>()
+        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())+self.names.iter().map(|n|n.len()+std::mem::size_of::<String>()).sum::<usize>()+self.bind_heights.len()*std::mem::size_of::<f32>()+self.physics.len()*std::mem::size_of::<BonePhysics>()
     }
     pub fn palette(&self,local:&[Joint])->Option<Vec<Mat4>>{
         Some(self.world_pose(local)?.into_iter().zip(&self.inverse_bind).map(|(w,b)|w* *b).collect())
@@ -349,6 +384,17 @@ mod tests{
         let out=apply_additive(&base,&base,&target,&[0.5,0.],1.).unwrap();
         assert_eq!(out[0].translation,Vec3::Y*0.5);assert_eq!(out[1].translation,base[1].translation);
         assert!(apply_additive(&base,&base,&target,&[f32::NAN,0.],1.).is_none());
+    }
+    #[test]fn root_heading_correction_keeps_navigation_authority(){
+        let r=rig();let start=r.bind_pose();let mut end=start.clone();end[0].rotation=Quat::from_rotation_y(0.3)*start[0].rotation;
+        let clip=BoneClip{frames:vec![start.clone(),end.clone()]};
+        assert!(r.strip_root_drift(&mut end,&clip));
+        assert!(end[0].rotation.dot(start[0].rotation).abs()>0.9999);
+    }
+    #[test]fn collision_metadata_rejects_bad_shapes(){
+        let row=BonePhysics{bone:0,mass:2.,center_of_mass:[0.;3],shape:BoneShape::Sphere{center:[0.;3],radius:0.1}};
+        let mut bad=row.clone();bad.bone=99;let mut bad_size=row.clone();bad_size.shape=BoneShape::Sphere{center:[0.;3],radius:f32::NAN};
+        let rig=rig().with_physics(vec![bad,bad_size,row.clone(),row]);assert_eq!(rig.physics_shapes().len(),1);
     }
     #[test]fn root_yaw_measures_short_turn(){
         let r=rig();let start=r.bind_pose();let mut end=start.clone();

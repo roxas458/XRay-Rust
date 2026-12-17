@@ -310,3 +310,7 @@ Online NPC capsule separation, bounded graph-edge rerouting and sampled RootMove
 ## 0.40.0 — Native Character Controllers & Dynamic Physics Runtime (experimental)
 
 Persistent Rapier capsule query colliders for online NPCs, player/NPC collision queries and bounded vertical ground settling, partial-edge/root-distance saves and root-yaw diagnostics. See [runtime notes](docs/alife-0400.md). Windows workflow remains dispatch-only.
+
+## 0.41.0 — Native Physics Bodies & Character Runtime Stability (experimental)
+
+Kinematic Rapier bodies with attached NPC capsules, bounded vertical sweeps, validated original OGF bone collision metadata and visual root-heading compensation. See [runtime notes](docs/alife-0410.md). Windows workflow remains dispatch-only on main.

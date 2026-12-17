@@ -67,7 +67,7 @@ impl CollisionWorld {
         let delta=vector![to[0]-from[0],to[1]-from[1],to[2]-from[2]];
         let len2=delta.norm_squared();
         if len2<=1.0e-8{return 1.;}if len2>36.{return 0.;}
-        let mut feet=from;feet[1]+=id.and_then(|id|self.npc_contact(id)).map_or(GAP*2.,|p|(p.feet[1]-p.anchor[1]).clamp(-0.3,0.3));
+        let mut feet=from;feet[1]+=id.and_then(|id|self.npc_contact(id)).map_or(GAP*2.,|p|(p.feet[1]-p.anchor[1]).clamp(-0.45,0.45));
         let grounded=id.and_then(|id|self.npc_contact(id)).is_some_and(|p|p.grounded);
         let controller=KinematicCharacterController{offset:CharacterLength::Absolute(GAP),slide:false,
             autostep:if grounded{Some(CharacterAutostep{max_height:CharacterLength::Absolute(0.22),min_width:CharacterLength::Absolute(0.2),include_dynamic_bodies:false})}else{None},

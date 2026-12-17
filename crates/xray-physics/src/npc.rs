@@ -4,12 +4,13 @@ use super::*;
 use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Copy,Debug)]
 pub struct NpcContact{pub anchor:[f32;3],pub feet:[f32;3],pub vertical:f32,pub grounded:bool}
-struct Body{handle:ColliderHandle,state:NpcContact}
+struct Body{body:RigidBodyHandle,handle:ColliderHandle,state:NpcContact}
 #[derive(Default)]
 pub(super) struct Registry{actors:BTreeMap<u32,Body>,player:Option<(ColliderHandle,[f32;3],bool)>}
 impl CollisionWorld{
     pub fn npc_contact(&self,id:u32)->Option<NpcContact>{self.npc.actors.get(&id).map(|b|b.state)}
     pub fn npc_count(&self)->usize{self.npc.actors.len()}
+    pub fn npc_body_count(&self)->usize{self.npc.actors.values().filter(|b|self.bodies.get(b.body).is_some_and(|r|r.is_kinematic())).count()}
     pub fn npc_overlaps_box(&self,min:[f32;3],max:[f32;3])->bool{
         if !finite(min)||!finite(max){return false;}
         self.npc.actors.values().any(|b|{
@@ -20,7 +21,8 @@ impl CollisionWorld{
     }
     pub fn clear_character_registry(&mut self){
         let mut islands=IslandManager::new();
-        for (_,b) in std::mem::take(&mut self.npc.actors){self.colliders.remove(b.handle,&mut islands,&mut self.bodies,false);}
+        let mut joints=ImpulseJointSet::new();let mut multibody=MultibodyJointSet::new();
+        for (_,b) in std::mem::take(&mut self.npc.actors){self.bodies.remove(b.body,&mut islands,&mut self.colliders,&mut joints,&mut multibody,true);}
         if let Some((h,_,_))=self.npc.player.take(){self.colliders.remove(h,&mut islands,&mut self.bodies,false);}
         self.queries.update(&self.colliders);
     }
@@ -49,31 +51,42 @@ impl CollisionWorld{
             }
             state.anchor=anchor;state.feet[0]=anchor[0];state.feet[2]=anchor[2];
             // Locally settle on the graph's surface; never fall onto another level.
-            let origin=[anchor[0],anchor[1]+0.4,anchor[2]];
+            let origin=[anchor[0],anchor[1]+0.45,anchor[2]];
             let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
-            let support=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.75,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))
+            let support=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.95,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))
                 .filter(|(_,hit)|hit.normal.y>=0.65).map(|(_,hit)|origin[1]-hit.time_of_impact+GAP*2.);
-            state.vertical=(state.vertical-9.81*dt).max(-3.);
+            state.vertical=(state.vertical-9.81*dt).max(-4.);
             let mut next=state.feet[1]+state.vertical*dt;
             state.grounded=false;
             if let Some(y)=support{
                 if next<=y && (y-state.feet[1])<=0.25{next=y;state.vertical=0.;state.grounded=true;}
             }
-            if next<anchor[1]-0.3||next>anchor[1]+0.3{next=next.clamp(anchor[1]-0.3,anchor[1]+0.3);state.vertical=0.;}
+            if next<anchor[1]-0.45||next>anchor[1]+0.45{next=next.clamp(anchor[1]-0.45,anchor[1]+0.45);state.vertical=0.;}
+            // Sweep vertical movement against level geometry before accepting it.
+            if dt>0.&& (next-state.feet[1]).abs()>0.0001{
+                let desired=vector![0.,next-state.feet[1],0.];
+                let ctl=KinematicCharacterController{offset:CharacterLength::Absolute(GAP),slide:false,autostep:None,snap_to_ground:None,..Default::default()};
+                let movement=ctl.move_shape(dt,&self.bodies,&self.colliders,&self.queries,&capsule(STAND),&pose(state.feet,STAND),desired,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG),|_|{});
+                let moved=movement.translation.y.clamp(desired.y.min(0.),desired.y.max(0.));
+                if (moved-desired.y).abs()>0.001{state.vertical=0.;state.grounded=desired.y<0.&&movement.grounded;}
+                next=state.feet[1]+moved;
+            }
             let candidate=[anchor[0],next,anchor[2]];
             if self.clear_static(candidate,STAND){state.feet[1]=next;}else{state.vertical=0.;state.grounded=false;}
             if let Some(body)=self.npc.actors.get_mut(&id){
-                if body.state.feet!=state.feet{if let Some(c)=self.colliders.get_mut(body.handle){c.set_position(pose(state.feet,STAND));dirty=true;}}
+                if body.state.feet!=state.feet{if let Some(rb)=self.bodies.get_mut(body.body){rb.set_position(pose(state.feet,STAND),false);dirty=true;}}
                 body.state=state;
             }else{
-                let handle=self.colliders.insert(ColliderBuilder::capsule_y(STAND*0.5-RADIUS,RADIUS).position(pose(state.feet,STAND)).user_data(NPC_TAG).build());
-                self.npc.actors.insert(id,Body{handle,state});dirty=true;
+                let body=self.bodies.insert(RigidBodyBuilder::kinematic_position_based().position(pose(state.feet,STAND)).build());
+                let handle=self.colliders.insert_with_parent(ColliderBuilder::capsule_y(STAND*0.5-RADIUS,RADIUS).user_data(NPC_TAG).build(),body,&mut self.bodies);
+                self.npc.actors.insert(id,Body{body,handle,state});dirty=true;
             }
         }
         let removed=self.npc.actors.keys().filter(|id|!seen.contains(id)).copied().collect::<Vec<_>>();
         let mut islands=IslandManager::new();
-        for id in removed{if let Some(b)=self.npc.actors.remove(&id){self.colliders.remove(b.handle,&mut islands,&mut self.bodies,false);dirty=true;}}
-        if dirty{self.queries.update(&self.colliders);}
+        let mut joints=ImpulseJointSet::new();let mut multibody=MultibodyJointSet::new();
+        for id in removed{if let Some(b)=self.npc.actors.remove(&id){self.bodies.remove(b.body,&mut islands,&mut self.colliders,&mut joints,&mut multibody,true);dirty=true;}}
+        if dirty{self.bodies.propagate_modified_body_positions_to_colliders(&mut self.colliders);self.queries.update(&self.colliders);}
     }
 }
 #[cfg(test)]
@@ -82,10 +95,16 @@ mod tests{
     fn floor()->CollisionWorld{CollisionWorld::new(vec![[-20.,0.,-20.],[-20.,0.,20.],[20.,0.,20.],[20.,0.,-20.]],vec![[0,1,2],[0,2,3]]).unwrap()}
     #[test]fn registry_keeps_handle_and_removes_offline(){
         let mut w=floor();w.sync_npcs([(7,[1.,0.,0.])],0.1);
-        let h=w.npc.actors[&7].handle;
+        let h=w.npc.actors[&7].handle;let rb=w.npc.actors[&7].body;assert_eq!(w.npc_body_count(),1);assert_eq!(w.colliders[h].parent(),Some(rb));
         w.sync_npcs([(7,[1.1,0.,0.])],0.1);
-        assert_eq!(w.npc.actors[&7].handle,h);assert_eq!(w.npc_count(),1);assert!(w.npc_contact(7).unwrap().grounded);
-        w.sync_npcs([],0.1);assert_eq!(w.npc_count(),0);assert!(w.colliders.get(h).is_none());
+        assert_eq!(w.npc.actors[&7].handle,h);assert_eq!(w.npc.actors[&7].body,rb);assert_eq!(w.npc_count(),1);assert!(w.npc_contact(7).unwrap().grounded);
+        w.sync_npcs([],0.1);assert_eq!(w.npc_count(),0);assert!(w.colliders.get(h).is_none());assert!(w.bodies.get(rb).is_none());
+    }
+    #[test]fn clear_registry_removes_attached_bodies(){
+        let mut w=floor();w.sync_npcs([(7,[1.,0.,0.]),(8,[3.,0.,0.])],0.1);
+        let rb=w.npc.actors[&7].body;let h=w.npc.actors[&7].handle;
+        w.clear_character_registry();
+        assert_eq!(w.npc_count(),0);assert!(w.bodies.get(rb).is_none());assert!(w.colliders.get(h).is_none());
     }
     #[test]fn door_proxy_detects_registered_npc(){
         let mut w=floor();w.sync_npcs([(7,[1.,0.,0.])],0.1);

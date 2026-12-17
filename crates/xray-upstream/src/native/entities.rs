@@ -169,6 +169,24 @@ impl Installation{
         }
         if !skinned{return Err("no supported skin".into());}
         let rig=Rig::new(parents,&binds,skins)?.with_names(bones.iter().map(|b|b.name.clone()).collect());
+        use xray_game::skeleton::{BonePhysics,BoneShape};
+        let mut shapes=Vec::new();
+        if let (Some(raw),Some(ik))=(&ogf.bones,&ogf.ik_data){
+            if raw.bones.len()==bones.len()&&ik.bones.len()==bones.len()&&raw.bones.iter().zip(bones).all(|(a,b)|a.name.eq_ignore_ascii_case(&b.name)){
+                for (bone,record) in ik.bones.iter().enumerate(){
+                    let s=&record.shape;if s.flags&4!=0{continue;}
+                    macro_rules! v{($p:expr)=>{{let p=&$p;[p.x,p.y,p.z]}};}
+                    let shape=match u16::from(s.kind){
+                        1=>BoneShape::Box{center:v!(s.obb.center),axes:s.obb.rotation.each_ref().map(|p|[p.x,p.y,p.z]),half:v!(s.obb.half_extents)},
+                        2=>BoneShape::Sphere{center:v!(s.sphere.center),radius:s.sphere.radius},
+                        3=>BoneShape::Cylinder{center:v!(s.cylinder.center),axis:v!(s.cylinder.direction),height:s.cylinder.height,radius:s.cylinder.radius},
+                        _=>continue,
+                    };
+                    shapes.push(BonePhysics{bone,mass:record.mass,center_of_mass:v!(record.center_of_mass),shape});
+                }
+            }
+        }
+        let rig=rig.with_physics(shapes);
         let mut bytes=rig.bytes();if bytes>budget{return Err("rig budget exceeded".into());}
         let available=motions.list_names(&self.search,&deps);
         let mut clips=std::collections::BTreeMap::new();let mut sources=std::collections::BTreeMap::<String,String>::new();
