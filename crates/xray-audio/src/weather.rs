@@ -3,12 +3,12 @@ pub const DAY:f32=86400.;
 #[derive(Clone,Debug)]
 pub struct Keyframe{
     pub time:f32,pub sky_texture:String,pub clouds_texture:String,pub clouds:[f32;4],pub sky:[f32;3],pub fog:[f32;3],pub fog_density:f32,pub fog_distance:f32,
-    pub ambient:[f32;3],pub sun:[f32;3],pub direction:[f32;3],pub rain:f32,pub sounds:Vec<String>,
+    pub ambient:[f32;3],pub hemi:[f32;3],pub sun:[f32;3],pub direction:[f32;3],pub rain:f32,pub sounds:Vec<String>,
 }
 #[derive(Clone,Copy,Debug)]
 pub struct Sample{
     pub sky:[f32;3],pub fog:[f32;3],pub fog_density:f32,pub fog_distance:f32,
-    pub ambient:[f32;3],pub sun:[f32;3],pub direction:[f32;3],pub rain:f32,pub key:usize,pub previous:usize,pub next:usize,pub blend:f32,pub clouds:[f32;4],
+    pub ambient:[f32;3],pub hemi:[f32;3],pub sun:[f32;3],pub direction:[f32;3],pub rain:f32,pub key:usize,pub previous:usize,pub next:usize,pub blend:f32,pub clouds:[f32;4],
 }
 pub struct Cycle{pub name:String,keys:Vec<Keyframe>}
 fn lerp(a:f32,b:f32,t:f32)->f32{a+(b-a)*t}
@@ -16,7 +16,7 @@ fn vec_lerp(a:[f32;3],b:[f32;3],t:f32)->[f32;3]{std::array::from_fn(|i|lerp(a[i]
 impl Cycle{
     pub fn new(name:String,mut keys:Vec<Keyframe>)->Result<Self,String>{
         if keys.len()<2||keys.len()>1024||keys.iter().any(|k|!k.time.is_finite()||!(0.0..DAY).contains(&k.time)||
-            k.sky.iter().chain(&k.clouds).chain(&k.fog).chain(&k.ambient).chain(&k.sun).chain(&k.direction).any(|x|!x.is_finite()||x.abs()>1000.)||
+            k.sky.iter().chain(&k.clouds).chain(&k.fog).chain(&k.ambient).chain(&k.hemi).chain(&k.sun).chain(&k.direction).any(|x|!x.is_finite()||x.abs()>1000.)||
             !k.fog_density.is_finite()||!k.fog_distance.is_finite()||!k.rain.is_finite()||k.sounds.len()>64){return Err("invalid weather cycle".into());}
         keys.sort_by(|a,b|a.time.total_cmp(&b.time));
         if keys.windows(2).any(|w|w[0].time==w[1].time){return Err("duplicate weather time".into());}
@@ -33,7 +33,7 @@ impl Cycle{
         let norm=direction.iter().map(|x|x*x).sum::<f32>().sqrt();
         if norm>0.0001{for x in &mut direction{*x/=norm;}}else{direction=[0.,-1.,0.];}
         let color=|a,b|vec_lerp(a,b,f).map(|x|x.clamp(0.,2.));
-        Sample{sky:color(a.sky,b.sky),fog:color(a.fog,b.fog),ambient:color(a.ambient,b.ambient),sun:color(a.sun,b.sun),direction,
+        Sample{sky:color(a.sky,b.sky),fog:color(a.fog,b.fog),ambient:color(a.ambient,b.ambient),hemi:color(a.hemi,b.hemi),sun:color(a.sun,b.sun),direction,
             fog_density:lerp(a.fog_density,b.fog_density,f).clamp(0.,1.),
             fog_distance:lerp(a.fog_distance,b.fog_distance,f).clamp(10.,10000.),rain:lerp(a.rain,b.rain,f).clamp(0.,1.),key:if f<0.5{prev}else{next},previous:prev,next,blend:f,clouds:std::array::from_fn(|i|lerp(a.clouds[i],b.clouds[i],f).clamp(0.,2.))}
     }
@@ -51,8 +51,9 @@ impl Clock{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn key(time:f32,value:f32)->Keyframe{Keyframe{time,sky_texture:String::new(),clouds_texture:String::new(),clouds:[0.;4],sky:[value;3],fog:[value;3],fog_density:0.5,fog_distance:100.,ambient:[value;3],sun:[value;3],direction:[0.,-1.,0.],rain:value,sounds:vec![]}}
+    fn key(time:f32,value:f32)->Keyframe{Keyframe{time,sky_texture:String::new(),clouds_texture:String::new(),clouds:[0.;4],sky:[value;3],fog:[value;3],fog_density:0.5,fog_distance:100.,ambient:[value;3],hemi:[value;3],sun:[value;3],direction:[0.,-1.,0.],rain:value,sounds:vec![]}}
     #[test]fn sky_wrap(){let c=Cycle::new("x".into(),vec![key(3600.,0.),key(82800.,1.)]).unwrap();let s=c.sample(0.);assert_eq!((s.previous,s.next),(1,0));assert!((s.blend-0.5).abs()<0.0001);}
+    #[test]fn hemi_interpolates_separately(){let mut a=key(0.,0.);let mut b=key(43200.,1.);a.hemi=[0.2;3];b.hemi=[0.4;3];let c=Cycle::new("x".into(),vec![a,b]).unwrap();let s=c.sample(21600.);assert_eq!(s.ambient,[0.5;3]);assert!((s.hemi[0]-0.3).abs()<0.0001);}
     #[test]fn midpoint(){let c=Cycle::new("x".into(),vec![key(0.,0.),key(43200.,1.)]).unwrap();assert_eq!(c.sample(21600.).sky,[0.5;3]);}
     #[test]fn midnight(){let c=Cycle::new("x".into(),vec![key(3600.,1.),key(82800.,0.)]).unwrap();assert_eq!(c.sample(0.).rain,0.5);}
     #[test]fn duplicate(){assert!(Cycle::new("x".into(),vec![key(0.,0.),key(0.,1.)]).is_err());}
@@ -98,6 +99,7 @@ pub fn local_sample(mut s:Sample,p:[f32;3],mods:&[LocalEnvironment])->Sample{
         s.fog[i]=mix(2,s.fog[i],&|m|m.fog[i]).clamp(0.,2.);
         s.sky[i]=mix(16,s.sky[i],&|m|m.sky[i]).clamp(0.,2.);
         s.ambient[i]=mix(8,s.ambient[i],&|m|m.ambient[i]).clamp(0.,2.);
+        s.hemi[i]=mix(32,s.hemi[i],&|m|m.hemi[i]).clamp(0.,2.);
     }
     s
 }

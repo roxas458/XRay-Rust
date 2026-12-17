@@ -1,7 +1,7 @@
 struct Camera { view_proj: mat4x4<f32>, }
 struct MaterialParams { values: vec4<f32>, surface:vec4<f32>, pbr:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera: Camera;
-struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, controls:vec4<f32>, gi:vec4<f32>, }
+struct Atmosphere { fog:vec4<f32>, distance:vec4<f32>, direction:vec4<f32>, sun:vec4<f32>, ambient:vec4<f32>, eye:vec4<f32>, environment:vec4<f32>, controls:vec4<f32>, gi:vec4<f32>, hemi:vec4<f32>, }
 @group(0) @binding(1) var<uniform> atmosphere: Atmosphere;
 struct LocalLight { position_range:vec4<f32>, color_kind:vec4<f32>, direction_outer:vec4<f32>, attenuation_inner:vec4<f32>, }
 struct LocalLights { values:array<LocalLight,8>, }
@@ -67,7 +67,7 @@ fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
             }
             let fall=1.0-smoothstep(0.0,r,d);
             let denom=max(dot(l.attenuation_inner.xyz,vec3<f32>(1.0,d,d2)),1.0);
-            let diffuse=abs(dot(n,incoming));
+            let diffuse=max(dot(n,incoming),0.0);
             result+=l.color_kind.rgb*diffuse*cone*fall*fall*spot_visibility(i,p,diffuse)/denom;
         }
     }
@@ -181,6 +181,8 @@ fn sample_surface(v:Out)->SurfaceSample {
     let uy=dpdy(v.uv);
     let n=cross(dx,dy);
     var normal=n/max(length(n),0.000001);
+    let view_delta=atmosphere.eye.xyz-v.world_pos;
+    if dot(normal,view_delta)<0.0{normal=-normal;}
     let det=ux.x*uy.y-ux.y*uy.x;
     var uv=v.uv;
     if material.surface.w>0.5 && material.values.x==0.0 && v.depth<20.0 && abs(det)>0.00000001 && length(n)>0.000001 {
@@ -263,13 +265,17 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
     var rgb = albedo * light;
     if atmosphere.distance.w > 0.5 {
         // Two-sided preview surfaces need consistent diffuse shading.
-        let sun = abs(dot(normal,-normalize(atmosphere.direction.xyz)));
+        let sun_direction=-normalize(atmosphere.direction.xyz);
+        let ndl=dot(normal,sun_direction);
+        let foliage=profile.y>0.95;
+        let sun=select(max(ndl,0.0),clamp(abs(ndl)*0.7+0.15,0.0,1.0),foliage);
         // Authored lightmap hemisphere values act as baked occlusion.
         // Separate diffuse ambient and direct sunlight rather than applying
         // the same attenuation to both. This is not a dynamic shadow map.
         
         let ambient=probe_ambient(position);
-        let indirect=ambient*(0.30+0.70*ao)*contact_ao;
+        let hemisphere=atmosphere.hemi.rgb*(0.35+0.65*clamp(normal.y*0.5+0.5,0.0,1.0))*ao;
+        let indirect=(ambient+hemisphere)*contact_ao;
         let visibility=sun_visibility(position,sun);
         let to_eye=atmosphere.eye.xyz-position;
         let view_dir=to_eye/max(length(to_eye),0.0001);
@@ -324,7 +330,9 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
 // Bounded height-dependent optical depth and four shadowed scattering samples.
 // The observer-relative height profile is an approximation, not retail fog volumes.
 fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
-    let base=smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),max(depth,0.0))*atmosphere.fog.w;
+    let start=atmosphere.distance.x;let finish=max(start+1.0,atmosphere.distance.y);
+    let linear_fog=clamp((max(depth,0.0)-start)/(finish-start),0.0,1.0);
+    let base=select(linear_fog*atmosphere.fog.w,linear_fog,atmosphere.distance.w>0.5);
     if atmosphere.eye.w<0.5||atmosphere.distance.w<0.5{return mix(rgb,atmosphere.fog.rgb,base);}
     let delta=position-atmosphere.eye.xyz;
     let distance=length(delta);

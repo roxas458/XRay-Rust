@@ -209,3 +209,14 @@ mod terrain_0553_tests{
     #[test]fn linear_light_channels_independent(){let t=Texture{width:2,height:1,rgba:vec![0,255,0,0,0,0,0,255]};assert_eq!(light_channel(&t,[0.25,0.5],1),1.);assert_eq!(light_channel(&t,[0.25,0.5],3),0.);assert!((light_channel(&t,[0.5,0.5],3)-0.5).abs()<0.0001);}
     #[test]fn vertex_packing_exact(){assert_eq!(pack_baked_light(0.,0.),2.);assert_eq!(pack_baked_light(1.,1.),65537.);assert_eq!(pack_baked_light(1.,0.),65282.);}
 }
+
+/// Retail fog color is treated as display-referred for the sRGB target;
+/// this is an explicit legacy color-space approximation, not a measured gamma match.
+pub fn display_to_linear(v:f32)->f32{
+    let v=v.clamp(0.,1.);if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}
+}
+#[cfg(test)]
+mod color_0553_tests{
+    use super::*;
+    #[test]fn fog_display_midpoint(){assert!((display_to_linear(0.5)-0.21404114).abs()<0.00001);assert_eq!(display_to_linear(0.),0.);assert_eq!(display_to_linear(1.),1.);}
+}

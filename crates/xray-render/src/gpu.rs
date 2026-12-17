@@ -76,7 +76,7 @@ impl State {
         if surface.get_capabilities(&adapter).usages.contains(wgpu::TextureUsages::COPY_SRC){config.usage|=wgpu::TextureUsages::COPY_SRC;}
         surface.configure(&device,&config);
         let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:160,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let local_lights=device.create_buffer(&wgpu::BufferDescriptor{label:Some("local light uniform"),size:512,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
@@ -318,18 +318,19 @@ impl State {
         };
         self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
         let mut sky_index=None;
-        let mut sky_tint=[0.;3];let mut sky_blend=0.;
+        let mut sky_tint=[0.;3];let mut sky_blend=0.;let mut hemi_color=[0.;3];
         let sky_forward=self.forward();
         let atmospheric=std::env::var("XRAY_ATMOSPHERE").as_deref()==Ok("1");
         let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
         let camera_pos=if self.free{self.eye}else{eye};
         let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         if let Some(e)=self.environment.as_mut(){
-            e.set_observer(self.eye.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;
+            e.set_observer(self.eye.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;hemi_color=s.hemi;
             if self.free{sky_index=self.sky.as_ref().and_then(|sky|sky.prepare(&self.queue,s,sky_forward,aspect,self.wind_time,atmospheric));}
             // The authored sky color is a multiplier, so use a neutral sky base.
             clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
-            env=[[s.fog[0],s.fog[1],s.fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),s.fog_distance,s.rain,1.],
+            let fog=s.fog.map(crate::world::display_to_linear);
+            env=[[fog[0],fog[1],fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),(s.fog_distance*0.99).max(10.),s.rain,1.],
                  [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         }
         env[2][3]=self.wind_time;
@@ -345,7 +346,7 @@ impl State {
         self.wetness=approach_wetness(self.wetness,env[1][2],dt);
         env[3][3]=if pair.is_some(){1.}else{0.};env[4][3]=sky_blend;
         if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){if let Some(e)=&self.environment{env[4][..3].copy_from_slice(&e.global_ambient());}}
-        let mut data=[0f32;36];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
+        let mut data=[0f32;40];data[..24].copy_from_slice(bytemuck::cast_slice::<[f32;4],f32>(&env));
         data[24..28].copy_from_slice(&[sky_tint[0],sky_tint[1],sky_tint[2],if std::env::var("XRAY_WET_SURFACES").as_deref()==Ok("1")||std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){self.wetness}else{0.}]);
         data[28]=if std::env::var("XRAY_PBR").as_deref()==Ok("1"){1.}else{0.};
         data[29]=if std::env::var("XRAY_PUDDLES").as_deref()==Ok("1"){1.}else{0.};
@@ -353,6 +354,7 @@ impl State {
         data[31]=if std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1"){1.}else{0.};
         data[32]=if std::env::var("XRAY_IBL").as_deref()==Ok("1"){1.}else{0.};
         data[33]=if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){1.}else{0.};
+        data[36..39].copy_from_slice(&hemi_color);
         let probes=if data[33]>0.5{self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()))}else{[[[0f32;4];2];8]};
         self.queue.write_buffer(&self.probes,0,bytemuck::cast_slice(&probes));
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));
