@@ -29,18 +29,23 @@ impl Topology{
     /// A finite work cap returns None, requiring an unrestricted fallback.
     pub fn clipped(&self,starts:&[u16],mut project:impl FnMut(&Portal)->Option<Aperture>)->Option<Vec<bool>>{
         if starts.is_empty()||starts.iter().any(|&s|usize::from(s)>=self.count()){return None;}
-        let projected=self.portals.iter().map(&mut project).collect::<Vec<_>>();
+        // Only project portals reachable from the current seed sectors.
+        // Outer None means unvisited; Some(None) means definitely rejected.
+        let mut projected=vec![None::<Option<Aperture>>;self.portals.len()];
         let mut windows=vec![None;self.count()];let mut queue=VecDeque::new();
-        for &s in starts{let i=usize::from(s);if windows[i].is_none(){windows[i]=Some(Aperture::FULL);queue.push_back(i);}}
+        let mut queued=vec![false;self.count()];
+        for &s in starts{let i=usize::from(s);if windows[i].is_none(){windows[i]=Some(Aperture::FULL);queued[i]=true;queue.push_back(i);}}
         let mut work=0usize;
         while let Some(s)=queue.pop_front(){
+            queued[s]=false;
             let aperture=windows[s]?;
             for &id in &self.adjacency[s]{
                 work+=1;if work>131072{return None;}
-                let Some(next)=projected[id].and_then(|p|aperture.intersect(p))else{continue;};
+                let screen=*projected[id].get_or_insert_with(||project(&self.portals[id]));
+                let Some(next)=screen.and_then(|p|aperture.intersect(p))else{continue;};
                 let [a,b]=self.portals[id].sectors.map(usize::from);let other=if a==s{b}else{a};
                 let merged=windows[other].map_or(next,|old|old.union(next));
-                if windows[other]!=Some(merged){windows[other]=Some(merged);queue.push_back(other);}
+                if windows[other]!=Some(merged){windows[other]=Some(merged);if !queued[other]{queued[other]=true;queue.push_back(other);}}
             }
         }
         Some(windows.into_iter().map(|w|w.is_some()).collect())
@@ -86,6 +91,13 @@ pub fn batch_visible(sectors:&[u16],visible:Option<&[bool]>)->bool{
         let left=Aperture{min:[-1.,-1.],max:[-0.2,1.]};let right=Aperture{min:[0.2,-1.],max:[1.,1.]};
         assert_eq!(g.clipped(&[0],|p|Some(if p.sectors==[0,1]{left}else{right})),Some(vec![true,true,true,true]));
         assert_eq!(g.boundary_seeds(0,|p|p.sectors==[0,1]),vec![0,1]);
+    }
+    #[test]fn only_reachable_portals_are_projected_once(){
+        let g=Topology::new(5,vec![p(0,1),p(1,2),p(3,4)]).unwrap();
+        let mut calls=0;
+        assert_eq!(g.clipped(&[0],|_|{calls+=1;Some(Aperture::FULL)}),Some(vec![true,true,true,false,false]));
+        assert_eq!(calls,2);
+        let mut calls=0;assert_eq!(g.clipped(&[0],|_|{calls+=1;None}),Some(vec![true,false,false,false,false]));assert_eq!(calls,1);
     }
     #[test]fn chain_and_cycle(){let g=Topology::new(4,vec![p(0,1),p(1,2),p(2,0),p(2,3)]).unwrap();assert_eq!(g.visible(0,|p|p.sectors!=[2,3]),Some(vec![true,true,true,false]));}
     #[test]fn invalid_start_and_graph(){let g=Topology::new(2,vec![p(0,1)]).unwrap();assert!(g.visible(2,|_|true).is_none());assert!(Topology::new(2,vec![p(0,2)]).is_none());}

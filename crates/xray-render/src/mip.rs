@@ -1,5 +1,5 @@
 //! Bounded color mip generation. Filter diffuse RGB in linear light and
-//! keep alpha linear. Cutout and transparent textures do not use this path.
+//! keep alpha linear. Optional cutout mips preserve approximate alpha coverage.
 use crate::Texture;
 pub fn cost(w:u32,h:u32)->usize{
     let (mut w,mut h)=(w,h);let mut sum=0usize;
@@ -12,6 +12,31 @@ pub fn chain_budgeted(base:&Texture,budget:usize)->Result<Vec<Texture>,String>{f
 /// Alpha-weighted linear color filtering for clouds. Retain straight alpha
 /// in the stored texture and avoid dark fringes from transparent texels.
 pub fn alpha_chain_budgeted(base:&Texture,budget:usize)->Result<Vec<Texture>,String>{filtered_chain(base,budget,true)}
+/// Generate alpha-weighted color levels, then independently match their
+/// threshold coverage to the authored base image. No recursive alpha gain:
+/// each level is first filtered from the unmodified chain.
+pub fn cutout_chain_budgeted(base:&Texture,budget:usize,cutoff:u8)->Result<Vec<Texture>,String>{
+    let mut levels=alpha_chain_budgeted(base,budget)?;
+    if cutoff==0{return Ok(levels);}
+    let count=base.rgba.chunks_exact(4).filter(|p|p[3]>=cutoff).count() as u64;
+    let total=(base.rgba.len()/4) as u64;
+    for t in &mut levels{
+        let n=(t.rgba.len()/4) as u64;let target=(count*n+total/2)/total;
+        let mut hist=[0u64;256];for p in t.rgba.chunks_exact(4){hist[p[3] as usize]+=1;}
+        let scaled=|a:usize,gain:f32|((a as f32*gain).round().clamp(0.,255.)) as u8;
+        let covered=|gain:f32|hist.iter().enumerate().filter(|(a,_)|scaled(*a,gain)>=cutoff).map(|(_,n)|*n).sum::<u64>();
+        // Integer alpha ties cannot always match coverage exactly. Prefer the
+        // closest count and then the smallest departure from gain 1.
+        let mut lo=0.25f32;let mut hi=4.0f32;let mut best=1.0f32;let mut error=covered(best).abs_diff(target);
+        for _ in 0..18{
+            let gain=(lo+hi)*0.5;let c=covered(gain);let e=c.abs_diff(target);
+            if e<error||e==error&&(gain-1.).abs()<(best-1.).abs(){best=gain;error=e;}
+            if c<target{lo=gain;}else{hi=gain;}
+        }
+        for p in t.rgba.chunks_exact_mut(4){p[3]=scaled(p[3] as usize,best);}
+    }
+    Ok(levels)
+}
 fn filtered_chain(base:&Texture,budget:usize,alpha_weighted:bool)->Result<Vec<Texture>,String>{
     base.validate()?;
     if budget<((base.width/2).max(1) as usize)*((base.height/2).max(1) as usize)*4{return Ok(Vec::new());}
@@ -53,6 +78,19 @@ mod tests{
         let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,255,255,255,255]};
         let l=alpha_chain_budgeted(&t,4).unwrap();assert_eq!(l[0].rgba,vec![255,255,255,128]);
         assert!(alpha_chain_budgeted(&t,3).unwrap().is_empty());
+    }
+    #[test]fn cutout_mips_preserve_coverage_and_rgb(){
+        // Two 2x2 groups: one with 3 covered texels, one with 1.
+        let mut rgba=Vec::new();for a in [255,255,255,0,255,0,0,0]{rgba.extend_from_slice(&[80,120,40,a]);}
+        let t=Texture{width:4,height:2,rgba};
+        let levels=cutout_chain_budgeted(&t,8,200).unwrap();
+        assert_eq!(levels.len(),1);assert_eq!(levels[0].rgba.chunks_exact(4).filter(|p|p[3]>=200).count(),1);
+        assert!(levels[0].rgba.chunks_exact(4).all(|p|p[0].abs_diff(80)<=1&&p[1].abs_diff(120)<=1));
+        assert!(cutout_chain_budgeted(&t,7,200).unwrap().is_empty());
+    }
+    #[test]fn fully_transparent_cutout_remains_transparent(){
+        let t=Texture{width:4,height:4,rgba:vec![0;64]};
+        assert!(cutout_chain_budgeted(&t,20,128).unwrap().iter().all(|t|t.rgba.chunks_exact(4).all(|p|p[3]==0)));
     }
     #[test]fn linear_color_average(){
         let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,255,255,255,255]};

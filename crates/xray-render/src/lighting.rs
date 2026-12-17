@@ -55,7 +55,7 @@ pub fn select(lights:&[LocalLight],eye:[f32;3])->[[[f32;4];4];ACTIVE_LIGHTS]{
             }
         }
     }
-    std::array::from_fn(|i|lights.get(selected[i].1).map_or([[0.;4];4],LocalLight::packed))
+    std::array::from_fn(|i|lights.get(selected[i].1).and_then(|l|l.validated()).map_or([[0.;4];4],|l|l.packed()))
 }
 #[cfg(test)]
 mod tests{
@@ -65,6 +65,10 @@ mod tests{
         let lights=(0..20).map(|i|light(i as f32*10.)).collect::<Vec<_>>();
         let p=select(&lights,[100.,0.,0.]);assert_eq!(p[0][0][0],100.);assert_eq!(p.len(),8);
         assert!(select(&lights,[1000.,0.,0.]).iter().all(|v|v[0][3]==0.));
+    }
+    #[test]fn selected_spot_direction_and_color_are_normalized(){
+        let mut l=light(0.);l.cone=Some([0.3,1.]);l.direction=[0.,0.,2.];l.color=[9.,1.,1.];
+        let p=select(&[l],[0.;3]);assert_eq!(p[0][2][2],1.);assert_eq!(p[0][1][0],4.);
     }
     #[test]fn selection_ignores_invalid_inputs(){let mut invalid=light(0.);invalid.range=f32::NAN;let p=select(&[invalid,light(2.)],[0.;3]);assert_eq!(p[0][0][0],2.);assert_eq!(p[1][0][3],0.);}
     #[test]fn invalid_lights_and_cones_rejected(){

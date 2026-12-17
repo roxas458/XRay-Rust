@@ -21,6 +21,11 @@ pub(super) fn portal_near(p:&Portal,eye:Vec3)->bool{
 }
 pub(super) fn portal_window(p:&Portal,vp:Mat4,eye:Vec3)->Option<Aperture>{
     if portal_near(p,eye){return Some(Aperture::FULL);}
+    // Entirely behind-eye polygons cannot open a view. Keep full aperture
+    // for mixed signs, near-plane crossings and invalid projections.
+    let mut clips=p.vertices.iter().map(|&v|vp*Vec3::from_array(v).extend(1.));
+    if clips.clone().all(|v|v.is_finite()&&v.w< -1.0e-4){return None;}
+    if clips.any(|v|!v.is_finite()||v.w<=1e-4||v.z<=0.){return Some(Aperture::FULL);}
     let mut lo=Vec2::splat(f32::INFINITY);let mut hi=Vec2::splat(f32::NEG_INFINITY);
     for &p in &p.vertices{
         let Some(v)=project(vp,Vec3::from_array(p))else{return Some(Aperture::FULL);};
@@ -123,6 +128,13 @@ impl TileDepth{
         let f=HomFrame::new(Mat4::IDENTITY,&[[[-1.,-1.,0.2],[1.,-1.,0.2],[0.,1.,0.2]],[[-1.,-1.,0.3],[1.,-1.,0.3],[0.,1.,0.3]]]);
         assert!(f.depth.as_ref().unwrap().occluded(Vec2::new(-0.05,-0.05),Vec2::new(0.05,0.05),0.7));
         assert!(!f.depth.as_ref().unwrap().occluded(Vec2::new(0.8,0.8),Vec2::new(0.9,0.9),0.7));
+    }
+    #[test]fn portal_behind_eye_and_forward(){
+        let vp=Mat4::perspective_lh(1.2,1.0,0.1,100.);
+        let back=Portal{sectors:[0,1],vertices:vec![[0.,0.,-5.],[1.,0.,-5.],[0.,1.,-5.]]};
+        let front=Portal{sectors:[0,1],vertices:vec![[0.,0.,5.],[1.,0.,5.],[0.,1.,5.]]};
+        assert!(portal_window(&back,vp,Vec3::ZERO).is_none());
+        let a=portal_window(&front,vp,Vec3::ZERO).unwrap();assert!(a.max[0]<1.&&a.max[1]<1.);
     }
     #[test]fn portal_near_plane_fallback(){let p=Portal{sectors:[0,1],vertices:vec![[5.,0.,-0.1],[5.,1.,0.1],[6.,0.,0.1]]};assert_eq!(portal_window(&p,Mat4::IDENTITY,Vec3::ZERO),Some(Aperture::FULL));}
 }

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.78.0 — Native Rendering Architecture & Original Graphics Restoration (visibility and materials)
+
+- Lazy portal projection and coalesced sector traversal, conservative behind-eye rejection, tighter full-detail LOD gap bounds, sector-aware optional texture residency, opt-in alpha-coverage mips for static cutouts, normalized packed local light inputs. Six added regression fixtures; compilation and retail validation pending. [Migration notes](render-0780.md).
+
 ## 0.77.0 — Native xrUICore & Original Game Interface (geometry foundation)
 
 - Renderer-independent window identity, fitted canvas, static aspect fitting and dialog clipping. Hidden XML controls no longer populate visible geometry tables; scoped lookup rejects ambiguity; commented includes are skipped. Integrate with existing menu/HUD, inventory/trade and PDA drawing. Seven new regression fixtures; compilation and retail validation pending. [Migration notes](ui-0770.md).

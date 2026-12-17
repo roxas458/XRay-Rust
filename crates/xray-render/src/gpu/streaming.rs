@@ -47,11 +47,11 @@ fn bind(m:&mut GpuMesh,texture:Arc<wgpu::Texture>,device:&wgpu::Device,layout:&w
         wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&height)}]});
     m._texture=texture;
 }
-pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,frustum:&Frustum,eye:Vec3,mut archive:Option<&mut crate::archive::Client>)->Stats{
+pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,frustum:&Frustum,sector_mask:Option<&[bool]>,eye:Vec3,mut archive:Option<&mut crate::archive::Client>)->Stats{
     let now=Instant::now();let mut stats=Stats::default();let mut candidates=Vec::new();
     for (i,m) in meshes.iter_mut().enumerate(){
         let Some(mut entry)=m.stream.take()else{continue;};
-        let dist=distance(m,eye);let visible=!m.hidden&&frustum.visible(m.bounds);
+        let dist=distance(m,eye);let visible=!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask));
         let needed=visible&&dist<=if entry.high{FAR}else{NEAR};
         if needed{entry.last_needed=now;}
         if entry.high&&!needed&&now.duration_since(entry.last_needed)>=GRACE{
@@ -64,7 +64,7 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
     }
     if let Some(response)=archive.as_mut().and_then(|a|a.poll()){
         if let Some(m)=meshes.get_mut(response.mesh){
-            let needed=!m.hidden&&frustum.visible(m.bounds)&&distance(m,eye)<=NEAR;
+            let needed=!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&distance(m,eye)<=NEAR;
             if let Some(mut entry)=m.stream.take(){
                 match response.texture{
                     Ok(t) if [t.width,t.height]==entry.size&&cost(&t)==entry.bytes=>{
@@ -78,7 +78,7 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
             }
         }
     }
-    candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
+    candidates.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     for (_,i) in candidates{
         let m=&mut meshes[i];let Some(mut entry)=m.stream.take()else{continue;};let cost=entry.cost();
         if !entry.high&&!entry.failed&&fits(cost,stats.bytes,RESIDENT)&&fits(cost,stats.uploaded,PER_FRAME){

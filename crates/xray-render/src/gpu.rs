@@ -142,7 +142,7 @@ impl State {
         let pipeline=make_pipeline(false,config.format);let transparent_pipeline=make_pipeline(true,config.format);
         let mut payload=crate::diagnostics::GpuPayload::default();
         let mut meshes=Vec::new();
-        let mut texture_cache=std::collections::HashMap::<(u32,u32,u64,bool),Arc<wgpu::Texture>>::new();
+        let mut texture_cache=std::collections::HashMap::<(u32,u32,u64,u16),Arc<wgpu::Texture>>::new();
         let mip_budget=scene.remaining_bytes().min(16*1024*1024);let mut mip_bytes=0usize;
         // Only use unused scene headroom; do not steal the existing diffuse mip cap.
         let normal_mip_budget=scene.remaining_bytes().saturating_sub(mip_budget).min(8*1024*1024);let mut normal_mip_bytes=0usize;
@@ -155,6 +155,7 @@ impl State {
         let lod_enabled=free&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0");
         let stream_enabled=free&&(scene.archive.is_some()||std::env::var("XRAY_TEXTURE_STREAM").as_deref()==Ok("1"));
         let mut staging_bytes=0usize;
+        let cutout_mips=free&&std::env::var("XRAY_CUTOUT_MIPS").as_deref()==Ok("1");
         for m in scene.meshes {
             let transparent=m.material.mode.transparent();
             let mut values=m.material.mode.params(free);
@@ -186,10 +187,15 @@ impl State {
             use std::hash::{Hash,Hasher};
             let mut hasher=std::collections::hash_map::DefaultHasher::new();
             t.rgba.hash(&mut hasher);
-            let mip_allowed=matches!(m.material.mode,crate::DrawMode::Opaque)&&t.width.max(t.height)>16;
-            let key=(t.width,t.height,hasher.finish(),mip_allowed);
+            // The cache identity includes the authored alpha threshold;
+            // otherwise different cutout materials could share wrong mips.
+            let mip_kind=if t.width.max(t.height)<=16{0}else{match m.material.mode{
+                crate::DrawMode::Opaque=>1,crate::DrawMode::Cutout(a) if cutout_mips=>2+u16::from(a),_=>0,
+            }};
+            let key=(t.width,t.height,hasher.finish(),mip_kind);
             let texture=if let Some(cached)=texture_cache.get(&key){Arc::clone(cached)}else{
-            let mips=if mip_allowed{crate::mip::chain_budgeted(&t,mip_budget.saturating_sub(mip_bytes)).unwrap_or_default()}else{Vec::new()};
+            let available=mip_budget.saturating_sub(mip_bytes);
+            let mips=match mip_kind{0=>Vec::new(),1=>crate::mip::chain_budgeted(&t,available).unwrap_or_default(),a=>crate::mip::cutout_chain_budgeted(&t,available,(a-2) as u8).unwrap_or_default()};
             let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1+mips.len() as u32,sample_count:1,
                 dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
             queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},
@@ -229,7 +235,7 @@ impl State {
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
         println!("XRAY_GPU_NORMALS: unique={}; mip_bytes={normal_mip_bytes}; mip_budget={normal_mip_budget}",normal_cache.len());
         println!("XRAY_STREAM_INIT: enabled={stream_enabled}; staged_bytes={staging_bytes}; staged_meshes={}",meshes.iter().filter(|m|m.stream.is_some()).count());
-        println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}");
+        println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}; cutout={cutout_mips}");
         println!("XRAY_GPU_DETAIL: unique={}",detail_cache.len());
         drop(texture_cache);drop(normal_cache);drop(detail_cache);drop(height_cache);
         // Isolate compute initialization validation from the existing renderer.
@@ -418,7 +424,18 @@ impl State {
         let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
         self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));
         let frustum=visibility::Frustum::new(vp);
-        self.stream_stats=streaming::update(&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler,&self.clamp_sampler,&frustum,camera_pos,self.archive.as_mut());
+        static PORTAL_DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        let portal_work=self.portal_enabled||*PORTAL_DIAGNOSTICS.get_or_init(||std::env::var("XRAY_PORTAL_DIAGNOSTICS").as_deref()==Ok("1"));
+        let sector=self.topology.as_ref().filter(|_|portal_work).and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
+        let visibility_started=Instant::now();
+        let reachable=self.topology.as_ref().filter(|_|portal_work).zip(sector).and_then(|(topology,sector)|{
+            let seeds=topology.boundary_seeds(sector,|p|advanced_visibility::portal_near(p,camera_pos));
+            topology.clipped(&seeds,|p|advanced_visibility::portal_window(p,vp,camera_pos))
+        });
+        self.portal_stats=(sector,reachable.as_ref().map_or(0,|v|v.iter().filter(|&&b|b).count()),self.topology.as_ref().map_or(0,|t|t.count()));
+        let portal_ms=visibility_started.elapsed().as_secs_f64()*1000.;
+        let sector_mask=if self.portal_enabled{reachable.as_deref()}else{None};
+        self.stream_stats=streaming::update(&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler,&self.clamp_sampler,&frustum,sector_mask,camera_pos,self.archive.as_mut());
         let frame=self.surface.get_current_texture()?;
         let view=frame.texture.create_view(&Default::default());
         let mut enc=self.device.create_command_encoder(&Default::default());
@@ -431,20 +448,10 @@ impl State {
         let rain_count=self.rain.prepare(&self.queue,vp,camera_pos,self.wind_time,if self.player.is_some(){env[1][2]}else{0.});
         let mut submitted=(0usize,0u64,shadow_triangles);
         let eligible_triangles=self.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum::<u64>();
-        static PORTAL_DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
-        let portal_work=self.portal_enabled||*PORTAL_DIAGNOSTICS.get_or_init(||std::env::var("XRAY_PORTAL_DIAGNOSTICS").as_deref()==Ok("1"));
-        let sector=self.topology.as_ref().filter(|_|portal_work).and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
-        let visibility_started=Instant::now();
-        let reachable=self.topology.as_ref().filter(|_|portal_work).zip(sector).and_then(|(topology,sector)|{
-            let seeds=topology.boundary_seeds(sector,|p|advanced_visibility::portal_near(p,camera_pos));
-            topology.clipped(&seeds,|p|advanced_visibility::portal_window(p,vp,camera_pos))
-        });
-        self.portal_stats=(sector,reachable.as_ref().map_or(0,|v|v.iter().filter(|&&b|b).count()),self.topology.as_ref().map_or(0,|t|t.count()));
-        let sector_mask=if self.portal_enabled{reachable.as_deref()}else{None};
-        let hom=advanced_visibility::HomFrame::new(vp,&self.hom);
+        let hom_started=Instant::now();let hom=advanced_visibility::HomFrame::new(vp,&self.hom);
         // Precompute once; Forward and Deferred reuse exactly the same decision.
-        let hom_hidden=if hom.count()==0{HashSet::new()}else{self.meshes.iter().filter(|m|!m.dynamic&&!m.transparent&&!m.sectors.is_empty()&&!m.hidden&&frustum.visible(m.bounds)&&hom.occluded(m.bounds)).map(|m|m as *const GpuMesh).collect::<HashSet<_>>()};
-        self.hom_stats=(hom.count(),hom_hidden.len(),visibility_started.elapsed().as_secs_f64()*1000.);
+        let hom_hidden=if hom.count()==0{HashSet::new()}else{self.meshes.iter().filter(|m|!m.dynamic&&!m.transparent&&!m.sectors.is_empty()&&!m.hidden&&frustum.visible(m.bounds)&&crate::portal::batch_visible(&m.sectors,sector_mask)&&hom.occluded(m.bounds)).map(|m|m as *const GpuMesh).collect::<HashSet<_>>()};
+        self.hom_stats=(hom.count(),hom_hidden.len(),portal_ms+hom_started.elapsed().as_secs_f64()*1000.);
         let visible=|m:&&GpuMesh|!m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&!hom_hidden.contains(&(*m as *const GpuMesh));
         let inverse_vp=self.deferred.as_ref().map(|_|vp.inverse()).filter(|m|m.is_finite());
         let active_deferred=self.deferred.as_ref().filter(|_|inverse_vp.is_some());

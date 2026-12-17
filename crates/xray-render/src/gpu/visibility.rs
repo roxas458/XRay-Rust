@@ -43,12 +43,21 @@ impl Frustum {
 #[derive(Debug)]
 pub(super) struct Chunk { range: Range<u32>, bounds: Bounds }
 
+fn indexed_bounds(vertices:&[Vertex],indices:&[u32],fallback:Bounds)->Bounds{
+    if indices.is_empty(){return fallback;}
+    let mut min=Vec3::splat(f32::INFINITY);let mut max=Vec3::splat(f32::NEG_INFINITY);
+    for &i in indices{
+        let Some(v)=vertices.get(i as usize)else{return fallback;};let p=Vec3::from_array(v.position);
+        if !p.is_finite(){return fallback;}min=min.min(p);max=max.max(p);
+    }
+    Bounds::extents(min,max)
+}
 /// Camera-only authored LOD ranges; full-detail gaps stay intact.
 pub(super) struct LodDraw{near:Range<u32>,far:Option<Range<u32>>,bounds:Bounds,coarse:std::cell::Cell<bool>,impostor:Option<crate::impostor::Group>}
 pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate::LodSpan>,bounds:Bounds,groups:&BTreeMap<u32,crate::impostor::Group>)->Vec<LodDraw>{
     let full_count=indices.len() as u32;let mut cursor=0;let mut out=Vec::new();
     for span in spans{
-        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds,coarse:std::cell::Cell::new(false),impostor:None});}
+        if cursor<span.near.start{out.push(LodDraw{near:cursor..span.near.start,far:None,bounds:indexed_bounds(vertices,&indices[cursor as usize..span.near.start as usize],bounds),coarse:std::cell::Cell::new(false),impostor:None});}
         let mut min=Vec3::splat(f32::INFINITY);let mut max=Vec3::splat(f32::NEG_INFINITY);
         for &i in indices[span.near.start as usize..span.near.end as usize].iter().chain(span.far.iter()){
             let p=Vec3::from_array(vertices[i as usize].position);min=min.min(p);max=max.max(p);
@@ -57,7 +66,7 @@ pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate
         let far=(start<indices.len() as u32).then_some(start..indices.len() as u32);
         cursor=span.near.end;out.push(LodDraw{near:span.near,far,bounds:Bounds::extents(min,max),coarse:std::cell::Cell::new(false),impostor:span.impostor.and_then(|id|groups.get(&id).copied())});
     }
-    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds,coarse:std::cell::Cell::new(false),impostor:None});}
+    if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds:indexed_bounds(vertices,&indices[cursor as usize..full_count as usize],bounds),coarse:std::cell::Cell::new(false),impostor:None});}
     out
 }
 fn aggressive_lod()->bool{static VALUE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();*VALUE.get_or_init(||std::env::var("XRAY_AGGRESSIVE_LOD").as_deref()==Ok("1"))}
@@ -149,6 +158,14 @@ mod tests {
                      vertex(130.,0.,0.5),vertex(130.1,0.,0.5),vertex(130.,0.1,0.5)];
         let i = (0..256).flat_map(|_| [3,4,5,0,1,2]).collect();
         (v,i)
+    }
+    #[test] fn lod_gaps_use_local_geometry_bounds(){
+        let vertices=vec![vertex(0.,0.,0.5),vertex(0.1,0.,0.5),vertex(0.,0.1,0.5),vertex(20.,0.,0.5),vertex(20.1,0.,0.5),vertex(20.,0.1,0.5)];
+        let mut indices=vec![3,4,5,0,1,2,3,5,4];
+        let bounds=Bounds::from_vertices(&vertices);
+        let draws=build_lod(&vertices,&mut indices,vec![crate::LodSpan{near:3..6,far:vec![],impostor:None}],bounds,&BTreeMap::new());
+        assert_eq!(lod_ranges(&draws,&Frustum::new(Mat4::IDENTITY),None).collect::<Vec<_>>(),vec![3..6]);
+        assert_eq!(draws[0].near,0..3);assert_eq!(draws[2].near,6..9);
     }
     #[test] fn authored_lod_preserves_full_range_and_switches(){
         let vertices=vec![vertex(0.,0.,0.5),vertex(0.1,0.,0.5),vertex(0.,0.1,0.5)];
