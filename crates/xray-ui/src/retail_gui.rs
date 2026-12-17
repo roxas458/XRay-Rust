@@ -36,9 +36,10 @@ fn fitted_canvas(canvas:egui::Rect,layout:&Layout)->egui::Rect{
     let [w,h]=crate::retail::canvas_size(canvas.width(),canvas.height(),wide);
     egui::Rect::from_center_size(canvas.center(),Vec2::new(w,h))
 }
+fn option_rect(area:egui::Rect,r:Rect)->egui::Rect{let sx=area.width()/445.;let sy=area.height()/344.;egui::Rect::from_min_size(area.min+Vec2::new(r.x*sx,r.y*sy),Vec2::new(r.w*sx,r.h*sy))}
 fn place(canvas:egui::Rect,r:Rect)->egui::Rect{
-    let scale=Vec2::new(canvas.width()/1024.,canvas.height()/768.);
-    egui::Rect::from_min_size(canvas.min+Vec2::new(r.x*scale.x,r.y*scale.y),Vec2::new(r.w*scale.x,r.h*scale.y))
+    let p=crate::retail_draw::project(Rect{x:canvas.left(),y:canvas.top(),w:canvas.width(),h:canvas.height()},r);
+    egui::Rect::from_min_size(Pos2::new(p.x,p.y),Vec2::new(p.w,p.h))
 }
 impl Skin{
     pub fn advance_video(&mut self){let elapsed=self.media_start.elapsed().as_secs_f64();for v in self.videos.values_mut(){v.advance(elapsed);}}
@@ -150,15 +151,53 @@ impl Skin{
         if self.catalog.sprites.contains_key(&key){if let Some(v)=self.sprite_image(&key){return Some(v);}}
         self.picture(p)
     }
+    fn draw_sprite(&self,painter:&egui::Painter,key:&str,rect:egui::Rect)->bool{
+        if let Some((tex,uv))=self.sprite_image(key){painter.image(tex.id(),rect,uv,Color32::WHITE);true}else{false}
+    }
+    fn draw_strip(&self,painter:&egui::Painter,base:&str,rect:egui::Rect)->bool{
+        let keys=[format!("{base}_l"),format!("{base}_b"),format!("{base}_r")];
+        let parts=keys.iter().map(|key|self.catalog.sprites.get(key).and_then(|s|s.rect).zip(self.sprite_image(key))).collect::<Option<Vec<_>>>();
+        if let Some(parts)=parts{
+            let l=parts[0].0;let r=parts[2].0;
+            let rects=crate::retail_draw::strip(Rect{x:rect.left(),y:rect.top(),w:rect.width(),h:rect.height()},l.w*rect.height()/l.h.max(1.),r.w*rect.height()/r.h.max(1.));
+            for (p,(_, (tex,uv))) in rects.iter().zip(parts){if p.w>0.{painter.image(tex.id(),egui::Rect::from_min_size(Pos2::new(p.x,p.y),Vec2::new(p.w,p.h)),uv,Color32::WHITE);}}
+            true
+        }else{self.draw_sprite(painter,base,rect)}
+    }
+    fn text_box(&self,painter:&egui::Painter,rect:egui::Rect,text:&str,style:Option<&crate::retail_draw::TextStyle>,fallback_color:Color32,align:crate::retail_draw::TextAlign,size:f32){
+        use crate::retail_draw::TextAlign;
+        let color=style.and_then(|s|s.color).map(|[r,g,b,a]|Color32::from_rgba_unmultiplied(r,g,b,a)).unwrap_or(fallback_color);
+        let align=style.map(|s|s.align).unwrap_or(align);
+        let font_name=style.and_then(|s|s.font.as_deref()).or(Some("letterica16"));
+        let font=font_name.and_then(|n|self.catalog.fonts.get(n)).into_iter().chain(self.catalog.menu_font.as_ref()).chain(self.catalog.fonts.values()).find(|f|self.images.get(&f.texture).is_some_and(|(_,w,h)|text.chars().all(|c|c.is_whitespace()||f.glyphs.get(&c).and_then(|r|uv(Some(*r),*w,*h)).is_some())));
+        if let Some(f)=font{
+            let advance=text.chars().map(|c|if c.is_whitespace(){0.4}else{f.glyphs[&c].w/f.height}).sum::<f32>();
+            let h=crate::retail_draw::fit_glyph_height(size.min(rect.height()),rect.width(),advance);
+            if h>0.{
+                let width=advance*h;let x=match align{TextAlign::Left=>rect.left()+width*0.5,TextAlign::Center=>rect.center().x,TextAlign::Right=>rect.right()-width*0.5};
+                if let Some((tex,w,th))=self.images.get(&f.texture){
+                    let mut x=x-width*0.5;let mut mesh=egui::Mesh::with_texture(tex.id());
+                    for c in text.chars(){if c.is_whitespace(){x+=h*0.4;continue;}
+                        let r=f.glyphs[&c];let u=uv(Some(r),*w,*th).unwrap();let target=egui::Rect::from_min_size(Pos2::new(x,rect.center().y-h*0.5),Vec2::new(r.w*h/f.height,h));
+                        mesh.add_rect_with_uv(target,egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),color);x+=target.width();
+                    }
+                    painter.with_clip_rect(rect).add(egui::Shape::mesh(mesh));return;
+                }
+            }
+        }
+        let (pos,a)=match align{TextAlign::Left=>(rect.left_center(),Align2::LEFT_CENTER),TextAlign::Center=>(rect.center(),Align2::CENTER_CENTER),TextAlign::Right=>(rect.right_center(),Align2::RIGHT_CENTER)};
+        painter.with_clip_rect(rect).text(pos,a,text,FontId::proportional(size.min(rect.height()).max(1.)),color);
+    }
     fn dialog_button(&self,ui:&mut egui::Ui,l:&Layout,name:&str,rect:egui::Rect,caption:&str,enabled:bool,selected:bool)->bool{
         let response=ui.interact(rect,ui.id().with(("retail_dialog",name)),Sense::click());
         let hot=enabled&&(response.hovered()||selected||response.has_focus());
         let state=if !enabled{"texture_d"}else if response.is_pointer_button_down_on()||selected{"texture_t"}else if hot{"texture_h"}else{"texture_e"};
         if let Some((tex,uv))=self.button_image(l,name,state){ui.painter().image(tex.id(),rect,uv,Color32::WHITE);}
         else{ui.painter().rect_filled(rect,1.,if hot{Color32::from_rgb(63,66,50)}else{Color32::from_rgb(36,39,33)});ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(90)));}
-        let color=if enabled{Color32::LIGHT_GRAY}else{Color32::GRAY};
-        let size=(rect.height()*0.68).min(rect.width()/(caption.chars().count().max(1) as f32*0.52)).clamp(8.,28.);
-        if !self.bitmap_caption_for(ui.painter(),rect.center(),caption,size,color,Some("letterica18")){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,FontId::proportional(size),color);}
+        let mut style=l.text_styles.get(name).cloned().unwrap_or(crate::retail_draw::TextStyle{font:Some("letterica18".into()),color:None,align:crate::retail_draw::TextAlign::Center,caption:None});
+        if let Some(color)=l.text_colors.get(name).and_then(|s|s.get(state.strip_prefix("texture_").unwrap_or("e")).or_else(||s.get("e"))){style.color=Some(*color);}
+        if !enabled&&style.color.is_none(){style.color=Some([100,100,100,255]);}
+        self.text_box(ui.painter(),rect.shrink(2.),caption,Some(&style),Color32::LIGHT_GRAY,crate::retail_draw::TextAlign::Center,rect.height()*0.7);
         enabled&&response.clicked()
     }
     // egui provides input/scrolling, while a resolved retail atlas supplies the visual.
@@ -174,22 +213,83 @@ impl Skin{
         ui.painter().text(rect.left_center()+Vec2::new(h+5.,0.),Align2::LEFT_CENTER,label,FontId::proportional(h*0.63),if response.hovered(){Color32::WHITE}else{Color32::from_rgb(211,210,194)});
         let _=id;
     }
-    fn retail_video_options(&self,ui:&mut egui::Ui,p:&mut Panels){
+    fn option_caption(&self,ui:&egui::Ui,l:&Layout,area:egui::Rect,group:&str,name:&str,fallback:&str,strings:&BTreeMap<String,String>,default:Rect){
+        let r=l.scoped_rect(group,name).unwrap_or(default);let rect=option_rect(area,r);
+        let style=l.text_styles.get(name);
+        let caption=style.and_then(|s|s.caption.as_ref()).and_then(|k|strings.get(k)).map(String::as_str).unwrap_or(fallback);
+        self.text_box(ui.painter(),rect,caption,style,Color32::from_rgb(170,170,170),crate::retail_draw::TextAlign::Right,area.height()/344.*16.);
+    }
+    fn option_cycle(&self,ui:&mut egui::Ui,rect:egui::Rect,id:&str,label:&str)->i32{
+        let hit=ui.interact(rect,ui.id().with(("option_cycle",id)),Sense::click());
+        if !self.draw_strip(ui.painter(),"ui_ingame2_servers_list_button",rect){ui.painter().rect_filled(rect,1.,Color32::from_rgb(32,35,29));ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(110)));}
+        let arrow=rect.height().min(rect.width()*0.2);
+        let text=rect.shrink2(Vec2::new(arrow,1.));
+        self.text_box(ui.painter(),text,label,None,Color32::from_rgb(205,205,186),crate::retail_draw::TextAlign::Center,rect.height()*0.8);
+        ui.painter().text(rect.left_center()+Vec2::new(arrow*0.5,0.),Align2::CENTER_CENTER,"‹",FontId::proportional(rect.height()*0.8),Color32::LIGHT_GRAY);
+        ui.painter().text(rect.right_center()-Vec2::new(arrow*0.5,0.),Align2::CENTER_CENTER,"›",FontId::proportional(rect.height()*0.8),Color32::LIGHT_GRAY);
+        if hit.clicked(){if hit.interact_pointer_pos().is_some_and(|p|p.x<rect.center().x){-1}else{1}}else if hit.has_focus(){ui.input(|i|if i.key_pressed(egui::Key::ArrowLeft){-1}else if i.key_pressed(egui::Key::ArrowRight){1}else{0})}else{0}
+    }
+    fn option_slider(&self,ui:&mut egui::Ui,rect:egui::Rect,id:&str,value:&mut f32,min:f32,max:f32,step:f32){
+        let hit=ui.interact(rect,ui.id().with(("retail_slider",id)),Sense::click_and_drag());
+        if hit.clicked()||hit.dragged(){if let Some(pos)=hit.interact_pointer_pos(){if let Some(v)=crate::retail_draw::slider_value(pos.x,rect.left(),rect.width(),min,max,step){*value=v;}}}
+        if hit.has_focus(){let delta=ui.input(|i|if i.key_pressed(egui::Key::ArrowLeft){-step}else if i.key_pressed(egui::Key::ArrowRight){step}else{0.});*value=(*value+delta).clamp(min,max);}
+        let track=egui::Rect::from_center_size(rect.center(),Vec2::new(rect.width(),rect.height()*0.6));
+        if !self.draw_strip(ui.painter(),"ui_ingame2_opt_slider_bar",track)&&!self.draw_sprite(ui.painter(),"ui_slider_e",track){ui.painter().rect_filled(track,1.,Color32::from_gray(38));ui.painter().rect_stroke(track,1.,egui::Stroke::new(1.,Color32::from_gray(105)));}
+        let fraction=((*value-min)/(max-min)).clamp(0.,1.);let knob=egui::Rect::from_center_size(Pos2::new(rect.left()+rect.width()*fraction,rect.center().y),Vec2::new(rect.height()*0.8,rect.height()));
+        if !self.draw_sprite(ui.painter(),"ui_slider_button_e",knob)&&!self.draw_sprite(ui.painter(),"ui_ingame2_opt_slider_box_e",knob){ui.painter().rect_filled(knob,1.,Color32::from_rgb(140,142,118));}
+        hit.on_hover_text(format!("{:.2}",*value));
+    }
+    fn retail_options(&self,ui:&mut egui::Ui,l:&Layout,area:egui::Rect,p:&mut Panels,strings:&BTreeMap<String,String>){
         use crate::preferences::{Resolution,Renderer,EFFECTS};
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
-        self.retail_toggle(ui,"vsync",tr("Vertical synchronization","Вертикальная синхронизация"),&mut p.settings.vsync);
-        ui.horizontal(|ui|{
-            ui.label(tr("Resolution","Разрешение"));
-            egui::ComboBox::from_id_source("retail_resolution").selected_text(p.graphics.resolution.label()).show_ui(ui,|ui|{for r in Resolution::ALL{ui.selectable_value(&mut p.graphics.resolution,r,r.label());}});
-        });
-        self.retail_toggle(ui,"fullscreen",tr("Fullscreen","Полноэкранный режим"),&mut p.graphics.fullscreen);
-        ui.horizontal(|ui|{
-            ui.label(tr("Renderer","Режим рендера"));
-            egui::ComboBox::from_id_source("retail_renderer").selected_text(p.graphics.renderer.label()).show_ui(ui,|ui|{for r in Renderer::ALL{ui.selectable_value(&mut p.graphics.renderer,r,r.label());}});
-        });
-        if p.graphics.renderer==Renderer::Forward{ui.label(tr("Additional effects require Deferred.","Для дополнительных эффектов выберите Deferred."));}
-        else{for (i,(_,en,ru)) in EFFECTS.iter().enumerate(){self.retail_toggle(ui,en,tr(en,ru),&mut p.graphics.effects[i]);}}
-        ui.separator();ui.label(tr("Renderer changes apply after restart or next scene.","Графический режим применяется при перезапуске или загрузке сцены."));
+        let group=match p.options_tab{0=>"tab_video",1=>"tab_sound",2=>"tab_gameplay",_=>"tab_controls"};
+        let row=|y|Rect{x:15.,y,w:135.,h:24.};let control=|y|Rect{x:175.,y,w:235.,h:20.};
+        let rect=|name:&str,fallback:Rect|option_rect(area,l.scoped_rect(group,name).unwrap_or(fallback));
+        let cycle=|ui:&mut egui::Ui,name:&str,label:&str,y:f32|self.option_cycle(ui,rect(name,control(y)),name,label);
+        let caption=|ui:&egui::Ui,name:&str,label:&str,y:f32|self.option_caption(ui,l,area,group,name,label,strings,row(y));
+        match p.options_tab{
+            0 if p.advanced_video=>{
+                let list=option_rect(area,Rect{x:0.,y:0.,w:445.,h:302.});
+                ui.allocate_ui_at_rect(list,|ui|{
+                    ui.set_clip_rect(list);egui::ScrollArea::vertical().id_source("retail_advanced").max_height(list.height()).show(ui,|ui|{
+                        ui.set_width((list.width()-14.).max(1.));
+                        if p.graphics.renderer==Renderer::Forward{ui.label(tr("Select Deferred to enable these effects.","Выберите Deferred для включения эффектов."));}
+                        else{for (i,(_,en,ru)) in EFFECTS.iter().enumerate(){self.retail_toggle(ui,en,tr(en,ru),&mut p.graphics.effects[i]);}}
+                    });
+                });
+                let r=option_rect(area,Rect{x:300.,y:316.,w:130.,h:25.});if self.dialog_button(ui,l,"btn_advanced",r,tr("Back","Назад"),true,false){p.advanced_video=false;}
+            },
+            0=>{
+                caption(ui,"cap_renderer",tr("Renderer","Рендер"),3.);
+                let d=cycle(ui,"list_renderer",p.graphics.renderer.label(),5.);
+                if d!=0{let at=Renderer::ALL.iter().position(|v|*v==p.graphics.renderer).unwrap_or(0);p.graphics.renderer=Renderer::ALL[(at as i32+d).rem_euclid(Renderer::ALL.len() as i32) as usize];}
+                caption(ui,"cap_resolution",tr("Resolution","Разрешение"),63.);
+                let d=cycle(ui,"list_resolution",p.graphics.resolution.label(),65.);
+                if d!=0{let at=Resolution::ALL.iter().position(|v|*v==p.graphics.resolution).unwrap_or(0);p.graphics.resolution=Resolution::ALL[(at as i32+d).rem_euclid(Resolution::ALL.len() as i32) as usize];}
+                caption(ui,"cap_window_mode",tr("Window mode","Режим окна"),93.);
+                if cycle(ui,"list_window_mode",if p.graphics.fullscreen{tr("Fullscreen","Полноэкранный")}else{tr("Windowed","Оконный")},95.)!=0{p.graphics.fullscreen=!p.graphics.fullscreen;}
+                caption(ui,"cap_vsync",tr("VSync","Вертикальная синхронизация"),213.);
+                if self.option_cycle(ui,option_rect(area,control(215.)),"vsync",if p.settings.vsync{tr("On","Вкл.")}else{tr("Off","Выкл.")})!=0{p.settings.vsync=!p.settings.vsync;}
+                self.text_box(ui.painter(),option_rect(area,Rect{x:12.,y:256.,w:418.,h:44.}),tr("Renderer changes require restart / scene reload.","Смена рендера — после перезапуска."),None,Color32::GRAY,crate::retail_draw::TextAlign::Center,area.height()/344.*14.);
+                if self.dialog_button(ui,l,"btn_advanced",rect("btn_advanced",Rect{x:300.,y:316.,w:130.,h:25.}),tr("Advanced","Расширенные"),true,false){p.advanced_video=true;}
+            },
+            1=>{
+                caption(ui,"cap_mastervolume",tr("Volume","Громкость"),3.);
+                self.option_slider(ui,rect("track_mastervolume",control(6.)),"volume",&mut p.settings.volume,0.,1.,0.01);
+            },
+            2=>{
+                // Gameplay uses repeated template coordinates; render only the
+                // supported language control in its own row.
+                self.option_caption(ui,l,area,group,"cap_localization",tr("Language","Язык"),strings,row(3.));
+                if cycle(ui,"list_localization",if p.settings.language==crate::Language::Russian{"Русский"}else{"English"},5.)!=0{p.settings.language=if p.settings.language==crate::Language::Russian{crate::Language::English}else{crate::Language::Russian};}
+            },
+            _=>{
+                caption(ui,"cap_mousesens",tr("Sensitivity","Чувствительность"),3.);
+                self.option_slider(ui,rect("track_mousesens",control(6.)),"sensitivity",&mut p.settings.sensitivity,0.2,3.,0.01);
+                let keys=[("WASD",tr("Movement","Передвижение")),("Shift",tr("Sprint","Бег")),("Ctrl",tr("Crouch","Приседание")),("Space",tr("Jump","Прыжок")),("I / P",tr("Inventory / PDA","Инвентарь / КПК")),("Esc",tr("Pause","Пауза"))];
+                for (i,(key,label)) in keys.iter().enumerate(){let y=80.+i as f32*28.;self.text_box(ui.painter(),option_rect(area,Rect{x:15.,y,w:260.,h:25.}),label,None,Color32::LIGHT_GRAY,crate::retail_draw::TextAlign::Left,area.height()/344.*16.);self.text_box(ui.painter(),option_rect(area,Rect{x:280.,y,w:130.,h:25.}),key,None,Color32::LIGHT_GRAY,crate::retail_draw::TextAlign::Center,area.height()/344.*16.);}
+            }
+        }
     }
     pub fn dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let screen=p.screen;
@@ -209,12 +309,12 @@ impl Skin{
             }
             if is_settings{
                 for (id,key,en,ru,translation) in [(0,"video","Video","Видео","ui_mm_video"),(1,"sound","Sound","Звук","ui_mm_sound"),(2,"gameplay","Game","Игра","ui_mm_gameplay"),(3,"controls","Controls","Управление","ui_mm_controls")]{
-                    if let Some(r)=l.dialog_anchor(key){if self.dialog_button(ui,l,key,place(canvas,r),&loc(translation,tr(en,ru)),true,p.options_tab==id){p.options_tab=id;}}
+                    if let Some(r)=l.dialog_anchor(key){if self.dialog_button(ui,l,key,place(canvas,r),&loc(translation,tr(en,ru)),true,p.options_tab==id){p.options_tab=id;p.advanced_video=false;}}
                 }
                 let area=place(canvas,l.dialog_anchor("tab_size").unwrap());
                 ui.allocate_ui_at_rect(area,|ui|{
                     ui.set_clip_rect(area);
-                    egui::ScrollArea::vertical().max_height(area.height()).show(ui,|ui|{ui.set_width((area.width()-16.).max(1.));let mut style=ui.style().as_ref().clone();style.text_styles.insert(egui::TextStyle::Body,FontId::proportional((canvas.height()/768.*16.).clamp(12.,24.)));style.visuals.override_text_color=Some(Color32::from_rgb(218,216,199));ui.set_style(style);if p.options_tab==0{self.retail_video_options(ui,p);}else{p.settings_tab(ui);}});
+                    self.retail_options(ui,l,area,p,strings);
                 });
                 if self.dialog_button(ui,l,"btn_accept",place(canvas,l.dialog_anchor("btn_accept").unwrap()),&loc("ui_mm_apply",tr("Apply","Применить")),true,false){p.accept_settings();actions.push(Action::ApplySettings);}
                 if self.dialog_button(ui,l,"btn_cancel",place(canvas,l.dialog_anchor("btn_cancel").unwrap()),&loc("ui_mm_cancel",tr("Cancel","Отмена")),true,false){p.cancel_settings();}
@@ -314,8 +414,9 @@ impl Skin{
                 let active=enabled(controls[index].1);
                 let fade=ctx.animate_bool(response.id,active&&p.menu_focus==Some(index));
                 let color=if !active{Color32::from_gray(110)}else if response.is_pointer_button_down_on(){Color32::from_rgb(240,213,147)}else{Color32::from_rgb((190.+32.*fade) as u8,(190.+8.*fade) as u8,(166.-22.*fade) as u8)};
-                let size=(rect.height()*0.77).clamp(10.,48.);
-                if !self.bitmap_caption_for(ui.painter(),rect.center(),caption,size,color,font_name){ui.painter().text(rect.center(),Align2::CENTER_CENTER,caption,FontId::proportional(size),color);}
+                let color=if active&&p.menu_focus!=Some(index){layout.page_styles.get(page).and_then(|s|s.color).map(|[r,g,b,a]|Color32::from_rgba_unmultiplied(r,g,b,a)).unwrap_or(color)}else{color};
+                let style=crate::retail_draw::TextStyle{font:font_name.map(str::to_owned),color:None,align:crate::retail_draw::TextAlign::Center,caption:None};
+                self.text_box(ui.painter(),rect.shrink(2.),caption,Some(&style),color,crate::retail_draw::TextAlign::Center,(rect.height()*0.77).min(48.));
                 if !active&&response.hovered(){response.on_hover_text(tr("Unavailable in this engine build","Недоступно в этой версии движка"));}
             }
             if !p.status.is_empty(){ui.painter().text(canvas.left_bottom()+Vec2::new(12.,-8.),Align2::LEFT_BOTTOM,&p.status,FontId::proportional(12.),Color32::LIGHT_GRAY);}
