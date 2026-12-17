@@ -134,15 +134,35 @@ impl LivePreview{
             let Some((base,epoch,looped))=self.sim.active_animation(*id)else{return false;};
             clock.current(*id,epoch).is_some_and(|n|if looped{xray_alife::animation::variant(base,n).is_some()}else{base==n})
         });
-        let mut used=std::collections::BTreeSet::new();let mut completed=Vec::new();
-        for visual in &mut self.visuals{
-            let target=candidates.iter().copied().find(|i|!used.contains(i)&&self.agent_models.get(&self.sim.agents[*i].seed.id).map(String::as_str)==Some(visual.key.as_str()));
+        // Pick nearest eligible agents for each model, then preserve existing
+        // slots whenever those agents are still selected. Avoid animation
+        // resets merely because two NPCs exchange distance order.
+        let mut quotas=std::collections::BTreeMap::<String,usize>::new();
+        for v in &self.visuals{*quotas.entry(v.key.clone()).or_default()+=1;}
+        let mut chosen=std::collections::BTreeSet::new();
+        for i in candidates{
+            let Some(key)=self.agent_models.get(&self.sim.agents[i].seed.id)else{continue;};
+            if let Some(q)=quotas.get_mut(key){if *q>0{*q-=1;chosen.insert(i);}}
+        }
+        let mut targets=vec![None;self.visuals.len()];
+        for (slot,v) in self.visuals.iter().enumerate(){
+            if let Some(i)=chosen.iter().copied().find(|&i|self.sim.agents[i].seed.id==v.actor_id&&self.agent_models.get(&v.actor_id)==Some(&v.key)){
+                targets[slot]=Some(i);chosen.remove(&i);
+            }
+        }
+        for (slot,v) in self.visuals.iter().enumerate(){
+            if targets[slot].is_some(){continue;}
+            if let Some(i)=chosen.iter().copied().find(|&i|self.agent_models.get(&self.sim.agents[i].seed.id)==Some(&v.key)){
+                targets[slot]=Some(i);chosen.remove(&i);
+            }
+        }
+        let mut completed=Vec::new();
+        for (visual,target) in self.visuals.iter_mut().zip(targets){
             let Some(target)=target else{
                 visual.blend.reset();
                 for j in 0..visual.model.rest.len(){if let Some(m)=meshes.get_mut(visual.first+j){m.hidden=true;}}
                 continue;
             };
-            used.insert(target);
             if visual.agent!=target||visual.actor_id!=self.sim.agents[target].seed.id{visual.agent=target;visual.actor_id=self.sim.agents[target].seed.id;visual.elapsed=0.;visual.blend.reset();}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;visual.blend.base_clock=0.;}
@@ -196,7 +216,8 @@ impl LivePreview{
             let alpha=visual.blend.update(&sample,elapsed);
             // Do not skip uploads during the short transition.
             let far=xray_alife::distance(a.position,observer)>55.;
-            if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.,visual.elapsed,elapsed){continue;}
+            let channel_transition=visual.blend.channels.active()||matches!(&sample.key,ClipKey::Named(n,_) if visual.model.masks.contains_key(n));
+            if skip_far_pose(far,a.motion==Motion::Idle,!fresh&&alpha>=1.&&!channel_transition,visual.elapsed,elapsed){continue;}
             let underlying=fallback.and_then(|i|visual.model.clips[i].as_ref().filter(|c|c.valid()).map(|c|Sample{
                 key:ClipKey::Motion(i),frame:(visual.blend.base_clock.rem_euclid(c.seconds)/c.seconds)*c.len() as f32,wrap:true
             })).unwrap_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false});
@@ -207,6 +228,9 @@ impl LivePreview{
                     let had=visual.blend.channels.active();
                     visual.blend.channels.update(&visual.model,partial.then_some(&sample),elapsed);
                     if partial||had{
+                        // The independent mixer owns these transitions, not
+                        // the full-body crossfade. Avoid resurrecting a faded clip.
+                        visual.blend.source=None;
                         visual.blend.channels.pose(&visual.model,&underlying)?
                     }else{
                         let target=visual.model.bone_pose(&sample)?;
@@ -217,7 +241,7 @@ impl LivePreview{
                     let target=visual.model.bone_pose(&sample)?;
                     if let Some(source)=visual.blend.source.as_ref(){let origin=visual.model.layered_pose(source,&underlying)?;xray_game::skeleton::blend(&origin,&target,alpha)?}else{target}
                 };
-                if named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<if a.motion==Motion::Run{10.}else{18.}{
+                if named_key_is_locomotion(&sample)&&xray_alife::distance(a.position,observer)<(if a.motion==Motion::Run{10.}else{18.}){
                     ik::apply(rig,&mut pose,a.position,a.yaw,observer,world,a.motion,elapsed,&mut visual.blend.ik);
                 }else{visual.blend.ik=Default::default();}
                 rig.palette(&pose)

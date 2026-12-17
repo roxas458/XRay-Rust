@@ -112,7 +112,7 @@ impl Simulation{
     /// Queue a signal only for an active state's authored signal rule.
     /// No animation or patrol completion signals are fabricated.
     pub fn queue_signal(&mut self,id:u32,signal:&str)->bool{
-        if !valid_signal(signal){return false;}
+        if !valid_signal(signal)||self.exits.contains_key(&id){return false;}
         let Some(job)=self.job(id)else{return false;};
         let Some(active)=self.active_logic.get(&id)else{return false;};
         let Some(state)=self.logic.get(&(job.terrain,job.name.clone())).and_then(|s|s.states.get(&active.state))else{return false;};
@@ -156,6 +156,9 @@ impl Simulation{
             active.state=rule.target.clone();active.age=0.;active.epoch=active.epoch.wrapping_add(1);self.pending_signals.remove(&id);
             agent.patrol=scheme.states[&active.state].patrol.map(|p|(p,0));agent.route.clear();agent.cursor=0;agent.pause=0.;
         }
+        // Release completed exits and acquire new reservations immediately,
+        // rather than waiting for the next navigation simulation tick.
+        self.refresh_cover_owners();
     }
     pub fn logic_snapshot(&self)->SavedLogic{
         let mut rows=self.active_logic.iter().filter_map(|(id,a)|self.job(*id).map(|j|(*id,j.name.clone(),a.state.clone(),a.age))).collect::<Vec<_>>();
@@ -219,6 +222,7 @@ mod tests{
         assert!(s.register_exit(1,"animpoint_sit_normal_idle_1","animpoint_sit_normal_out_0",0.5));
         s.update_logic(0.25,|_|true);s.update_logic(0.25,|_|true);
         assert_eq!(s.active_scheme(1),Some("walker@start"));assert_eq!(s.cover_owner("point"),Some(1));
+        assert!(!s.queue_signal(1,"anim_end"));
         s.update_logic(0.25,|_|false);
         let rows=s.exit_snapshot();assert_eq!(rows[0].4,0.5);
         let logic=s.logic_snapshot();let nodes=s.saved_nodes();s.restore_nodes(&nodes).unwrap();s.restore_logic(&logic).unwrap();s.restore_exits(&rows).unwrap();

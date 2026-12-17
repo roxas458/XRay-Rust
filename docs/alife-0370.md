@@ -5,4 +5,5 @@
 - Additive local pose delta relative to an explicit reference is used for procedural corrections. Original authored additive/FX semantics remain unimplemented.
 - Running IK limited to nearby humanoids within 10 m, near-ground foot contacts, small corrections and reduced weights. No authored stance curves or physical foot locking.
 - RootMover clips with one root and valid net horizontal displacement supply nominal speed; locomotion cadence ratio clamped 0.65–1.5. Horizontal root drift removed from the visual pose only. A-Life owns world movement; no root-motion navigation or collisions yet.
-- Four new tests authored; not executed. No new dependencies or upstream code/assets copied. Manual Windows x64 workflow retained.
+- Stable visual-slot selection preserves channel clocks when nearby NPCs swap distance order. Active fades bypass idle LOD skipping; partial channels mix in place. Smart Terrain releases reservations at the logic transition and blocks movement/signals during pending exits.
+- Five new tests authored; not executed. No new dependencies or upstream code/assets copied. Manual Windows x64 workflow retained.

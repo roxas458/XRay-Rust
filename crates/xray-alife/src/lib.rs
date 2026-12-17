@@ -269,6 +269,7 @@ impl Simulation{
             let dt=if a.online{let dt=a.offline_time;a.offline_time=0.;dt}else if a.offline_time>=1.{let dt=a.offline_time;a.offline_time=0.;dt}else{continue;};
             a.pause=(a.pause-dt).max(0.);
             a.motion=Motion::Idle;
+            if self.exits.contains_key(&a.seed.id){continue;}
             if a.pause>0.||a.cursor>=a.route.len(){continue;}
             let remaining=self.nav.position(*a.route.last().unwrap()).map(|p|distance(p,a.position)).unwrap_or(0.);
             let speed=if remaining>25.{4.}else{1.5};

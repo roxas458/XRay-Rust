@@ -42,7 +42,13 @@ pub struct PoseLayer<'a>{pub pose:&'a [Joint],pub weight:f32,pub mask:Option<&'a
 pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>>{
     if base.is_empty()||base.len()>256||layers.len()>8{return None;}
     let mut result=base.to_vec();
-    for layer in layers{
+    for layer in layers{mix_layer(&mut result,layer)?;}
+    Some(result)
+}
+/// In-place validated override layer; useful when composing several channels.
+pub fn mix_layer(result:&mut [Joint],layer:&PoseLayer<'_>)->Option<()>{
+    if result.is_empty()||result.len()>256{return None;}
+    {
         if layer.pose.len()!=result.len()||!layer.weight.is_finite()||!(0.0..=1.0).contains(&layer.weight){return None;}
         if let Some(mask)=layer.mask{
             if mask.len()!=result.len()||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
@@ -52,7 +58,7 @@ pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>
             *joint=joint.mix(*target,w);
         }
     }
-    Some(result)
+    Some(())
 }
 /// Metadata retained from the original OMF definition. Rates are engine
 /// quantized blend coefficients; the preview uses them as bounded fade rates.

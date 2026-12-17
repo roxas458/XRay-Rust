@@ -1,7 +1,7 @@
 //! Bounded independent partial-pose channels. The base locomotion clock
 //! lives separately; each outgoing channel retains its own sample and fade.
 use super::{Model,Sample,ClipKey};
-use xray_game::skeleton::{Joint,PoseLayer,evaluate_layers};
+use xray_game::skeleton::{Joint,PoseLayer,mix_layer};
 #[derive(Clone)]
 struct Channel{sample:Sample,weight:f32}
 #[derive(Default)]
@@ -44,13 +44,32 @@ impl Mixer{
             let ClipKey::Named(name,_)=&c.sample.key else{continue;};
             let Some(mask)=model.masks.get(name)else{continue;};
             let Some(target)=model.bone_pose(&c.sample)else{continue;};
-            pose=evaluate_layers(&pose,&[PoseLayer{pose:&target,weight:c.weight,mask:Some(mask)}])?;
+            mix_layer(&mut pose,&PoseLayer{pose:&target,weight:c.weight,mask:Some(mask)})?;
         }Some(pose)
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn channels_overlap_and_retire_independently(){
+        use xray_game::skeleton::{BoneClip,Rig,MotionMeta};
+        use glam::{Mat4,Vec3};
+        let rig=Rig::new(vec![None,Some(0)],&[Mat4::IDENTITY.to_cols_array(),Mat4::from_translation(Vec3::Y).to_cols_array()],vec![]).unwrap();
+        let base=rig.bind_pose();
+        let make_clip=||super::super::Clip{frames:vec![],bones:Some(BoneClip{frames:vec![base.clone(),base.clone()]}),seconds:1.};
+        let model=Model{rest:vec![],clips:[None,None,None],named:[("a".into(),make_clip()),("b".into(),make_clip())].into_iter().collect(),rig:Some(rig),
+            masks:[("a".into(),vec![1.,0.]),("b".into(),vec![0.,1.])].into_iter().collect(),
+            metadata:[("a".into(),MotionMeta{accrue:2.,falloff:1.,..Default::default()}),("b".into(),MotionMeta{accrue:4.,falloff:8.,..Default::default()})].into_iter().collect()};
+        let a=Sample{key:ClipKey::Named("a".into(),0),frame:0.,wrap:true};let b=Sample{key:ClipKey::Named("b".into(),1),frame:0.,wrap:true};
+        let mut mixer=Mixer::default();mixer.update(&model,Some(&a),0.25);
+        mixer.update(&model,Some(&b),0.1);
+        assert_eq!(mixer.channels.len(),2);
+        assert!((mixer.channels[0].weight-0.4).abs()<0.0001);
+        assert!((mixer.channels[1].weight-0.4).abs()<0.0001);
+        assert!(mixer.channels[0].sample.frame>0.);
+        mixer.update(&model,None,0.25);assert_eq!(mixer.channels.len(),1);
+        mixer.update(&model,None,0.25);assert!(!mixer.active());
+    }
     #[test]fn independent_fade_rates_are_bounded(){
         assert_eq!(approach(0.,1.,2.,0.1),0.2);
         assert_eq!(approach(0.8,0.,4.,0.25),0.);
