@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.63.0 — OpenXRay Architecture & Systematic Rust Reimplementation (foundation)
+
+- Map upstream engine modules at a pinned reference revision; extract NPC lifecycle observations and ordered events from the renderer, reuse switch hysteresis, add bounded Lua event delivery and partial level.object_by_id lookup. Five new tests; not run. [Architecture plan](openxray-0630.md).
+
 ## 0.62.2 — Original Main Menu & HUD Fidelity (initial correction)
 
 - Accept four-component authored font coordinates, select native font sheets, use glyph alpha masks and authored menu text metrics, correct nested HUD clock positioning and allow bounded longer menu music. Includes the pending 0.62.1 NPC/profile/weather draft. Source changes only; build and tests pending.

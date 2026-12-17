@@ -90,3 +90,5 @@ mod clip_0554_tests{
     #[test]fn whole_body_idle_preferred(){let n=["head_idle_0","idle_0_idle_1","animpoint_sit_normal_idle_1","idle"].map(str::to_owned);assert_eq!(select_clip(&n,Motion::Idle),Some("idle_0_idle_1"));}
     #[test]fn reject_partial_and_special_idle(){let n=["head_idle_0","animpoint_sit_normal_idle_1","jump_idle","panic_stand_0"].map(str::to_owned);assert_eq!(select_clip(&n,Motion::Idle),None);}
 }
+
+pub mod lifecycle;

@@ -190,6 +190,14 @@ impl SessionVm{
             let state=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("invalid task state"))};
             c.story.set_task(&id,state).map_err(runtime)
         }).map_err(err)?).map_err(err)?;
+        // Original API name; only session-local imported NPC IDs are
+        // supported. This is not a full native 16-bit server object registry.
+        let level=lua.create_table().map_err(err)?;
+        let c=context.clone();level.set("object_by_id",lua.create_function(move |lua,id:u32|{
+            if !c.borrow().npcs.get(&id).is_some_and(|n|n.online){return Ok(None);}
+            Ok(Some(lua.create_userdata(GameObject{key:ObjectKey::Npc(id),context:c.clone()})?))
+        }).map_err(err)?).map_err(err)?;
+        lua.globals().set("level",level).map_err(err)?;
         lua.globals().set("xray",api).map_err(err)?;
         let db=lua.create_table().map_err(err)?;
         db.set("actor",lua.create_userdata(GameObject{key:ObjectKey::Actor,context:context.clone()}).map_err(err)?).map_err(err)?;
@@ -319,6 +327,12 @@ mod tests{
         assert!(vm.load_program(&program(b"xray.give_info('bad')"),&s,&r,&[],[0.;3]).is_err());
         let p=program(b"function start() end; function bad() xray.give_info('bad'); return true end");let mut vm=SessionVm::new().unwrap();
         vm.load_program(&p,&s,&r,&[],[0.;3]).unwrap();assert!(vm.predicate("intro.bad",&s,&r,&[],[0.;3]).is_err());assert!(!s.has("bad"));
+    }
+    #[test]fn level_and_alife_lookup_contract(){
+        let p=program(b"function start() end; function allowed() return level.object_by_id(7)~=nil and level.object_by_id(8)==nil and alife():object(8)~=nil and level.object_by_id(9)==nil end");
+        let n=[Npc{id:7,section:"npc".into(),position:[0.;3],online:true,identity:None,scheme:None,state_age:None},Npc{id:8,section:"npc".into(),position:[0.;3],online:false,identity:None,scheme:None,state_age:None}];
+        let r=Runtime::default();let s=Story::default();let mut v=SessionVm::new().unwrap();
+        v.load_program(&p,&s,&r,&n,[0.;3]).unwrap();assert!(v.predicate("intro.allowed",&s,&r,&n,[0.;3]).unwrap());
     }
     #[test]fn ordered_modules_and_object_lookup(){
         let p=Program{modules:vec![Source{name:"helper".into(),bytes:b"return {ok=function() return true end}".to_vec()},Source{name:"intro".into(),bytes:b"function start() assert(helper.ok()); local o=xray.story_object(42); assert(o and o.name=='npc'); assert(xray.story_object(43)==nil); xray.give_task('first') end".to_vec()}],entry:"intro.start".into()};

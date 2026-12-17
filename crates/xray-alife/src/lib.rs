@@ -189,6 +189,9 @@ impl Simulation{
         }).collect::<Vec<_>>();
         homes.into_iter().filter(|&(id,node)|self.assign_terrain(id,node)).count()
     }
+    pub fn lifecycle_observations(&self)->impl Iterator<Item=xray_game::lifecycle::Observation>+'_ {
+        self.agents.iter().map(|a|xray_game::lifecycle::Observation{id:a.seed.id,online:a.online,job_arrived:self.job_arrived(a.seed.id),scheme:self.active_scheme(a.seed.id).map(str::to_owned)})
+    }
     pub fn assigned_terrain(&self,id:u32)->Option<u32>{self.assigned.get(&id).copied()}
     pub fn job(&self,id:u32)->Option<&Job>{self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))}
     pub fn job_arrived(&self,id:u32)->bool{
@@ -353,13 +356,13 @@ impl Simulation{
         // All visibility states are decided before the sequential movement
         // pass, so an entering NPC participates in the same tick.
         let mut entering=self.agents.iter().enumerate().filter_map(|(i,a)|{
-            let d=distance(a.position,observer);(!a.online&&d<=80.).then_some((i,d))
+            let d=distance(a.position,observer);(!a.online&&xray_game::lifecycle::wants_online(false,d,80.,100.)).then_some((i,d))
         }).collect::<Vec<_>>();
         entering.sort_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
         // Avoid registering a whole smart-terrain population in a single
         // expensive physics tick. Graph-only simulation retains old semantics.
         if crowd_enabled{entering.truncate(4);}
-        for a in &mut self.agents{if a.online&&distance(a.position,observer)>100.{a.online=false;}}
+        for a in &mut self.agents{if a.online&&!xray_game::lifecycle::wants_online(true,distance(a.position,observer),80.,100.){a.online=false;}}
         for (i,_) in entering{
             // Do not replay offline movement debt in the online physics world.
             let a=&mut self.agents[i];a.online=true;a.offline_time=0.;a.blocked_time=0.;a.avoid=None;
