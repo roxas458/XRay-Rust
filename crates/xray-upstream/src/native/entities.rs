@@ -149,7 +149,7 @@ impl Installation{
         let motions=VisualMotions::of(&ogf).ok_or("model has no skeleton")?;
         let deps=VisualDependencies::resolve(&package.description,&self.search);
         let bones=&package.description.bones;
-        if bones.len()!=motions.bones.len()||bones.iter().zip(&motions.bones).any(|(a,b)|!a.name.eq_ignore_ascii_case(&b.name)){return Err("bone order mismatch".into());}
+        if bones.is_empty()||bones.len()>256||bones.len()!=motions.bones.len()||bones.iter().zip(&motions.bones).any(|(a,b)|!a.name.eq_ignore_ascii_case(&b.name)){return Err("bone order mismatch".into());}
         let parents=bones.iter().map(|b|b.parent_index.map(|i|i as usize)).collect();
         let binds=bones.iter().map(|b|b.bind_transform.as_ref().map(VisualTransform::to_matrix).ok_or("missing bind transform")).collect::<Result<Vec<_>,_>>()?;
         let mut skins=Vec::new();let mut skinned=false;
@@ -159,7 +159,7 @@ impl Installation{
                 let indices=section(&package,s.indices)?;
                 let weights=floats(&package,s.weights)?;
                 let count=g.vertex_count as usize;
-                if indices.len()!=count*8||weights.len()!=count*4{return Err("skin size mismatch".into());}
+                if count>100_000||indices.len()!=count*8||weights.len()!=count*4{return Err("skin size mismatch".into());}
                 let links=indices.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]])).collect::<Vec<_>>();
                 let influences=links.chunks_exact(4).zip(weights.chunks_exact(4)).map(|(i,w)|Influence{indices:i.try_into().unwrap(),weights:w.try_into().unwrap()}).collect();
                 skins.push(Some(influences));skinned=true;

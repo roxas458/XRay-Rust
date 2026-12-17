@@ -6,6 +6,11 @@ pub struct Joint{rotation:Quat,translation:Vec3}
 impl Joint{
     fn from_matrix(m:Mat4)->Option<Self>{
         if !m.is_finite()||m.determinant()<0.5||m.determinant()>1.5{return None;}
+        // Reject shear and projective matrices before decomposing. XRF
+        // motion keys are rigid transforms, not arbitrary affine matrices.
+        let x=m.x_axis.truncate();let y=m.y_axis.truncate();let z=m.z_axis.truncate();
+        if x.dot(y).abs()>0.02||x.dot(z).abs()>0.02||y.dot(z).abs()>0.02||
+            m.x_axis.w.abs()>0.001||m.y_axis.w.abs()>0.001||m.z_axis.w.abs()>0.001||(m.w_axis.w-1.).abs()>0.001{return None;}
         let (scale,rotation,translation)=m.to_scale_rotation_translation();
         if !rotation.is_finite()||!translation.is_finite()||(scale-Vec3::ONE).abs().max_element()>0.02{return None;}
         Some(Self{rotation:rotation.normalize(),translation})
@@ -95,6 +100,16 @@ mod tests{
         let mixed=blend(&r.bind_pose(),&target,0.5).unwrap();
         let p=r.palette(&mixed).unwrap();let pos=Vec3::from_array(r.skin_vertex(0,0,[1.,0.,0.],&p));
         assert!((pos.length()-1.).abs()<0.0001);assert!((pos.x-pos.y).abs()<0.0001);
+    }
+    #[test]fn weighted_skin_and_unlinked_vertex(){
+        let r=Rig::new(vec![None,None],&[Mat4::IDENTITY.to_cols_array();2],vec![Some(vec![
+            Influence{indices:[0,1,0,0],weights:[0.25,0.75,0.,0.]},
+            Influence{indices:[0;4],weights:[0.;4]}
+        ])]).unwrap();
+        let pose=r.local_pose(&[Mat4::from_translation(Vec3::X).to_cols_array(),Mat4::from_translation(Vec3::Y).to_cols_array()]).unwrap();
+        let p=r.palette(&pose).unwrap();
+        assert_eq!(r.skin_vertex(0,0,[0.;3],&p),[0.25,0.75,0.]);
+        assert_eq!(r.skin_vertex(0,1,[1.,2.,3.],&p),[1.,2.,3.]);
     }
     #[test]fn cyclic_and_bad_weights_rejected(){
         let m=[Mat4::IDENTITY.to_cols_array();2];assert!(Rig::new(vec![Some(1),Some(0)],&m,vec![]).is_err());

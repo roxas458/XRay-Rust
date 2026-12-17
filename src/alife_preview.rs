@@ -20,7 +20,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     preferred.extend(duplicates);
     let mut visuals=Vec::new();let mut models=BTreeMap::<String,Option<(Arc<Vec<PreviewMesh>>,Arc<Model>)>>::new();
     let mut textures=BTreeMap::new();let mut texture_bytes=0;let mut frame_bytes=0usize;let mut geometry_bytes=0usize;
-    let mut missing_visual=0;let mut missing_model=0;let mut baked_clips=0;
+    let mut missing_visual=0;let mut missing_model=0;let mut baked_clips=0;let mut skeletal_models=0;let mut skeletal_clips=0;let mut legacy_models=0;let mut rig_bytes=0usize;
     for index in preferred{if visuals.len()>=24{break;}
         let a=&sim.agents[index];
         let reference=a.seed.visual.as_deref().or(fallback);
@@ -36,7 +36,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
                 let requested=["auto-idle","auto-walk","auto-run"].into_iter().map(str::to_owned).chain(names.iter().take(16).cloned()).collect::<Vec<_>>();
                 if let Ok(asset)=install.skeletal_model(&path,&requested,(32usize*1024*1024).saturating_sub(frame_bytes)){
-                    frame_bytes+=asset.bytes;
+                    frame_bytes+=asset.bytes;rig_bytes+=asset.rig.bytes();skeletal_models+=1;skeletal_clips+=asset.clips.len();
                     for (key,(bones,seconds)) in asset.clips{baked_clips+=1;let clip=Clip{frames:Vec::new(),bones:Some(bones),seconds};match key.as_str(){"auto-idle"=>clips[0]=Some(clip),"auto-walk"=>clips[1]=Some(clip),"auto-run"=>clips[2]=Some(clip),_=>{named.insert(key,clip);}}}
                     return Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:Some(asset.rig)})));
                 }
@@ -57,6 +57,7 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                     if frame_bytes+bytes>32*1024*1024{continue;}
                     frame_bytes+=bytes;baked_clips+=1;named.insert(name,Clip{frames:animation.frames,bones:None,seconds:animation.seconds});
                 }
+                legacy_models+=1;
                 Some((Arc::new(parts),Arc::new(Model{rest,clips,named,rig:None})))
             })();
             models.insert(path.clone(),value);
@@ -73,5 +74,6 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     // Initialise the visibility states before starting the renderer.
     sim.advance(0.1,observer);
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
+    println!("XRAY_SKELETAL: models={skeletal_models}; bone_clips={skeletal_clips}; legacy_models={legacy_models}; rig_bytes={rig_bytes}; retained_animation_bytes={frame_bytes}");
     Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default()})
 }
