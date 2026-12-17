@@ -3,19 +3,24 @@ use egui::{Color32,RichText};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty,Loading}
 #[derive(Clone,Debug)]
-pub enum Action{Save(usize),Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
+pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Choose(String),StartDialogue,Quit}
 pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>}
 pub struct Model{pub tasks:Vec<(String,String)>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub choices:Vec<(String,String)>,pub can_talk:bool}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pda_tab:u8,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,pda_tab:0,loading:(0.,String::new())}}}
+pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,selected:Option<u32>,pub slot:usize,drag:Option<u32>,order:Vec<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub save_name:String,pub overwrite:Option<usize>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pda_tab:u8,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,graphics:Default::default(),options_tab:0,save_name:String::new(),overwrite:None,saved_settings:None,pda_tab:0,loading:(0.,String::new())}}}
 impl Panels{
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
-    pub fn escape(&mut self){self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
-    pub fn open_save(&mut self,load:bool){self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
+    pub fn escape(&mut self){if self.screen==Screen::Settings{self.cancel_settings();return;}self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}
+    pub fn open_save(&mut self,load:bool){self.save_name.clear();self.overwrite=None;self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
     pub fn open_difficulty(&mut self){self.back=self.screen;self.screen=Screen::Difficulty;}
-    pub fn open_settings(&mut self){self.back=self.screen;self.screen=Screen::Settings;}
+    pub fn open_settings(&mut self){self.saved_settings=Some((self.settings.clone(),self.graphics.clone()));self.back=self.screen;self.screen=Screen::Settings;}
+    pub fn cancel_settings(&mut self){if let Some((s,g))=self.saved_settings.take(){self.settings=s;self.graphics=g;}self.screen=self.back;}
+    pub fn accept_settings(&mut self){self.saved_settings=None;self.screen=self.back;}
+    pub fn close_dialog(&mut self){self.overwrite=None;self.screen=self.back;}
+    pub fn request_save(&mut self,occupied:bool)->Option<Action>{if occupied&&self.overwrite!=Some(self.slot){self.overwrite=Some(self.slot);return None;}self.overwrite=None;Some(Action::SaveNamed(self.slot,self.save_name.clone()))}
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
+        if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Loading{
             egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
@@ -66,17 +71,15 @@ impl Panels{
                     if ui.button(tr("Load save","Загрузить сохранение")).clicked(){self.open_save(true);}
                     if !main&&ui.button(tr("Inventory","Инвентарь")).clicked(){self.screen=Screen::Inventory;}
                     if !main&&ui.add_enabled(m.can_talk,egui::Button::new(tr("Dialogue preview","Диалог (прототип)"))).clicked(){self.screen=Screen::Dialogue;a.push(Action::StartDialogue);}
-                    if ui.button(tr("Settings","Настройки")).clicked(){self.back=self.screen;self.screen=Screen::Settings;}
+                    if ui.button(tr("Settings","Настройки")).clicked(){self.open_settings();}
                     if ui.button(tr("Exit","Выход")).clicked(){a.push(Action::Quit);}
                 },
                 Screen::Settings=>{
-                    ui.heading(tr("Settings","Настройки"));
-                    ui.horizontal(|ui|{ui.selectable_value(&mut self.settings.language,Language::Russian,"Русский");ui.selectable_value(&mut self.settings.language,Language::English,"English");});
-                    ui.checkbox(&mut self.settings.vsync,tr("Vertical synchronization","Вертикальная синхронизация"));
-                    ui.add(egui::Slider::new(&mut self.settings.volume,0.0..=1.).text(tr("Sound volume","Громкость звука")));
-                    ui.add(egui::Slider::new(&mut self.settings.sensitivity,0.2..=3.).text(tr("Mouse sensitivity","Чувствительность мыши")));
-                    ui.label(tr("WASD / Shift / Ctrl / Space · RMB look · E door · F pickup · G drop · I inventory · Escape pause","WASD / Shift / Ctrl / Space · ПКМ обзор · E дверь · F подобрать · G бросить · I инвентарь · Esc пауза"));
-                    if ui.button(tr("Back","Назад")).clicked(){self.screen=self.back;}
+                    self.settings_controls(ui);
+                    ui.horizontal(|ui|{
+                        if ui.button(tr("Apply","Применить")).clicked(){self.accept_settings();a.push(Action::ApplySettings);}
+                        if ui.button(tr("Cancel","Отмена")).clicked(){self.cancel_settings();}
+                    });
                 },
                 Screen::Inventory=>{
                     ui.heading(tr("Inventory","Инвентарь"));ui.label(format!("{:.2}/{:.2} kg · {} RU",m.weight,m.capacity,m.money));
@@ -166,7 +169,8 @@ impl Panels{
                     ui.heading(if load{tr("Load game","Загрузка игры")}else{tr("Save game","Сохранение игры")});
                     for (slot,label) in m.save_labels.iter().enumerate(){ui.selectable_value(&mut self.slot,slot,format!("{} · {}",slot+1,label.as_deref().unwrap_or(tr("Empty slot","Пустой слот"))));}
                     let occupied=m.save_labels.get(self.slot).is_some_and(Option::is_some);
-                    if ui.add_enabled(!load||occupied,egui::Button::new(if load{tr("Load","Загрузить")}else{tr("Confirm save / overwrite","Сохранить / перезаписать")})).clicked(){a.push(if load{Action::Load(self.slot)}else{Action::Save(self.slot)});}
+                    if !load{ui.text_edit_singleline(&mut self.save_name);}
+                    if ui.add_enabled(!load||occupied,egui::Button::new(if load{tr("Load","Загрузить")}else if self.overwrite==Some(self.slot){tr("Confirm overwrite","Подтвердить перезапись")}else{tr("Save","Сохранить")})).clicked(){if load{a.push(Action::Load(self.slot));}else if let Some(action)=self.request_save(occupied){a.push(action);}}
                     if ui.button(tr("Cancel","Отмена")).clicked(){self.screen=self.back;}
                 },Screen::Difficulty=>{
                     ui.heading(tr("Difficulty","Сложность"));
@@ -179,5 +183,30 @@ impl Panels{
             ui.add_space(12.);ui.label(&self.status);
             ui.label(format!("{}: {}",tr("Simulated NPCs","NPC в симуляции"),m.npcs));
         });a
+    }
+}
+
+impl Panels{
+    pub fn settings_controls(&mut self,ui:&mut egui::Ui){
+        let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        ui.horizontal_wrapped(|ui|{for (id,en,ru) in [(0,"Video","Видео"),(1,"Sound","Звук"),(2,"Game","Игра"),(3,"Controls","Управление")]{ui.selectable_value(&mut self.options_tab,id,tr(en,ru));}});
+        self.settings_tab(ui);
+    }
+    pub fn settings_tab(&mut self,ui:&mut egui::Ui){
+        let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        match self.options_tab{
+            0=>{
+                ui.checkbox(&mut self.settings.vsync,tr("VSync","Вертикальная синхронизация"));
+                egui::ComboBox::from_id_source("resolution").selected_text(self.graphics.resolution.label()).show_ui(ui,|ui|{for r in crate::preferences::Resolution::ALL{ui.selectable_value(&mut self.graphics.resolution,r,r.label());}});
+                ui.checkbox(&mut self.graphics.fullscreen,tr("Borderless fullscreen","Полноэкранный режим"));
+                egui::ComboBox::from_id_source("renderer").selected_text(self.graphics.renderer.label()).show_ui(ui,|ui|{for r in crate::preferences::Renderer::ALL{ui.selectable_value(&mut self.graphics.renderer,r,r.label());}});
+                if self.graphics.renderer==crate::preferences::Renderer::Forward{ui.label(tr("Experimental effects require Deferred.","Для экспериментальных эффектов выберите Deferred."));}
+                else{for (i,(_,en,ru)) in crate::preferences::EFFECTS.iter().enumerate(){ui.checkbox(&mut self.graphics.effects[i],tr(en,ru));}}
+                ui.label(tr("Renderer changes apply on next scene creation or restart.","Графический режим применяется при следующем запуске сцены или перезапуске."));
+            },
+            1=>{ui.add(egui::Slider::new(&mut self.settings.volume,0.0..=1.).text(tr("Sound volume","Громкость звука")));},
+            2=>{ui.horizontal(|ui|{ui.selectable_value(&mut self.settings.language,Language::Russian,"Русский");ui.selectable_value(&mut self.settings.language,Language::English,"English");});},
+            _=>{ui.add(egui::Slider::new(&mut self.settings.sensitivity,0.2..=3.).text(tr("Mouse sensitivity","Чувствительность мыши")));ui.label(tr("WASD / Shift / Ctrl / Space · RMB look · E door · F pickup · G drop · I inventory · Escape pause","WASD / Shift / Ctrl / Space · ПКМ обзор · E дверь · F подобрать · G бросить · I инвентарь · Esc пауза"));}
+        }
     }
 }

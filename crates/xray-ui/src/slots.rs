@@ -26,3 +26,30 @@ mod latest_tests{
     use super::*;
     #[test]fn no_valid_slots(){assert_eq!(latest(Path::new("unused.xrsave"),|_|false),None);}
 }
+
+pub fn name(base:&Path,slot:usize)->Option<String>{
+    use std::io::Read;
+    let p=path(base,slot).ok()?.with_extension("xrname");
+    let mut bytes=Vec::new();std::fs::File::open(p).ok()?.take(513).read_to_end(&mut bytes).ok()?;
+    if bytes.len()>512{return None;}let n=String::from_utf8(bytes).ok()?;valid_name(&n).then_some(n)
+}
+pub fn valid_name(name:&str)->bool{!name.trim().is_empty()&&name.chars().count()<=64&&!name.chars().any(char::is_control)}
+pub fn set_name(base:&Path,slot:usize,name:&str)->Result<(),String>{
+    let p=path(base,slot)?.with_extension("xrname");let n=name.trim();
+    if n.is_empty(){if p.exists(){std::fs::remove_file(p).map_err(|e|e.to_string())?;}return Ok(());}
+    if !valid_name(n){return Err("invalid save name (1–64 characters)".into());}
+    crate::preferences::write_bytes(&p,n.as_bytes())
+}
+pub const THUMB_SIDE:usize=128;
+pub fn thumbnail_path(base:&Path,slot:usize)->Result<PathBuf,String>{Ok(path(base,slot)?.with_extension("xrthumb"))}
+pub fn thumbnail(base:&Path,slot:usize)->Option<Vec<u8>>{
+    use std::io::Read;
+    let mut b=Vec::new();std::fs::File::open(thumbnail_path(base,slot).ok()?).ok()?.take((THUMB_SIDE*THUMB_SIDE*4+1) as u64).read_to_end(&mut b).ok()?;
+    (b.len()==THUMB_SIDE*THUMB_SIDE*4).then_some(b)
+}
+pub fn set_thumbnail(base:&Path,slot:usize,b:&[u8])->Result<(),String>{
+    if b.len()!=THUMB_SIDE*THUMB_SIDE*4{return Err("invalid thumbnail size".into());}
+    crate::preferences::write_bytes(&thumbnail_path(base,slot)?,b)
+}
+#[cfg(test)]
+mod metadata_tests{use super::*;#[test]fn valid_display_names(){assert!(valid_name("Затон — утро"));assert!(!valid_name("bad\nname"));assert!(!valid_name(&"a".repeat(65)));}}
