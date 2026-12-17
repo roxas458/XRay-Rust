@@ -155,7 +155,7 @@ impl Skin{
         if let Some((tex,uv))=self.sprite_image(key){painter.image(tex.id(),rect,uv,Color32::WHITE);true}else{false}
     }
     fn draw_strip(&self,painter:&egui::Painter,base:&str,rect:egui::Rect)->bool{
-        let keys=[format!("{base}_l"),format!("{base}_b"),format!("{base}_r")];
+        let keys=[format!("{base}_b"),format!("{base}_back"),format!("{base}_e")];
         let parts=keys.iter().map(|key|self.catalog.sprites.get(key).and_then(|s|s.rect).zip(self.sprite_image(key))).collect::<Option<Vec<_>>>();
         if let Some(parts)=parts{
             let l=parts[0].0;let r=parts[2].0;

@@ -1,5 +1,5 @@
 //! Mount the retail UI from the user's existing game, never from bundled assets.
-use xray_rust::{render::{Texture,gpu::ui::RetailAssets},ui::retail::{Catalog,expand,parse_atlas,parse_layout},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
+use xray_rust::{render::{Texture,gpu::ui::RetailAssets},ui::retail::{Catalog,expand,parse_atlas,parse_layout_with_colors},upstream::native::{Installation,decode_texture,MAX_RESOURCE}};
 use std::collections::BTreeMap;
 pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)->RetailAssets{
     let paths=install.ui_paths();
@@ -18,12 +18,14 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
+    let colors=expand("configs\\ui\\color_defs.xml",&mut |p|install.ui_source(p)).and_then(|s|xray_rust::ui::retail::parse_color_defs(&s)).unwrap_or_default();
+    println!("XRAY_UI_COLOR_DEFS: {}",colors.len());
     let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","zone_map","zone_map_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_save_dlg_16","ui_mm_load_dlg","ui_mm_load_dlg_16","pda","pda_16","pda_wnd","pda_wnd_16","pda_tasks","pda_tasks_16","pda_map","pda_map_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16","ui_mm_loading","ui_mm_loading_16","loading","loading_16","load_screen","load_screen_16"];
     for name in names{
         if menu_only&&!name.starts_with("ui_mm")&&!name.contains("loading")&&!name.contains("load_screen")&&!name.starts_with("ui_cursor"){continue;}
         let p=format!("configs\\ui\\{name}.xml");
         if !paths.iter().any(|v|norm(v)==p){continue;}
-        match expand(&p,&mut |p|install.ui_source(p)).and_then(|s|parse_layout(&p,&s)){
+        match expand(&p,&mut |p|install.ui_source(p)).and_then(|s|parse_layout_with_colors(&p,&s,&colors)){
             Ok(layout)=>{if name.starts_with("ui_mm_main")&&catalog.menu_sounds.is_empty(){if let Ok(source)=expand(&p,&mut |p|install.ui_source(p)){if let Ok((music,click))=xray_rust::ui::retail::menu_audio(&source){catalog.menu_sounds=music;catalog.click_sound=click;}}}if name.starts_with("actor_menu"){if let Ok(source)=expand(&p,&mut |p|install.ui_source(p)){if let Ok(sounds)=xray_rust::ui::retail::action_sounds(&source){for (k,v) in sounds{catalog.action_sounds.entry(k).or_insert(v);}}}}println!("XRAY_UI_LAYOUT: {name}; pictures={}; anchors={}; pages={}",layout.pictures.len(),layout.anchors.len(),layout.pages.len());catalog.layouts.insert(name.to_owned(),layout);},
             Err(e)=>{failed+=1;println!("XRAY_UI_SKIP: {p}: {e}");}
         }

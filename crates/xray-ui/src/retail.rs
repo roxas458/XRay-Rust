@@ -122,7 +122,13 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
     }
     Ok(out)
 }
-pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
+pub fn parse_color_defs(text:&str)->Result<BTreeMap<String,[u8;4]>,String>{
+    let source=wrapped(text)?;let doc=Document::parse(&source).map_err(|e|e.to_string())?;
+    Ok(doc.descendants().filter(|n|n.has_tag_name("color")).take(1024).filter_map(|n|Some((n.attribute("name")?.to_owned(),xml_color(n)?))).collect())
+}
+pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{parse_layout_with_colors(source,text,&BTreeMap::new())}
+pub fn parse_layout_with_colors(source:&str,text:&str,colors:&BTreeMap<String,[u8;4]>)->Result<Layout,String>{
+    let color=|n:Node<'_,'_>|xml_color(n).or_else(||n.attribute("color").and_then(|k|colors.get(k)).copied());
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
     let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),text_styles:BTreeMap::new(),text_colors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
     let mut ids=BTreeMap::new();
@@ -152,11 +158,11 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
                 use crate::retail_draw::{TextStyle,TextAlign};
                 let font=t.attribute("font").map(str::to_owned);
                 let align=match t.attribute("align"){Some("r"|"right")=>TextAlign::Right,Some("c"|"center")=>TextAlign::Center,_=>TextAlign::Left};
-                let style=TextStyle{font,color:xml_color(t),align,caption:t.text().map(str::trim).filter(|v|!v.is_empty()).map(str::to_owned)};
+                let style=TextStyle{font,color:color(t),align,caption:t.text().map(str::trim).filter(|v|!v.is_empty()).map(str::to_owned)};
                 l.text_styles.entry(name.clone()).or_insert(style);
             }
-            if let Some(colors)=n.children().find(|c|c.has_tag_name("text_color")){
-                for c in colors.children().filter(Node::is_element){if let Some(color)=xml_color(c){l.text_colors.entry(name.clone()).or_default().insert(c.tag_name().name().to_owned(),color);}}
+            if let Some(states)=n.children().find(|c|c.has_tag_name("text_color")){
+                for c in states.children().filter(Node::is_element){if let Some(color)=color(c){l.text_colors.entry(name.clone()).or_default().insert(c.tag_name().name().to_owned(),color);}}
             }
             if tag.starts_with("dragdrop_")||n.attribute("cols_num").is_some(){let cols=attr(n,"cols_num").unwrap_or(8.).clamp(1.,16.) as usize;let rows=attr(n,"rows_num").unwrap_or(8.).clamp(1.,64.) as usize;l.grids.entry(name.clone()).or_insert(GridSpec{rect:r,cols,rows,cell:attr(n,"cell_width").zip(attr(n,"cell_height")).filter(|(w,h)|*w>=4.&&*w<=256.&&*h>=4.&&*h<=256.).map(|(w,h)|[w,h])});}
             if let Some(slot)=n.attribute("slot_id").or_else(||n.attribute("slot")).and_then(|v|v.parse::<u16>().ok()){
@@ -178,7 +184,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
                 Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
             }).take(40).collect::<Vec<_>>();
-            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned),color:xml_color(n)});}
+            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned),color:color(n)});}
         }
     }
     Ok(l)
@@ -670,4 +676,10 @@ mod draw_0552_tests{
 mod grid_0552_tests{
     use super::*;
     #[test]fn authored_cell_dimensions(){let l=parse_layout("actor_menu","<dragdrop_bag width='308' height='590' cols_num='7' rows_num='14' cell_width='41' cell_height='41'/>").unwrap();assert_eq!(l.grids["dragdrop_bag"].cell,Some([41.,41.]));}
+}
+
+#[cfg(test)]
+mod color_0552_tests{
+    use super::*;
+    #[test]fn named_menu_color(){let colors=parse_color_defs("<colors><color name='menu' r='11' g='22' b='33'/></colors>").unwrap();let l=parse_layout_with_colors("menu","<menu_main color='menu'><btn name='btn_new_game' caption='new'/></menu_main>",&colors).unwrap();assert_eq!(l.page_styles["menu_main"].color,Some([11,22,33,255]));}
 }
