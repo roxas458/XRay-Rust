@@ -16,6 +16,14 @@ pub fn decode_pair(main:&Texture,correction:&Texture)->Result<Texture,String>{
     }
     Ok(Texture{width:main.width,height:main.height,rgba})
 }
+/// The retail correction texture's alpha stores height, independently of
+/// the RGB normal correction. Retain it as linear data, not sRGB.
+pub fn decode_height(companion:&Texture)->Result<Texture,String>{
+    companion.validate()?;
+    let mut rgba=Vec::with_capacity(companion.rgba.len());
+    for p in companion.rgba.chunks_exact(4){rgba.extend_from_slice(&[p[3],p[3],p[3],255]);}
+    Ok(Texture{width:companion.width,height:companion.height,rgba})
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -24,5 +32,6 @@ mod tests{
         let t=decode_pair(&pixel([80,255,127,127]),&pixel([128,128,128,0])).unwrap();
         assert_eq!(t.rgba,vec![128,128,255,80]);
     }
+    #[test]fn height_uses_companion_alpha(){assert_eq!(decode_height(&pixel([10,20,30,140])).unwrap().rgba,vec![140,140,140,255]);}
     #[test]fn rejects_mismatched_pair(){assert!(decode_pair(&pixel([0;4]),&Texture{width:2,height:1,rgba:vec![0;8]}).is_err());}
 }

@@ -18,7 +18,7 @@ pub struct WorldStats {
 #[derive(Clone,Debug)]
 pub struct Surface {
     pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
-    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
+    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
 pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>> }
 pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
@@ -99,13 +99,14 @@ impl Installation {
                 let terrain=desc.terrain.is_some() || key.1.first().is_some_and(|s|s.replace('\\',"/").to_ascii_lowercase().starts_with("terrain/"));
                 let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask));
                 let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)));
+                let parallax=desc.bump.as_ref().is_some_and(|b|matches!(b.mode,xrf_material::XrayBumpMode::Parallax));
                 let bump=desc.bump.as_ref().and_then(|b|Some((locate(&b.bump.reference)?,locate(&b.companion.reference)?)));
                 let detail=desc.detail.as_ref().and_then(|d|{if !d.scale.is_finite()||!(0.1..=128.).contains(&d.scale){return None;}Some((locate(&d.reference)?,d.scale))});
                 let name=key.1.first().cloned().unwrap_or_default();
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;
                 let emission=desc.emission.map_or(0,|e|if e.get_light()>1.{2}else{1});
-                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
+                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,parallax,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
                 cache.insert(key,id);id
             };
             if surfaces[surface].mode==3{stats.invisible+=1;continue;}

@@ -31,6 +31,7 @@ fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
 @group(1) @binding(2) var<uniform> material: MaterialParams;
 @group(1) @binding(3) var normal_tex:texture_2d<f32>;
 @group(1) @binding(4) var detail_tex:texture_2d<f32>;
+@group(1) @binding(5) var height_tex:texture_2d<f32>;
 struct ShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
 @group(2) @binding(0) var<uniform> shadow:ShadowParams;
 @group(2) @binding(1) var shadow_depth:texture_depth_2d;
@@ -75,17 +76,28 @@ fn sample_surface(v:Out)->SurfaceSample {
     let uy=dpdy(v.uv);
     let n=cross(dx,dy);
     var normal=n/max(length(n),0.000001);
-    var texel=textureSample(color_tex,color_sampler,v.uv);
+    let det=ux.x*uy.y-ux.y*uy.x;
+    var uv=v.uv;
+    if material.surface.w>0.5 && material.values.x==0.0 && v.depth<20.0 && abs(det)>0.00000001 && length(n)>0.000001 {
+        let t=(dx*uy.y-dy*ux.y)/det;let b=(dy*ux.x-dx*uy.x)/det;
+        let tangent=t/max(length(t),0.000001);
+        let bitangent=b-tangent*dot(tangent,b);let bit=bitangent/max(length(bitangent),0.000001);
+        let view=atmosphere.eye.xyz-v.world_pos;let eye=view/max(length(view),0.000001);
+        let height=textureSampleGrad(height_tex,color_sampler,uv,ux,uy).r;
+        let offset=vec2<f32>(dot(eye,tangent),dot(eye,bit))*(height-0.5)*0.02/max(abs(dot(eye,normal)),0.3);
+        uv+=clamp(offset,vec2<f32>(-0.025),vec2<f32>(0.025))*(1.0-smoothstep(8.0,20.0,v.depth));
+    }
+    var texel=textureSampleGrad(color_tex,color_sampler,uv,ux,uy);
     let scale=material.surface.z;
     if scale>0.0 && v.depth<55.0 {
-        let detail=textureSampleGrad(detail_tex,color_sampler,v.uv*scale,ux*scale,uy*scale).rgb;
-        let fade=(1.0-smoothstep(15.0,55.0,v.depth))*0.65;
+        let detail=textureSampleGrad(detail_tex,color_sampler,uv*scale,ux*scale,uy*scale).rgb;
+        let footprint=max(length(ux*scale),length(uy*scale));
+        let fade=(1.0-smoothstep(15.0,55.0,v.depth))*(1.0-smoothstep(0.08,0.25,footprint))*0.65;
         texel=vec4<f32>(texel.rgb*mix(vec3<f32>(1.0),clamp(detail*2.0,vec3<f32>(0.3),vec3<f32>(1.8)),fade),texel.a);
     }
     var gloss=0.0;
-    let det=ux.x*uy.y-ux.y*uy.x;
     if material.surface.x>0.5 && v.depth<90.0 && abs(det)>0.00000001 && length(n)>0.000001 {
-        let map=textureSampleGrad(normal_tex,color_sampler,v.uv,ux,uy);
+        let map=textureSampleGrad(normal_tex,color_sampler,uv,ux,uy);
         let t=(dx*uy.y-dy*ux.y)/det;
         let b=(dy*ux.x-dx*uy.x)/det;
         let tangent=t/max(length(t),0.000001);
@@ -186,7 +198,7 @@ struct ResolveCamera { inverse_vp:mat4x4<f32>, vp:mat4x4<f32>, }
     let coord=vec2<i32>(pixel.xy);
     let z=textureLoad(g_depth,coord,0);
     if z>=1.0 {discard;}
-    let size=vec2<f32>(textureDimensions(g_albedo));
+    let size=vec2<f32>(textureDimensions(g_albedo,0));
     let ndc=vec2<f32>(pixel.x/size.x*2.0-1.0,1.0-pixel.y/size.y*2.0);
     let p=resolve_camera.inverse_vp*vec4<f32>(ndc,z,1.0);
     if abs(p.w)<0.0000001 {discard;}

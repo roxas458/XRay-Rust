@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default()};
+            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -554,6 +554,22 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_BUMP: surfaces={}; unique_pairs={}; bytes={used}; budget={normal_cap}",scene.normal_maps.len(),pairs.values().filter(|p|p.is_some()).count());
+            let height_cap=scene.remaining_bytes().min(2*1024*1024);
+            let mut height_used=0usize;let mut height_cache=BTreeMap::<String,Option<std::sync::Arc<Texture>>>::new();
+            if std::env::var("XRAY_PARALLAX").as_deref()==Ok("1"){
+                for mesh in &scene.meshes{
+                    let key=&mesh.material.name;
+                    if !matches!(mesh.material.mode,DrawMode::Opaque)||!scene.normal_maps.contains_key(key){continue;}
+                    let Some(s)=key.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)).filter(|s|s.parallax)else{continue;};
+                    let Some((_,path))=s.bump.as_ref()else{continue;};
+                    if !height_cache.contains_key(path){
+                        let t=read(path).and_then(|t|xray_rust::render::normal::decode_height(&t)).and_then(|t|shrink(t,128)).ok().filter(|t|height_used+t.rgba.len()<=height_cap).map(std::sync::Arc::new);
+                        if let Some(t)=&t{height_used+=t.rgba.len();}height_cache.insert(path.clone(),t);
+                    }
+                    if let Some(t)=height_cache.get(path).and_then(Option::as_ref){scene.height_maps.insert(key.clone(),t.clone());}
+                }
+            }
+            println!("XRAY_PARALLAX: surfaces={}; bytes={height_used}; budget={height_cap}",scene.height_maps.len());
             let detail_cap=scene.remaining_bytes().min(match quality{ xray_rust::render::world::Quality::Low=>4,xray_rust::render::world::Quality::Medium=>8,xray_rust::render::world::Quality::High=>12}*1024*1024);
             let mut detail_used=0usize;let mut detail_cache=BTreeMap::<String,Option<std::sync::Arc<Texture>>>::new();
             if std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){

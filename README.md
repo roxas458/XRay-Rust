@@ -334,3 +334,5 @@ Import authored point and spot lights from the compiled level; bounded local-lig
 Opt-in experimental deferred opaque rendering with a bounded G-buffer and shared material/light evaluation. Set XRAY_DEFERRED=1 to request it; Forward Rendering remains the default. See [runtime notes](docs/render-0440.md). Manual Windows validation only.
 
 Optional XRAY_LOCAL_SHADOWS=1 adds one bounded spotlight shadow map to either lighting path.
+
+Optional XRAY_PARALLAX=1 enables declared material height offsets; detail sampling fades with projected footprint.
