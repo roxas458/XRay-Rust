@@ -42,7 +42,7 @@ impl GrassStream{
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&m.indices),usage:wgpu::BufferUsages::INDEX});
             triangles+=m.indices.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
-            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:flat.clone(),_params:params,transparent:false,center,bounds,dynamic:false});
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:flat.clone(),_params:params,transparent:false,shadowless:false,center,bounds,dynamic:false});
         }
         meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
         println!("XRAY_GRASS: batches={}; triangles={triangles}; rebuild_ms={:.1}",meshes.len()-self.first,started.elapsed().as_secs_f64()*1000.);

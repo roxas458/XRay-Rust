@@ -21,7 +21,7 @@ mod camera_basis;
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,
 }
 struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
@@ -67,6 +67,7 @@ impl State {
             wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::VERTEX_FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
             wgpu::BindGroupLayoutEntry{binding:3,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}]});
         let sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::Repeat,address_mode_v:wgpu::AddressMode::Repeat,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,..Default::default()});
+        let clamp_sampler=device.create_sampler(&wgpu::SamplerDescriptor{address_mode_u:wgpu::AddressMode::ClampToEdge,address_mode_v:wgpu::AddressMode::ClampToEdge,mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,mipmap_filter:wgpu::FilterMode::Linear,..Default::default()});
         let shadow=shadow::Shadow::new(&device,&material_layout);
         let rain=rain::Rain::new(&device,config.format);
         let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[&camera_layout,&material_layout,&shadow.layout],push_constant_ranges:&[]});
@@ -93,7 +94,8 @@ impl State {
                 let key=Arc::as_ptr(n);
                 normal_cache.entry(key).or_insert_with(||{payload.textures+=n.rgba.len() as u64;Arc::new(upload_normal(&device,&queue,n))}).clone()
             }else{flat.clone()};
-            let params_data=[values,[if n.is_some(){1.}else{0.},0.,0.,0.]];
+            let properties=scene.surface_properties.get(&m.material.name).copied().unwrap_or_default();
+            let params_data=[values,[if n.is_some(){1.}else{0.},properties.emission_factor(),0.,0.]];
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("material params"),contents:bytemuck::cast_slice(&params_data),usage:wgpu::BufferUsages::UNIFORM});
             let mesh_center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             payload.vertices+=(m.vertices.len()*std::mem::size_of::<Vertex>()) as u64;
@@ -123,7 +125,7 @@ impl State {
             let view=texture.create_view(&Default::default());let normal_view=normal.create_view(&Default::default());
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout:&material_layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
-                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&sampler)},wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)}]});
+                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(if properties.clamped{&clamp_sampler}else{&sampler})},wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)}]});
             let live_mesh=live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()));
             let usage=wgpu::BufferUsages::VERTEX|wgpu::BufferUsages::COPY_DST|if live_mesh{wgpu::BufferUsages::STORAGE}else{wgpu::BufferUsages::empty()};
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage});
@@ -131,7 +133,7 @@ impl State {
             let dynamic=animation.is_some()||live.as_ref().is_some_and(|l|l.owns_mesh(meshes.len()))||inventory.as_ref().is_some_and(|i|i.owns_mesh(meshes.len()));
             let bounds=visibility::Bounds::from_vertices(&m.vertices);
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:normal,_params:params,transparent,center:mesh_center,bounds,dynamic});
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count:m.indices.len() as u32,material,_texture:texture,_normal:normal,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic});
         }
         println!("XRAY_GPU_TEXTURES: meshes={}; unique_textures={}",meshes.len(),texture_cache.len());
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
@@ -327,7 +329,7 @@ pub struct DeferredLoader{
 enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
-    run_mode_inner(Scene{meshes:vec![],normal_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
+    run_mode_inner(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
 fn run_mode(scene:Scene,free:bool,player:Option<Session>,animation:Option<Playback>,doors:Vec<DoorPreview>,live:Option<live::LivePreview>,inventory:Option<inventory::InventoryView>,environment:Option<environment::EnvironmentView>,ui_config:Option<ui::UiConfig>)->Result<(),String>{
     run_mode_inner(scene,free,player,animation,doors,live,inventory,environment,ui_config,None)

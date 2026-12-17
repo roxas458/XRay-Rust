@@ -18,7 +18,7 @@ pub struct WorldStats {
 #[derive(Clone,Debug)]
 pub struct Surface {
     pub name:String, pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
-    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>, pub mode:u8, pub cutoff:u8,
+    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub bump:Option<(String,String)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
 pub struct WorldMesh { pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>> }
 pub struct World { pub meshes:Vec<WorldMesh>, pub surfaces:Vec<Surface>, pub stats:WorldStats }
@@ -101,7 +101,8 @@ impl Installation {
                 let name=key.1.first().cloned().unwrap_or_default();
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;
-                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,mode,cutoff});
+                let emission=desc.emission.map_or(0,|e|if e.get_light()>1.{2}else{1});
+                surfaces.push(Surface{name,base,mask,layers,terrain,foliage,lightmap,bump,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
                 cache.insert(key,id);id
             };
             if surfaces[surface].mode==3{stats.invisible+=1;continue;}

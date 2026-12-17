@@ -89,6 +89,11 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
         rgb=texel.rgb*max(indirect+direct,vec3<f32>(0.045));
         rgb *= 1.0 - 0.18*atmosphere.distance.z;
     }
+    // Authored self-lit materials retain visible color in darkness. This
+    // is a bounded forward approximation, not the retail emissive pass.
+    if material.surface.y>0.5 {
+        rgb=max(rgb,texel.rgb*material.surface.y);
+    }
     var alpha = 1.0;
     if mode == 2.0 { alpha = texel.a; }
     if mode == 3.0 {

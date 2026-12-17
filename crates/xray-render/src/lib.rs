@@ -44,7 +44,13 @@ impl Mesh {
     }
 }
 pub const SCENE_BUDGET:usize=384*1024*1024;
-pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>> }
+/// Authored material behavior, independent of texture identity.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct SurfaceProperties{pub clamped:bool,pub shadowless:bool,pub emission:u8}
+impl SurfaceProperties{
+    pub fn emission_factor(self)->f32{match self.emission{1=>1.,2=>2.,_=>0.}}
+}
+pub struct Scene { pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties> }
 impl Scene {
     pub fn estimated_bytes(&self)->usize{
         self.meshes.iter().fold(self.normal_bytes(),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
@@ -72,7 +78,7 @@ impl Scene {
         Ok((center,radius.max(0.01)))
     }
     pub fn demo() -> Self {
-        Self { normal_maps:Default::default(),meshes:vec![Mesh { vertices:vec![
+        Self { normal_maps:Default::default(),surface_properties:Default::default(),meshes:vec![Mesh { vertices:vec![
             Vertex{position:[-1.,-1.,0.],uv:[0.,1.],light:1.},Vertex{position:[1.,-1.,0.],uv:[1.,1.],light:1.},
             Vertex{position:[0.,1.,0.],uv:[0.5,0.],light:1.},Vertex{position:[0.,0.,1.],uv:[0.5,0.5],light:1.}],
             indices:vec![0,1,2,0,3,1,1,3,2,2,3,0],
@@ -86,7 +92,7 @@ mod tests {
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
     #[test] fn bad_texture(){assert!(Texture{width:u32::MAX,height:u32::MAX,rgba:vec![]}.validate().is_err());}
-    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default()}.bounds().is_err());}
+    #[test] fn empty_scene(){assert!(Scene{meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default()}.bounds().is_err());}
     #[test] fn malformed_triangles(){let mut s=Scene::demo();s.meshes[0].indices.pop();assert!(s.bounds().is_err());}
 }
 
@@ -97,6 +103,7 @@ pub mod mip;
 #[cfg(test)]
 mod budget_tests{
     use super::*;
+    #[test]fn emission_factor_is_bounded(){for (mode,value) in [(0,0.),(1,1.),(2,2.),(255,0.)]{assert_eq!(SurfaceProperties{emission:mode,..Default::default()}.emission_factor(),value);}}
     #[test]fn shared_normals_count_once(){let mut s=Scene::demo();let n=std::sync::Arc::new(crate::normal::flat());let b=s.estimated_bytes();s.normal_maps.insert("a".into(),n.clone());s.normal_maps.insert("b".into(),n);assert_eq!(s.estimated_bytes(),b+4);}
     #[test]fn remaining_scene_budget(){let s=Scene::demo();assert_eq!(s.estimated_bytes()+s.remaining_bytes(),SCENE_BUDGET);}
 }

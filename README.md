@@ -321,4 +321,4 @@ Left-handed camera/projection in original world coordinates; aligned movement, s
 
 ## 0.42.0 — Native Retail Rendering & Lighting Overhaul (experimental)
 
-Original material bump pairs resolved by XRF, linear normal/gloss decoding and derivative tangent shading; bounded normal-map budgets, bilinear vertex lightmap sampling, bounded diffuse mip chains, cached frustum planes and light-plane shadow stabilization. See [runtime notes](docs/render-0420.md). Windows workflow remains dispatch-only.
+Original material bump pairs resolved by XRF, linear normal/gloss decoding and derivative tangent shading; bounded normal-map budgets, bilinear vertex lightmap sampling, bounded diffuse mip chains, cached frustum planes light-plane shadow stabilization, and authored clamp/shadowless/self-lit properties. See [runtime notes](docs/render-0420.md). Windows workflow remains dispatch-only.

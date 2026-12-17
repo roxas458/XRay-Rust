@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
                 if total>128*1024*1024{return Err("scene exceeds memory budget".into());}
                 meshes.push(mesh);
             }
-            let scene=Scene{meshes,normal_maps:Default::default()};
+            let scene=Scene{meshes,normal_maps:Default::default(),surface_properties:Default::default()};
             let (center,radius)=scene.bounds()?;
             println!("Model: {name}; meshes={}; decoded textures={textured}; center={center:?}; radius={radius}",scene.meshes.len());
             if strict { if textured==0{return Err("no referenced DDS texture decoded".into());} return Ok(()); }
@@ -522,6 +522,14 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
             })?;
+            for mesh in &scene.meshes{
+                let key=&mesh.material.name;
+                let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key);
+                if let Some(s)=id.parse::<usize>().ok().and_then(|i|world.surfaces.get(i)){
+                    scene.surface_properties.insert(key.clone(),xray_rust::render::SurfaceProperties{clamped:s.clamped,shadowless:s.shadowless,emission:s.emission});
+                }
+            }
+            println!("XRAY_MATERIAL_FLAGS: clamped={}; shadowless={}; emissive={}",scene.surface_properties.values().filter(|s|s.clamped).count(),scene.surface_properties.values().filter(|s|s.shadowless).count(),scene.surface_properties.values().filter(|s|s.emission!=0).count());
             // Optional linear normal maps: bounded by both quality and remaining scene budget.
             let normal_cap=quality.normal_budget().min(scene.remaining_bytes());
             let mut used=0usize;let mut pairs=BTreeMap::<(String,String),Option<std::sync::Arc<Texture>>>::new();

@@ -44,7 +44,7 @@ impl Shadow{
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("sun depth"),color_attachments:&[],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
         let Some(vp)=vp else{return 0;};
         let frustum=super::visibility::Frustum::new(vp);
-        let mut candidates=meshes.iter().filter(|m|!m.hidden&&!m.transparent&&(m.dynamic||frustum.visible(m.bounds))).collect::<Vec<_>>();
+        let mut candidates=meshes.iter().filter(|m|!m.hidden&&!m.transparent&&!m.shadowless&&(m.dynamic||frustum.visible(m.bounds))).collect::<Vec<_>>();
         candidates.sort_by(|a,b|a.center.distance_squared(eye).total_cmp(&b.center.distance_squared(eye)));
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.light_group,&[]);
         let mut triangles=0u64;
