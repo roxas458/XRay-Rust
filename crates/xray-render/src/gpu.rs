@@ -290,7 +290,8 @@ impl State {
         let mut enc=self.device.create_command_encoder(&Default::default());
         let sun=Vec3::new(env[2][0],env[2][1],env[2][2]);
         let shadow_vp=self.shadow.prepare(&self.queue,camera_pos,sun,self.wind_time,self.player.is_some()&&env[3][0]+env[3][1]+env[3][2]>0.05);
-        let shadow_triangles=self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos);
+        let spot=self.shadow.prepare_spot(&self.queue,&lights,self.wind_time);
+        let shadow_triangles=self.shadow.draw(&mut enc,&self.meshes,shadow_vp,camera_pos)+self.shadow.draw_spot(&mut enc,&self.meshes,spot);
         let rain_count=self.rain.prepare(&self.queue,vp,camera_pos,self.wind_time,if self.player.is_some(){env[1][2]}else{0.});
         let mut submitted=(0usize,0u64,shadow_triangles);
         let frustum=visibility::Frustum::new(vp);

@@ -47,6 +47,7 @@ pub fn select(lights:&[LocalLight],eye:[f32;3])->[[[f32;4];4];ACTIVE_LIGHTS]{
     let mut selected=[(-1.0_f32,usize::MAX);ACTIVE_LIGHTS];
     if eye.iter().all(|v|v.is_finite()){
         for (i,l) in lights.iter().take(MAX_LEVEL_LIGHTS).enumerate(){
+            if !l.valid(){continue;}
             let score=l.score(eye);if score<=selected[ACTIVE_LIGHTS-1].0{continue;}
             if let Some(j)=selected.iter().position(|v|score>v.0){
                 for k in (j+1..ACTIVE_LIGHTS).rev(){selected[k]=selected[k-1];}
@@ -65,6 +66,7 @@ mod tests{
         let p=select(&lights,[100.,0.,0.]);assert_eq!(p[0][0][0],100.);assert_eq!(p.len(),8);
         assert!(select(&lights,[1000.,0.,0.]).iter().all(|v|v[0][3]==0.));
     }
+    #[test]fn selection_ignores_invalid_inputs(){let mut invalid=light(0.);invalid.range=f32::NAN;let p=select(&[invalid,light(2.)],[0.;3]);assert_eq!(p[0][0][0],2.);assert_eq!(p[1][0][3],0.);}
     #[test]fn invalid_lights_and_cones_rejected(){
         let mut l=light(0.);l.range=f32::NAN;assert!(l.validated().is_none());
         let mut l=light(0.);l.cone=Some([1.,0.5]);assert!(l.validated().is_none());

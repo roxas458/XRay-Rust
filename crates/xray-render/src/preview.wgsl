@@ -20,7 +20,8 @@ fn local_illumination(p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
             }
             let fall=1.0-smoothstep(0.0,r,d);
             let denom=max(dot(l.attenuation_inner.xyz,vec3<f32>(1.0,d,d2)),1.0);
-            result+=l.color_kind.rgb*abs(dot(n,incoming))*cone*fall*fall/denom;
+            let diffuse=abs(dot(n,incoming));
+            result+=l.color_kind.rgb*diffuse*cone*fall*fall*spot_visibility(i,p,diffuse)/denom;
         }
     }
     return min(result,vec3<f32>(4.0));
@@ -34,6 +35,16 @@ struct ShadowParams { matrix:mat4x4<f32>, settings:vec4<f32>, }
 @group(2) @binding(0) var<uniform> shadow:ShadowParams;
 @group(2) @binding(1) var shadow_depth:texture_depth_2d;
 @group(2) @binding(2) var shadow_sampler:sampler_comparison;
+@group(2) @binding(3) var<uniform> spot_shadow:ShadowParams;
+@group(2) @binding(4) var spot_depth:texture_depth_2d;
+fn spot_visibility(i:u32,p:vec3<f32>,slope:f32)->f32{
+    if spot_shadow.settings.x<0.5 || abs(f32(i)-spot_shadow.settings.z)>0.1 {return 1.0;}
+    let h=spot_shadow.matrix*vec4<f32>(p,1.0);
+    if h.w<=0.0 {return 1.0;}
+    let c=h.xyz/h.w;let uv=vec2<f32>(c.x*0.5+0.5,0.5-c.y*0.5);
+    if any(uv<vec2<f32>(0.0))||any(uv>vec2<f32>(1.0))||c.z<0.0||c.z>1.0{return 1.0;}
+    return textureSampleCompareLevel(spot_depth,shadow_sampler,uv,c.z-(0.001+0.002*(1.0-slope)));
+}
 struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) light: f32, }
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @location(1) world_pos: vec3<f32>, @location(2) light: f32, @location(3) depth: f32, }
 @vertex fn vs_main(v: In) -> Out {
