@@ -21,7 +21,7 @@ impl Joint{
 #[derive(Clone,Copy,Debug)]
 pub struct Influence{pub indices:[u16;4],pub weights:[f32;4]}
 #[derive(Debug)]
-pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>,names:Vec<String>}
+pub struct Rig{parents:Vec<Option<usize>>,order:Vec<usize>,inverse_bind:Vec<Mat4>,bind:Vec<Joint>,skins:Vec<Option<Vec<Influence>>>,names:Vec<String>,bind_heights:Vec<f32>}
 #[derive(Debug)]
 pub struct BoneClip{pub frames:Vec<Vec<Joint>>}
 impl BoneClip{
@@ -67,6 +67,7 @@ impl Rig{
         let mut matches=self.names.iter().enumerate().filter(|(_,n)|n.eq_ignore_ascii_case(name));
         let (i,_)=matches.next()?;matches.next().is_none().then_some(i)
     }
+    pub fn bind_height(&self,i:usize)->Option<f32>{self.bind_heights.get(i).copied()}
     pub fn parent(&self,i:usize)->Option<usize>{self.parents.get(i).copied().flatten()}
     pub fn world_pose(&self,local:&[Joint])->Option<Vec<Mat4>>{
         if local.len()!=self.joint_count(){return None;}
@@ -132,7 +133,8 @@ impl Rig{
         }}
         let inverse_bind=world.iter().map(|m|m.inverse()).collect();
         let bind=Self::localize(&parents,&world).ok_or("invalid local bind")?;
-        Ok(Self{parents,order,inverse_bind,bind,skins,names:Vec::new()})
+        let bind_heights=world.iter().map(|m|m.w_axis.y).collect();
+        Ok(Self{parents,order,inverse_bind,bind,skins,names:Vec::new(),bind_heights})
     }
     fn localize(parents:&[Option<usize>],world:&[Mat4])->Option<Vec<Joint>>{
         if parents.len()!=world.len(){return None;}
@@ -148,7 +150,7 @@ impl Rig{
     }
     pub fn bind_pose(&self)->Vec<Joint>{self.bind.clone()}
     pub fn bytes(&self)->usize{
-        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())+self.names.iter().map(|n|n.len()+std::mem::size_of::<String>()).sum::<usize>()
+        self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())+self.names.iter().map(|n|n.len()+std::mem::size_of::<String>()).sum::<usize>()+self.bind_heights.len()*std::mem::size_of::<f32>()
     }
     pub fn palette(&self,local:&[Joint])->Option<Vec<Mat4>>{
         Some(self.world_pose(local)?.into_iter().zip(&self.inverse_bind).map(|(w,b)|w* *b).collect())

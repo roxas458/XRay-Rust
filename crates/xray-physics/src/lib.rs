@@ -150,6 +150,12 @@ mod tests{
     #[test]fn rejects_bad_index(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,1,0]]).is_err());}
     #[test]fn rejects_degenerate(){assert!(CollisionWorld::new(vec![[0.;3]],vec![[0,0,0]]).is_err());}
     #[test]fn rejects_nan(){assert!(CollisionWorld::new(vec![[f32::NAN,0.,0.]],vec![[0,0,0]]).is_err());}
+    #[test]fn local_foot_contact_rejects_distant_and_invalid(){
+        let w=floor();
+        assert!(w.npc_foot_ground([1.,0.08,1.]).unwrap()[1].abs()<0.0001);
+        assert!(w.npc_foot_ground([0.,0.5,0.]).is_none());
+        assert!(w.npc_foot_ground([f32::NAN,0.,0.]).is_none());
+    }
     #[test]fn gravity_and_ground(){let w=floor();let p=settled(&w);assert!(p.grounded);assert!(p.feet[1].abs()<0.15);}
     #[test]fn walk(){let w=floor();let mut p=settled(&w);for _ in 0..60{p.step(&w,Input{move_x:1.,..Default::default()});}assert!(p.feet[0]>2.5&&p.feet[0]<3.2);}
     #[test]fn jump(){let w=floor();let mut p=settled(&w);p.step(&w,Input{jump:true,..Default::default()});for _ in 0..12{p.step(&w,Input::default());}assert!(p.feet[1]>0.3);for _ in 0..120{p.step(&w,Input::default());}assert!(p.grounded);}

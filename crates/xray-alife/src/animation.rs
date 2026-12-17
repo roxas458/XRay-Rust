@@ -150,6 +150,14 @@ other = "not a clip""#);
         assert!(s.contains("idle_0_idle_1")&&s.contains("idle_0_idle_2"));
         assert!(!s.contains("ignored")&&!s.contains("hidden")&&!s.contains("not a clip"));
     }
+    #[test]fn graph_cycle_counter_resume(){
+        let base="idle_0_idle_1";let bg="idle_0_idle_2";let d=|n:&str|[base,bg].contains(&n).then_some(0.5);
+        let mut a=Playback::default();for _ in 0..5{a.advance_graph(8,base,12,0.25,d).unwrap();}
+        let phase=a.phase(8,base,12,0.5).unwrap().0;
+        let mut b=Playback::default();assert!(b.restore(8,base,0,phase,false,0.5,true));b.set_cycles(a.cycles());
+        assert_eq!(a.advance_graph(8,base,12,0.25,d),b.advance_graph(8,base,0,0.25,d));
+        assert_eq!(b.current(8,0),Some(bg));
+    }
     #[test]fn graph_entry_and_background(){
         let base="animpoint_sit_normal_idle_1";let entry="animpoint_sit_normal_in_0";let bg="animpoint_sit_normal_idle_2";
         let d=|n:&str|[base,entry,bg].contains(&n).then_some(0.5);

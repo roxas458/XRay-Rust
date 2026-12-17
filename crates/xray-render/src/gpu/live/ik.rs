@@ -12,13 +12,13 @@ fn to_local(p:Vec3,origin:Vec3,s:f32,c:f32)->Vec3{
 pub(super) fn apply(rig:&Rig,pose:&mut Vec<Joint>,origin:[f32;3],yaw:f32,observer:[f32;3],world:&CollisionWorld){
     let origin=Vec3::from_array(origin);let observer=Vec3::from_array(observer);
     if !origin.is_finite()||!observer.is_finite()||!yaw.is_finite(){return;}
-    let (s,c)=yaw.sin_cos();let Some(bind)=rig.world_pose(&rig.bind_pose())else{return;};
+    let (s,c)=yaw.sin_cos();
     let mut correction=pose.clone();let mut mask=vec![0.;pose.len()];
     for side in ["l","r"]{
         let (Some(upper),Some(lower),Some(tip))=(rig.named_joint(&format!("bip01_{side}_thigh")),rig.named_joint(&format!("bip01_{side}_calf")),rig.named_joint(&format!("bip01_{side}_foot")))else{continue;};
         let Some(current)=rig.world_pose(&correction)else{continue;};
         let ankle=to_world(current[tip].w_axis.truncate(),origin,s,c);
-        let offset=bind[tip].w_axis.y.clamp(0.02,0.18);
+        let Some(height)=rig.bind_height(tip)else{continue;};let offset=height.clamp(0.02,0.18);
         let contact=ankle-Vec3::Y*offset;
         let Some(ground)=world.npc_foot_ground(contact.to_array())else{continue;};
         let dy=ground[1]-contact.y;if dy.abs()>0.14||dy.abs()<0.005{continue;}
