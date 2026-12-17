@@ -115,5 +115,5 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     let paced=paces.into_iter().filter(|(id,w,r)|sim.register_root_speeds(*id,*w,*r)).count();
     println!("XRAY_ROOT_NAVIGATION: models_resolved={paced}");
     let agent_models=sim.agents.iter().zip(agent_models).filter_map(|(a,key)|key.map(|k|(a.seed.id,k))).collect();
-    Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default()})
+    Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default(),pending_channels:Default::default()})
 }

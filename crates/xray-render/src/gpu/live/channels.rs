@@ -11,6 +11,25 @@ fn approach(value:f32,target:f32,rate:f32,dt:f32)->f32{
     if value<target{(value+step).min(target)}else{(value-step).max(target)}
 }
 impl Mixer{
+    pub(super) fn snapshot(&self,id:u32,model:&Model,current:Option<&ClipKey>)->Vec<xray_ui::SavedChannel>{
+        self.channels.iter().filter_map(|c|{
+            let ClipKey::Named(n,_)=&c.sample.key else{return None;};
+            let clip=model.named.get(n).filter(|c|c.valid())?;
+            let span=if c.sample.wrap{clip.len()}else{clip.len().saturating_sub(1).max(1)} as f32;
+            let phase=(c.sample.frame/span).clamp(0.,if c.sample.wrap{1.-f32::EPSILON}else{1.});
+            Some((id,n.clone(),phase,c.sample.wrap,c.weight,current==Some(&c.sample.key)))
+        }).collect()
+    }
+    pub(super) fn restore(&mut self,model:&Model,rows:&[xray_ui::SavedChannel]){
+        self.clear();
+        for (index,(_,name,phase,wrap,weight,current)) in rows.iter().enumerate().take(4){
+            let Some(clip)=model.named.get(name).filter(|c|c.valid())else{continue;};
+            if !model.masks.contains_key(name){continue;}
+            let span=if *wrap{clip.len()}else{clip.len().saturating_sub(1)} as f32;
+            let epoch=if *current{0}else{u64::MAX-index as u64};
+            self.channels.push(Channel{sample:Sample{key:ClipKey::Named(name.clone(),epoch),frame:phase*span,wrap:*wrap},weight:*weight});
+        }
+    }
     pub(super) fn active(&self)->bool{!self.channels.is_empty()}
     pub(super) fn clear(&mut self){self.channels.clear();}
     pub(super) fn update(&mut self,model:&Model,desired:Option<&Sample>,dt:f32){
@@ -67,6 +86,8 @@ mod tests{
         assert!((mixer.channels[0].weight-0.4).abs()<0.0001);
         assert!((mixer.channels[1].weight-0.4).abs()<0.0001);
         assert!(mixer.channels[0].sample.frame>0.);
+        let rows=mixer.snapshot(7,&model,Some(&b.key));let mut restored=Mixer::default();restored.restore(&model,&rows);
+        assert_eq!(restored.channels.len(),2);assert_eq!(restored.channels[1].sample.key,ClipKey::Named("b".into(),0));assert!((restored.channels[0].weight-0.4).abs()<0.0001);
         mixer.update(&model,None,0.25);assert_eq!(mixer.channels.len(),1);
         mixer.update(&model,None,0.25);assert!(!mixer.active());
     }

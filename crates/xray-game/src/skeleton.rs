@@ -55,7 +55,7 @@ pub fn mix_layer(result:&mut [Joint],layer:&PoseLayer<'_>)->Option<()>{
         }
         for (i,(joint,target)) in result.iter_mut().zip(layer.pose).enumerate(){
             let w=layer.weight*layer.mask.map_or(1.,|m|m[i]);
-            *joint=joint.mix(*target,w);
+            if w>0.{*joint=if w>=1.{*target}else{joint.mix(*target,w)};}
         }
     }
     Some(())

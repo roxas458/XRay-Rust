@@ -301,4 +301,4 @@ Independent partial-pose fade channels, imported OMF blend parameters and marker
 
 ## 0.38.0 — Native Root Motion & Full Character Animation Runtime (experimental)
 
-RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, distance-driven visual cadence and explicit OMF marker signal dispatch. See [runtime notes](docs/alife-0380.md). Windows workflow remains dispatch-only; no compilation or retail test performed.
+RootMover-derived navigation pace and graph-constrained Rapier capsule sweeps, distance-driven visual cadence, explicit OMF marker signal dispatch, bounded foot locks and partial-channel save/restore. See [runtime notes](docs/alife-0380.md). Windows workflow remains dispatch-only; no compilation or retail test performed.

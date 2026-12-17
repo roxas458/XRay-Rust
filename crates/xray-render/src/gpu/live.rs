@@ -60,7 +60,7 @@ impl Crossfade{
     }
 }
 pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
-pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>}
+pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>,pub pending_channels:std::collections::BTreeMap<u32,Vec<xray_ui::SavedChannel>>}
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
 fn named_key_is_locomotion(s:&Sample)->bool{matches!(&s.key,ClipKey::Motion(0)|ClipKey::Motion(1)|ClipKey::Motion(2)|ClipKey::Rest)}
@@ -69,7 +69,7 @@ fn skip_far_pose(far:bool,idle:bool,stable:bool,clock:f32,dt:f32)->bool{
         ((clock-dt)*10.).floor()==(clock*10.).floor()
 }
 impl LivePreview{
-    pub(super) fn reset_animations(&mut self){self.playbacks.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
+    pub(super) fn reset_animations(&mut self){self.playbacks.clear();self.pending_channels.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
         let key=self.agent_models.get(&id)?;
         self.visuals.iter().find(|v|&v.key==key)?.model.named.get(name).filter(|c|c.valid())
@@ -84,6 +84,27 @@ impl LivePreview{
             let (phase,done)=clock.phase(*id,clip,epoch,duration)?;
             Some((*id,state.to_owned(),clip.to_owned(),phase,done))
         }).collect()
+    }
+    pub(super) fn channel_snapshot(&self)->Vec<xray_ui::SavedChannel>{
+        let mut rows=self.pending_channels.values().flatten().cloned().collect::<Vec<_>>();
+        let current=self.animation_snapshot();
+        for v in &self.visuals{
+            if self.sim.exit_sample(v.actor_id).is_some(){continue;}
+            let key=v.blend.last.as_ref().map(|s|&s.key).filter(|k|matches!(k,ClipKey::Named(n,_) if current.iter().any(|r|r.0==v.actor_id&&r.2==*n)));
+            rows.extend(v.blend.channels.snapshot(v.actor_id,&v.model,key));
+        }
+        rows.truncate(96);rows
+    }
+    pub(super) fn validate_channels(&self,rows:&[xray_ui::SavedChannel])->Result<(),String>{
+        for (id,name,_,_,_,_) in rows{
+            let key=self.agent_models.get(id).ok_or("channel NPC model unavailable")?;
+            let model=&self.visuals.iter().find(|v|&v.key==key).ok_or("channel model unavailable")?.model;
+            if !model.masks.contains_key(name)||!model.named.get(name).is_some_and(|c|c.valid()){return Err("channel clip unavailable".into());}
+        }Ok(())
+    }
+    pub(super) fn restore_channels(&mut self,rows:&[xray_ui::SavedChannel]){
+        self.pending_channels.clear();
+        for row in rows{self.pending_channels.entry(row.0).or_default().push(row.clone());}
     }
     pub(super) fn graph_cycle_snapshot(&self)->Vec<(u32,u32)>{
         self.animation_snapshot().iter().filter_map(|r|self.playbacks.get(&r.0).map(|p|(r.0,p.cycles()))).collect()
@@ -165,6 +186,7 @@ impl LivePreview{
             };
             if visual.agent!=target||visual.actor_id!=self.sim.agents[target].seed.id{visual.agent=target;visual.actor_id=self.sim.agents[target].seed.id;visual.elapsed=0.;visual.blend.reset();}
             let Some(a)=self.sim.agents.get(visual.agent) else{continue;};
+            if let Some(rows)=self.pending_channels.remove(&a.seed.id){visual.blend.channels.restore(&visual.model,&rows);}
             if a.motion!=visual.motion{visual.motion=a.motion;visual.elapsed=0.;visual.blend.base_clock=0.;}
             visual.elapsed+=elapsed;
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
