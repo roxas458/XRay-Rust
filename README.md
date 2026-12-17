@@ -290,3 +290,7 @@ Bounded looping graph selects available named OMF entry/background variants, pre
 ## 0.35.0 — Native IK System & Full Animation State Integration (experimental)
 
 Original OGF joint names, bounded standing foot-contact IK and ambient head/spine yaw as a procedural pose layer, local Lua quoted motion reference discovery, and backward-compatible animation cycle saves. See [runtime notes](docs/alife-0350.md). Exit choreography and full Lua animation graph import remain incomplete. Manual Windows build only; no compile or retail test performed.
+
+## 0.36.0 — Advanced IK, Animation Transitions & Native NPC Runtime (experimental)
+
+Resolved animpoint exit clips defer authored state transitions and cover release until playback completion, with optional native exit save rows. See [runtime notes](docs/alife-0360.md). Windows workflow remains dispatch-only; no compilation or retail test performed.

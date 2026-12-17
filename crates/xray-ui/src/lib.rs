@@ -30,7 +30,9 @@ pub struct Save{
     #[serde(default)]
     pub npc_animations:Vec<(u32,String,String,f32,bool)>,
     #[serde(default)]
-    pub npc_graph_cycles:Vec<(u32,u32)>,pub settings:Settings,
+    pub npc_graph_cycles:Vec<(u32,u32)>,
+    #[serde(default)]
+    pub npc_exits:Vec<(u32,String,String,String,f32)>,pub settings:Settings,
     pub crouched:bool,pub doors:Vec<(u32,bool)>,
 }
 impl Save{
@@ -45,6 +47,8 @@ impl Save{
         if self.npc_animations.len()>128||self.npc_animations.iter().any(|(id,state,clip,phase,done)|!ids.insert(*id)||state.is_empty()||state.len()>128||clip.is_empty()||clip.len()>128||!phase.is_finite()||!(0.0..=1.).contains(phase)||(*done&&*phase!=1.)){return Err("invalid NPC animation save".into());}
         let mut cycle_ids=std::collections::BTreeSet::new();
         if self.npc_graph_cycles.len()>128||self.npc_graph_cycles.iter().any(|(id,_)|!cycle_ids.insert(*id)||!ids.contains(id)){return Err("invalid animation cycle save".into());}
+        let mut exit_ids=std::collections::BTreeSet::new();
+        if self.npc_exits.len()>128||self.npc_exits.iter().any(|(id,source,target,clip,p)|!exit_ids.insert(*id)||ids.contains(id)||[source,target,clip].iter().any(|s|s.is_empty()||s.len()>128)||!p.is_finite()||!(0.0..=1.0).contains(p)){return Err("invalid NPC exit save".into());}
         validate_doors(&self.doors)?;
         self.settings.validate()
     }
@@ -71,7 +75,7 @@ impl Save{
 mod tests{
     use super::*;
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
-        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],npc_graph_cycles:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
     #[test]fn disk_roundtrip(){
         let path=std::env::temp_dir().join(format!("xray-save-test-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

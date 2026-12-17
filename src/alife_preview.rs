@@ -40,6 +40,11 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();
                 let names=agent_models.iter().enumerate().filter(|(_,key)|key.as_deref()==Some(path.as_str())).flat_map(|(i,_)|sim.animation_names(sim.agents[i].seed.id)).collect::<std::collections::BTreeSet<_>>();
                 let mut named_requests=names.iter().take(16).cloned().collect::<Vec<_>>();
+                for name in &names{
+                    let mut exits=xray_rust::alife::animation::exit_candidates(name);
+                    exits.sort_by_key(|n|!authored.contains(n));
+                    for candidate in exits{if named_requests.len()<32&&!named_requests.contains(&candidate){named_requests.push(candidate);}}
+                }
                 // Prefer exact names mentioned by the local original scripts;
                 // fallback probes remain bounded and must resolve in OMF.
                 for prefer_authored in [true,false]{
@@ -90,6 +95,19 @@ pub fn attach(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer
     sim.advance(0.1,observer);
     println!("XRAY_ALIFE_RENDER: simulated={}; rendered_models={}; animation_bytes={frame_bytes}; baked_clips={baked_clips}; missing_visual={missing_visual}; missing_model={missing_model}",sim.agents.len(),visuals.len());
     println!("XRAY_SKELETAL: models={skeletal_models}; bone_clips={skeletal_clips}; legacy_models={legacy_models}; rig_bytes={rig_bytes}; retained_animation_bytes={frame_bytes}");
+    // Register only clips actually loaded by the original resource reader.
+    let exits=sim.agents.iter().enumerate().flat_map(|(i,a)|{
+        let mut out=Vec::new();
+        if let Some(model)=agent_models[i].as_ref().and_then(|p|models.get(p)).and_then(Option::as_ref).map(|p|&p.1){
+            for base in sim.animation_names(a.seed.id){
+                if let Some((name,seconds))=xray_rust::alife::animation::exit_candidates(&base).into_iter().find_map(|n|model.named.get(&n).map(|c|(n,c.seconds))){
+                    out.push((a.seed.id,base,name,seconds));
+                }
+            }
+        }out
+    }).collect::<Vec<_>>();
+    let registered=exits.into_iter().filter(|(id,base,clip,seconds)|sim.register_exit(*id,base,clip,*seconds)).count();
+    println!("XRAY_ANIMATION_EXITS: registered={registered}");
     let agent_models=sim.agents.iter().zip(agent_models).filter_map(|(a,key)|key.map(|k|(a.seed.id,k))).collect();
     Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default()})
 }

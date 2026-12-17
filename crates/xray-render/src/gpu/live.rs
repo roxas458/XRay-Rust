@@ -60,6 +60,7 @@ impl LivePreview{
     }
     pub(super) fn animation_snapshot(&self)->Vec<xray_alife::animation::SavedPlayback>{
         self.playbacks.iter().filter_map(|(id,clock)|{
+            if self.sim.exit_sample(*id).is_some(){return None;}
             let (base,epoch,looped)=self.sim.active_animation(*id)?;
             let clip=clock.current(*id,epoch)?;
             if if looped{xray_alife::animation::variant(base,clip).is_none()}else{base!=clip}{return None;}
@@ -132,7 +133,12 @@ impl LivePreview{
             visual.elapsed+=elapsed;
             let mode=match a.motion{Motion::Idle=>0,Motion::Walk=>1,Motion::Run=>2};
             let mut phase=None;let mut looped=false;let mut named_key=None;
-            let named=self.sim.active_animation(a.seed.id).and_then(|(name,epoch,is_loop)|{
+            let exiting=self.sim.exit_sample(a.seed.id);
+            let named=if let Some((name,epoch,fraction))=exiting{
+                visual.model.named.get(name).filter(|c|c.valid()).map(|clip|{
+                    phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));clip
+                })
+            }else{self.sim.active_animation(a.seed.id).and_then(|(name,epoch,is_loop)|{
                 let clock=self.playbacks.entry(a.seed.id).or_default();
                 if is_loop{
                     let (selected,fraction,wrap)=clock.advance_graph(a.seed.id,name,epoch,elapsed,|n|visual.model.named.get(n).filter(|c|c.valid()).map(|c|c.seconds))?;
@@ -143,7 +149,7 @@ impl LivePreview{
                     let (fraction,done)=clock.advance(a.seed.id,name,epoch,elapsed,clip.seconds)?;
                     phase=Some(fraction);named_key=Some(ClipKey::Named(name.to_owned(),epoch));if done{completed.push(a.seed.id);}Some(clip)
                 }
-            });
+            })};
             let fallback=if visual.model.clips[mode].is_some(){Some(mode)}else if mode==2&&visual.model.clips[1].is_some(){Some(1)}else{None};
             let clip=named.or_else(||fallback.and_then(|i|visual.model.clips[i].as_ref()));
             let sample=clip.filter(|c|c.valid()).map(|c|{

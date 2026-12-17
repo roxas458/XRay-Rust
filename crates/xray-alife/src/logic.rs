@@ -11,6 +11,10 @@ pub struct Scheme{pub initial:String,pub states:BTreeMap<String,State>}
 #[derive(Clone,Debug)]
 pub(super) struct Active{pub state:String,pub age:f32,pub epoch:u64}
 pub type SavedLogic=Vec<(u32,String,String,f32)>;
+#[derive(Clone,Debug)]
+pub(super) struct Exit{source:String,target:String,clip:String,elapsed:f32,seconds:f32}
+/// NPC, source state, target state, exact clip, normalized elapsed phase.
+pub type SavedExits=Vec<(u32,String,String,String,f32)>;
 pub fn valid_signal(s:&str)->bool{!s.is_empty()&&s.len()<=96&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')}
 impl Scheme{
     pub fn valid(&self,paths:usize)->bool{
@@ -22,7 +26,7 @@ impl Scheme{
 impl Simulation{
     pub fn install_logic(&mut self,schemes:HashMap<(u32,String),Scheme>)->usize{
         self.logic=schemes.into_iter().filter(|(k,s)|s.valid(self.patrols.len())&&self.jobs.iter().any(|j|j.terrain==k.0&&j.name==k.1)).collect();
-        self.active_logic.clear();self.pending_signals.clear();self.logic_elapsed=0.;
+        self.active_logic.clear();self.pending_signals.clear();self.exits.clear();self.exit_catalog.clear();self.logic_elapsed=0.;
         let ids=self.agents.iter().map(|a|a.seed.id).collect::<Vec<_>>();
         for id in ids{if let Some(job)=self.job(id){if let Some(s)=self.logic.get(&(job.terrain,job.name.clone())){let state=s.initial.clone();self.active_logic.insert(id,Active{state,age:0.,epoch:0});}}}
         self.cover_owners.clear();self.refresh_cover_owners();self.active_logic.len()
@@ -42,6 +46,44 @@ impl Simulation{
     }
     pub fn animation_for_state(&self,id:u32,state:&str)->Option<(&str,bool)>{
         let state=self.state_for(id,state)?;Some((state.animation.as_deref()?,state.animation_loop))
+    }
+    pub fn register_exit(&mut self,id:u32,base:&str,clip:&str,seconds:f32)->bool{
+        if !seconds.is_finite()||!(0.05..=10.).contains(&seconds)||!super::animation::exit_candidates(base).iter().any(|n|n==clip)||
+            !self.animation_names(id).iter().any(|n|n==base){return false;}
+        self.exit_catalog.insert((id,base.to_owned()),(clip.to_owned(),seconds));true
+    }
+    pub fn exit_sample(&self,id:u32)->Option<(&str,u64,f32)>{
+        let e=self.exits.get(&id)?;let active=self.active_logic.get(&id)?;
+        Some((&e.clip,active.epoch,(e.elapsed/e.seconds).clamp(0.,1.)))
+    }
+    pub fn exit_snapshot(&self)->SavedExits{
+        self.exits.iter().map(|(&id,e)|(id,e.source.clone(),e.target.clone(),e.clip.clone(),(e.elapsed/e.seconds).clamp(0.,1.))).collect()
+    }
+    pub fn validate_exit_save(&self,rows:&SavedExits,logic:&SavedLogic,nodes:&[(u32,u32,f32)])->Result<(),String>{
+        if rows.len()>128{return Err("exit save budget".into());}
+        let mut ids=BTreeSet::new();let mut covers=BTreeSet::new();
+        for (id,source,target,clip,phase) in rows{
+            if !ids.insert(*id)||!phase.is_finite()||!(0.0..=1.0).contains(phase)||!logic.iter().any(|r|r.0==*id&&r.2==*source){return Err("invalid exit state".into());}
+            let s=self.state_for(*id,source).ok_or("exit source missing")?;
+            let t=self.state_for(*id,target).ok_or("exit target missing")?;
+            let cover=s.cover.as_ref().filter(|c|t.cover.as_ref()!=Some(*c)).ok_or("exit cover missing")?;
+            let node=self.covers.get(cover).ok_or("unknown exit cover")?.node;
+            if !covers.insert(cover)||!nodes.iter().any(|r|r.0==*id&&r.1==node)||!s.rules.iter().any(|r|r.target==*target){return Err("invalid exit route".into());}
+            let base=s.animation.as_ref().ok_or("exit animation missing")?;
+            let (expected,_)=self.exit_catalog.get(&(*id,base.clone())).ok_or("exit clip unavailable")?;
+            if !s.animation_loop||expected!=clip{return Err("exit clip mismatch".into());}
+        }Ok(())
+    }
+    pub fn restore_exits(&mut self,rows:&SavedExits)->Result<(),String>{
+        self.validate_exit_save(rows,&self.logic_snapshot(),&self.saved_nodes())?;
+        self.exits.clear();
+        for (id,source,target,clip,phase) in rows{
+            let base=self.state_for(*id,source).and_then(|s|s.animation.clone()).ok_or("exit animation missing")?;
+            let seconds=self.exit_catalog[&(*id,base)].1;
+            self.exits.insert(*id,Exit{source:source.clone(),target:target.clone(),clip:clip.clone(),elapsed:phase*seconds,seconds});
+            if let Some(a)=self.agents.iter_mut().find(|a|a.seed.id==*id){a.route.clear();a.cursor=0;a.pause=0.;a.motion=xray_game::Motion::Idle;}
+            if let Some(cover)=self.state_for(*id,source).and_then(|s|s.cover.clone()){self.cover_owners.insert(cover,*id);}
+        }Ok(())
     }
     pub fn cover_owner(&self,name:&str)->Option<u32>{self.cover_owners.get(name).copied()}
     pub(super) fn refresh_cover_owners(&mut self){
@@ -81,6 +123,7 @@ impl Simulation{
     }
     pub fn update_logic(&mut self,dt:f32,has:impl Fn(&str)->bool){
         if !dt.is_finite()||dt<=0.{return;}
+        for e in self.exits.values_mut(){e.elapsed=(e.elapsed+dt.min(0.25)).min(e.seconds);}
         self.logic_elapsed=(self.logic_elapsed+dt.min(0.25)).min(0.5);
         if self.logic_elapsed<0.25{return;}
         let delta=std::mem::take(&mut self.logic_elapsed);
@@ -89,11 +132,27 @@ impl Simulation{
             let Some(job)=self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))else{continue;};
             let Some(scheme)=self.logic.get(&(job.terrain,job.name.clone()))else{continue;};
             let Some(active)=self.active_logic.get_mut(&id)else{continue;};
+            if let Some(e)=self.exits.get(&id){
+                if e.elapsed<e.seconds{continue;}
+                let target=e.target.clone();self.exits.remove(&id);
+                active.state=target;active.age=0.;active.epoch=active.epoch.wrapping_add(1);self.pending_signals.remove(&id);
+                agent.patrol=scheme.states[&active.state].patrol.map(|p|(p,0));agent.route.clear();agent.cursor=0;agent.pause=0.;
+                continue;
+            }
             active.age=(active.age+delta).min(1.0e9);
             // Change routes only at a graph anchor, never cut an unfinished edge.
             if !self.nav.position(agent.node).is_some_and(|p|distance(p,agent.position)<0.001){continue;}
             let Some(state)=scheme.states.get(&active.state)else{continue;};
             let Some(rule)=state.rules.iter().find(|r|active.age>=r.after&&r.required.iter().all(|k|has(k))&&r.absent.iter().all(|k|!has(k))&&r.signal.as_ref().is_none_or(|s|self.pending_signals.get(&id).is_some_and(|p|p.contains(s))))else{continue;};
+            if let Some(cover)=state.cover.as_ref().filter(|c|scheme.states[&rule.target].cover.as_ref()!=Some(*c)){
+                if state.animation_loop&&self.cover_owners.get(cover)==Some(&id)&&self.covers.get(cover).is_some_and(|c|c.node==agent.node){
+                    if let Some((clip,seconds))=state.animation.as_ref().and_then(|base|self.exit_catalog.get(&(id,base.clone()))){
+                        self.exits.insert(id,Exit{source:active.state.clone(),target:rule.target.clone(),clip:clip.clone(),seconds:*seconds,elapsed:0.});
+                        agent.route.clear();agent.cursor=0;agent.pause=0.;agent.motion=xray_game::Motion::Idle;
+                        self.pending_signals.remove(&id);continue;
+                    }
+                }
+            }
             active.state=rule.target.clone();active.age=0.;active.epoch=active.epoch.wrapping_add(1);self.pending_signals.remove(&id);
             agent.patrol=scheme.states[&active.state].patrol.map(|p|(p,0));agent.route.clear();agent.cursor=0;agent.pause=0.;
         }
@@ -113,7 +172,7 @@ impl Simulation{
     }
     pub fn restore_logic(&mut self,rows:&SavedLogic)->Result<(),String>{
         self.validate_logic_save(rows)?;
-        self.logic_elapsed=0.;self.pending_signals.clear();
+        self.logic_elapsed=0.;self.pending_signals.clear();self.exits.clear();
         for a in &mut self.agents{
             let id=a.seed.id;
             let Some(j)=self.job_by_agent.get(&id).and_then(|i|self.jobs.get(*i))else{continue;};
@@ -150,6 +209,23 @@ mod tests{
         s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap().cover=Some("point".into());
         s.refresh_cover_owners();assert_eq!(s.cover_owner("point"),Some(1));
         s.update_logic(0.25,|_|true);s.update_logic(0.25,|_|true);s.refresh_cover_owners();assert_eq!(s.cover_owner("point"),None);
+    }
+    #[test]fn exit_holds_reservation_and_roundtrips(){
+        let mut s=sim();
+        s.covers.insert("point".into(),crate::SmartCover{name:"point".into(),description:"sit".into(),position:[0.;3],node:0,yaw:0.});
+        let state=s.logic.get_mut(&(0,"j".into())).unwrap().states.get_mut("walker@start").unwrap();
+        state.cover=Some("point".into());state.animation=Some("animpoint_sit_normal_idle_1".into());state.animation_loop=true;
+        s.refresh_cover_owners();
+        assert!(s.register_exit(1,"animpoint_sit_normal_idle_1","animpoint_sit_normal_out_0",0.5));
+        s.update_logic(0.25,|_|true);s.update_logic(0.25,|_|true);
+        assert_eq!(s.active_scheme(1),Some("walker@start"));assert_eq!(s.cover_owner("point"),Some(1));
+        s.update_logic(0.25,|_|false);
+        let rows=s.exit_snapshot();assert_eq!(rows[0].4,0.5);
+        let logic=s.logic_snapshot();let nodes=s.saved_nodes();s.restore_nodes(&nodes).unwrap();s.restore_logic(&logic).unwrap();s.restore_exits(&rows).unwrap();
+        assert_eq!(s.exit_sample(1).unwrap().2,0.5);
+        s.advance(0.1,[0.;3]);assert_eq!(s.agents[0].position,[0.;3]);
+        s.update_logic(0.25,|_|false);s.refresh_cover_owners();
+        assert_eq!(s.active_scheme(1),Some("remark@wait"));assert_eq!(s.cover_owner("point"),None);assert!(s.exit_sample(1).is_none());
     }
     #[test]fn invalid_save_rejected(){let mut s=sim();let mut rows=s.logic_snapshot();rows[0].2="missing".into();assert!(s.restore_logic(&rows).is_err());assert_eq!(s.active_scheme(1),Some("walker@start"));}
 }

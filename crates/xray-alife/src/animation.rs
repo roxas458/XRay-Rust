@@ -42,6 +42,12 @@ pub fn variants(base:&str)->Vec<(String,Variant)>{
     }
     result
 }
+/// Exact-name probes only; the original resource reader must resolve them.
+pub fn exit_candidates(base:&str)->Vec<String>{
+    if !valid_name(base)||!base.starts_with("animpoint_"){return Vec::new();}
+    let Some(prefix)=base.strip_suffix("_idle_1")else{return Vec::new();};
+    ["_out_0","_out_1","_exit_0","_exit_1"].into_iter().map(|s|format!("{prefix}{s}")).filter(|n|valid_name(n)).collect()
+}
 pub fn variant(base:&str,name:&str)->Option<Variant>{variants(base).into_iter().find(|(n,_)|n==name).map(|(_,v)|v)}
 /// Extract exact quoted motion references from a bounded local Lua source.
 pub fn literal_motion_names(bytes:&[u8])->std::collections::BTreeSet<String>{
