@@ -9,6 +9,10 @@ fn insert_texture(textures:&mut Vec<xray_rust::render::Texture>,t:xray_rust::ren
     let i=textures.len();textures.push(t);Some(i)
 }
 pub fn attach(install:&Installation,level:&str,cycle:&str,hour:f32,clips:[Option<String>;3])->Result<EnvironmentView,String>{
+    let mut view=prepare(install,level,cycle,hour,clips)?;view.enable_audio();Ok(view)
+}
+/// Decode mounted assets without creating a playback device on the worker.
+pub fn prepare(install:&Installation,level:&str,cycle:&str,hour:f32,clips:[Option<String>;3])->Result<EnvironmentView,String>{
     let cycle=install.weather_cycle(level,cycle)?;
     let mut bank=Bank::new(48*1024*1024);
     let [step,interaction,voice]=clips;
@@ -46,7 +50,7 @@ pub fn attach(install:&Installation,level:&str,cycle:&str,hour:f32,clips:[Option
         frames[index]=id;
     }
     println!("XRAY_SKY: unique_cubes={}; keyframes_resolved={}/{}; identical_cubes_reused={reused_cubes}",cubes.len(),frames.iter().flatten().count(),frames.len());
-    let mut view=EnvironmentView::new(cycle,Clock::new(hour,60.)?,bank,step,interaction,voice);
+    let mut view=EnvironmentView::new_silent(cycle,Clock::new(hour,60.)?,bank,step,interaction,voice);
     let mut clouds=Vec::new();let mut cloud_frames=vec![None;frames.len()];
     let mut cloud_map=std::collections::BTreeMap::<String,Option<usize>>::new();
     let mut reused_clouds=0usize;

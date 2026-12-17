@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.80.1 — Loading Performance & Runtime Stability
+
+- One session worker for CPU preparation, one installation mount per new-game load, reusable decoded level roster, explicit Send handoff of startup data, audio/GPU activation on window thread, stage and total timing. Compilation and retail verification pending. [Validation notes](loading-0801.md).
+
 ## 0.80.0 — Full Engine Integration, Stability & Native Build Validation (candidate)
 
 - Static integration review and corrections for Lua test scope, independent numbered task conditions, repeated story cloning, binder reconciliation, authored actor ownership and ambiguous inventory grids. Add a synthetic cross-subsystem gate (also a workspace test), explicit pinned toolchain commands, revision/version verification and packaged smoke logs. Compilation and retail testing remain pending. [Validation notes](integration-0800.md).

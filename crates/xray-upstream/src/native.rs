@@ -31,7 +31,7 @@ impl Archives {
     }
 }
 
-pub struct Installation { search: XraySearch, root:std::path::PathBuf, characters:std::sync::OnceLock<retail_compat::CharacterCatalog> }
+pub struct Installation { search: XraySearch, root:std::path::PathBuf, characters:std::sync::OnceLock<retail_compat::CharacterCatalog>, placed:std::sync::OnceLock<(String,std::sync::Arc<xrf_spawn::SpawnLevelObjects>)> }
 impl Installation {
     pub fn model_paths(&self) -> Vec<String> {
         let mut paths: Vec<String> = self.search.list_assets(xrf_vfs::XrayAssetType::Ogf).iter().map(|a| a.get_logical_path().as_str().to_owned()).collect();
@@ -44,7 +44,7 @@ impl Installation {
         if search.is_empty() || !search.list_skipped_sources().is_empty() {
             return Err("installation mounts missing or unreadable".into());
         }
-        Ok(Self { search,root:root.to_path_buf(),characters:std::sync::OnceLock::new() })
+        Ok(Self { search,root:root.to_path_buf(),characters:std::sync::OnceLock::new(),placed:std::sync::OnceLock::new() })
     }
     pub fn root(&self)->&Path{&self.root}
     pub fn read(&self, logical: &str, limit: usize) -> Result<Vec<u8>, String> {
@@ -229,6 +229,20 @@ fn select_all_spawn(paths: &[String]) -> Result<&str, String> {
     Ok(first.as_str())
 }
 impl Installation {
+    /// One installation-scoped decoded roster. Keep only the first level;
+    /// other level requests bypass this bounded cache, never reuse wrong data.
+    pub(super) fn level_objects(&self,level:&str)->Result<std::sync::Arc<xrf_spawn::SpawnLevelObjects>,String>{
+        if let Some((name,objects))=self.placed.get(){
+            if name.eq_ignore_ascii_case(level){println!("XRAY_SPAWN_CACHE: hit; level={level}");return Ok(objects.clone());}
+        }
+        let started=std::time::Instant::now();
+        let mut reader=xrf_chunk::ChunkReader::from_vec(self.read_all_spawn()?).map_err(err)?;
+        let chunks=reader.read_children().map_err(err)?;
+        let objects=std::sync::Arc::new(xrf_spawn::SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?);
+        if objects.objects.len()<=100_000{let _=self.placed.set((level.to_owned(),objects.clone()));}
+        println!("XRAY_SPAWN_CACHE: decoded; level={level}; objects={}; ms={}",objects.objects.len(),started.elapsed().as_millis());
+        Ok(objects)
+    }
     pub fn read_all_spawn(&self) -> Result<Vec<u8>, String> {
         let paths = self.search.list_assets(xrf_vfs::XrayAssetType::Spawn)
             .iter().map(|a| a.get_logical_path().as_str().to_owned()).collect::<Vec<_>>();

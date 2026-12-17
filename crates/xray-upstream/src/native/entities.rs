@@ -1,8 +1,7 @@
 //! Read-only spawn and skeletal model integration, in engine coordinates.
 use super::{Installation,PreviewMesh,MAX_RESOURCE,err,read_ogf};
 use xray_game::{Entity,Kind,Life,Registry};
-use xrf_spawn::{SpawnFile,AlifeClass};
-use xrf_chunk::ChunkReader;
+use xrf_spawn::AlifeClass;
 use xrf_visual::{VisualPacker,VisualPackage,VisualSection,VisualTransform,VisualDependencies,VisualMotions,VisualRestPose,VisualPoser};
 use xrf_vfs::XrayAssetType;
 
@@ -10,14 +9,11 @@ pub struct SpawnReport {pub registry:Registry,pub total:u32,pub skipped:usize,pu
 impl Installation{
     pub fn load_entities(&self,level:&str)->Result<SpawnReport,String>{
         if level.is_empty()||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid level name".into());}
-        let bytes=self.read_all_spawn()?;
-        let mut reader=ChunkReader::from_vec(bytes).map_err(err)?;
-        let chunks=reader.read_children().map_err(err)?;
-        let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
+        let placed=self.level_objects(level)?;
         let project=xrf_ltx_project::LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),xrf_ltx_project::LtxProjectOptions::default()).ok();
         let system=project.as_ref().and_then(|p|p.system_ltx().ok());
         let mut registry=Registry::default();let mut invalid=0;let mut config_visuals=0usize;let mut props=0usize;let mut doors=0usize;
-        for (i,o) in placed.objects.into_iter().enumerate(){
+        for (i,o) in placed.objects.iter().enumerate(){
             let h=&o.header;
             let class=o.inherited.get_class();
             let door_name=format!("{} {}",h.name,h.section).to_ascii_lowercase();

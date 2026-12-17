@@ -4,10 +4,30 @@ pub struct EnvironmentView{
     surface_bank:Bank,surface_steps:xray_audio::surface_steps::SurfaceSteps,
     step:Option<String>,interaction:Option<String>,voice:Option<String>,timer:f32,index:usize,ambient:xray_audio::ambient::Scheduler,volume:f32,modifiers:Vec<xray_audio::weather::LocalEnvironment>,observer:[f32;3],sky:Option<super::sky::SkyAssets>,
 }
+/// CPU-only decoded environment; no thread-affine audio device.
+pub struct PreparedEnvironment{
+    cycle:Cycle,clock:Clock,bank:Bank,surface_bank:Bank,surface_steps:xray_audio::surface_steps::SurfaceSteps,
+    step:Option<String>,interaction:Option<String>,voice:Option<String>,modifiers:Vec<xray_audio::weather::LocalEnvironment>,sky:Option<super::sky::SkyAssets>,
+}
+impl PreparedEnvironment{
+    pub fn activate(self)->EnvironmentView{
+        let mut view=EnvironmentView::new(self.cycle,self.clock,self.bank,self.step,self.interaction,self.voice);
+        view.surface_bank=self.surface_bank;view.surface_steps=self.surface_steps;view.modifiers=self.modifiers;view.sky=self.sky;view
+    }
+}
 impl EnvironmentView{
+    pub fn into_prepared(self)->Result<PreparedEnvironment,String>{
+        if self.audio.is_some(){return Err("cannot transfer active audio device".into());}
+        Ok(PreparedEnvironment{cycle:self.cycle,clock:self.clock,bank:self.bank,surface_bank:self.surface_bank,surface_steps:self.surface_steps,step:self.step,interaction:self.interaction,voice:self.voice,modifiers:self.modifiers,sky:self.sky})
+    }
+    pub fn enable_audio(&mut self){
+        if self.audio.is_none(){self.audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};}
+    }
     pub fn new(cycle:Cycle,clock:Clock,bank:Bank,step:Option<String>,interaction:Option<String>,voice:Option<String>)->Self{
-        let audio=match Audio::new(){Ok(a)=>Some(a),Err(e)=>{eprintln!("Audio unavailable: {e}; continuing silently");None}};
-        Self{cycle,clock,bank,audio,steps:Footsteps::default(),surface_bank:Bank::new(8*1024*1024),surface_steps:Default::default(),step,interaction,voice,timer:0.,index:0,ambient:Default::default(),volume:0.65,modifiers:Vec::new(),observer:[0.;3],sky:None}
+        let mut view=Self::new_silent(cycle,clock,bank,step,interaction,voice);view.enable_audio();view
+    }
+    pub fn new_silent(cycle:Cycle,clock:Clock,bank:Bank,step:Option<String>,interaction:Option<String>,voice:Option<String>)->Self{
+        Self{cycle,clock,bank,audio:None,steps:Footsteps::default(),surface_bank:Bank::new(8*1024*1024),surface_steps:Default::default(),step,interaction,voice,timer:0.,index:0,ambient:Default::default(),volume:0.65,modifiers:Vec::new(),observer:[0.;3],sky:None}
     }
     pub fn weather_keys(&self)->&[xray_audio::weather::Keyframe]{self.cycle.keys()}
     pub fn sample(&self)->Sample{xray_audio::weather::local_sample(self.cycle.sample(self.clock.seconds()),self.observer,&self.modifiers)}

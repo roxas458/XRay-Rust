@@ -24,7 +24,8 @@ impl Installation{
         let graph=SpawnFile::read_graphs_from_chunks(&chunks).map_err(err)?;
         let level_id=graph.levels.iter().find(|l|l.name.eq_ignore_ascii_case(level)).ok_or("level missing in embedded game graph")?.id;
         let level_view=SpawnFile::read_level_graph_from_chunks(&chunks,level).map_err(err)?;
-        let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
+        let placed=self.level_objects(level)?;
+        drop(chunks);drop(reader);
         let mut objects=xray_game::objects::Catalog::from_rows(placed.objects.iter().enumerate().map(|(i,o)|{
             use xray_game::objects::SpawnRow;
             let h=&o.header;let class=super::server_class(o.inherited.get_class());

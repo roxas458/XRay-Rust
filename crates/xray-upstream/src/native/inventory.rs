@@ -2,8 +2,7 @@
 use super::{Installation,err};
 use std::collections::{BTreeMap,BTreeSet};
 use xray_game::inventory::{Inventory,Item,ItemDef,Owner,Holder,HolderKind};
-use xrf_spawn::{SpawnFile,AlifeClass};
-use xrf_chunk::ChunkReader;
+use xrf_spawn::AlifeClass;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 
 pub struct InventoryReport{pub inventory:Inventory,pub skipped:usize,pub unresolved:usize,pub actor_position:Option<[f32;3]>}
@@ -14,10 +13,7 @@ fn grams(value:&str)->Option<u32>{
 impl Installation{
     pub fn load_inventory(&self,level:&str)->Result<InventoryReport,String>{
         if level.is_empty()||level.len()>80||!level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){return Err("invalid level name".into());}
-        let bytes=self.read_all_spawn()?;
-        let mut reader=ChunkReader::from_vec(bytes).map_err(err)?;
-        let chunks=reader.read_children().map_err(err)?;
-        let placed=SpawnFile::read_level_objects_from_chunks(&chunks,level).map_err(err)?;
+        let placed=self.level_objects(level)?;
         let mut objects=xray_game::objects::Catalog::from_rows(placed.objects.iter().enumerate().map(|(i,o)|{
             use xray_game::objects::SpawnRow;
             let h=&o.header;let class=super::server_class(o.inherited.get_class());

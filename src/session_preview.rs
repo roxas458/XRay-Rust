@@ -17,19 +17,17 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
     let config=ui(&install,&level,save.clone(),background.clone(),None,&[],true)?;
     drop(install);
     println!("XRAY_STARTUP: menu ready; world deferred");
-    let geometry_root=root.clone();let geometry_level=level.clone();
-    let geometry=std::sync::Arc::new(move |report:&mut dyn FnMut(f32,&str)|{
+    let prepare=std::sync::Arc::new(move |difficulty:u8,report:&mut dyn FnMut(f32,&str)|{
         report(0.03,"mounting game");
-        let install=Installation::open(&geometry_root)?;
-        let (scene,session)=crate::prepare_scene(&install,&geometry_level,quality,true,true,report)?;
-        Ok((scene,session.ok_or("missing player physics")?))
-    });
-    let finish=Box::new(move |(mut scene,mut session):xray_rust::render::gpu::Geometry,difficulty:u8,report:&mut dyn FnMut(f32,&str)|{
         let install=Installation::open(&root)?;
-        report(0.55,"inventory and A-Life");
+        let (mut scene,session)=crate::prepare_scene(&install,&level,quality,true,true,report)?;
+        let mut session=session.ok_or("missing player physics")?;
+        report(0.51,"spawn and inventory");
         let mut inv=crate::item_world::attach(&install,&level,&mut scene,session.player.feet)?;
+        report(0.56,"A-Life graph and NPCs");
         let mut data=install.load_alife(&level)?;
         println!("XRAY_ALIFE_IMPORT: squads={}; generated={}; unresolved_squads={}; agents={}",data.squads,data.generated,data.unresolved_squads,data.simulation.agents.len());
+        report(0.60,"campaign definitions");
         let mut campaign=install.campaign(&level,&data.game,data.level_id,data.actor_custom_data.as_deref()).unwrap_or_else(|e|{eprintln!("XRAY_CAMPAIGN_SKIP: {e}");Default::default()});
         campaign.difficulty=install.difficulty_profile(difficulty).map_err(|e|eprintln!("XRAY_DIFFICULTY_SKIP: {e}")).ok();
         if let Some(p)=&campaign.difficulty{println!("XRAY_DIFFICULTY: {}; factors={}; gameplay application pending",p.name,p.factors.len());}
@@ -40,6 +38,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.npc_bindings=data.npc_bindings;
         campaign.actor_binding=data.actor_binding;
         inv.validate_object_catalog(&mut data.objects)?;
+        report(0.63,"actor and dialogues");
         let mut surface_steps=Default::default();
         if let Some(actor)=data.objects.unique_root_actor().and_then(|id|data.objects.record(id)){
             match install.actor_step_sounds(&actor.section){Ok(rows)=>surface_steps=rows,Err(e)=>eprintln!("XRAY_SURFACE_STEPS_FALLBACK: {e}")}
@@ -75,18 +74,20 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
             (Err(_),Err(_))=>{},
             _=>eprintln!("XRAY_LUA_PROGRAM_SKIP: both XRAY_CAMPAIGN_MODULES and XRAY_CAMPAIGN_ENTRY are required"),
         }
+        report(0.66,"NPC models and animations");
         let live=crate::alife_preview::attach(&install,data.simulation,&mut scene,session.player.feet,None)?;
         report(0.68,"placed objects and grass");
         let doors=crate::objects::populate_mode(&install,&level,&mut scene,&mut session,true)?;
         println!("XRAY_SESSION: scene_meshes={}; estimated_scene_bytes={}; remaining_scene_bytes={}; doors={}",scene.meshes.len(),scene.estimated_bytes(),scene.remaining_bytes(),doors.len());
+        report(0.73,"vegetation assets");
         let grass=match crate::detail_preview::create(&install,&level,quality,scene.remaining_bytes()){Ok(g)=>Some(g),Err(e)=>{eprintln!("XRAY_DETAILS: unavailable: {e}");None}};
         report(0.78,"weather and audio");
-        let mut environment=crate::environment_preview::attach(&install,&level,&cycle,hour,[None,None,None])?;
+        let mut environment=crate::environment_preview::prepare(&install,&level,&cycle,hour,[None,None,None])?;
         environment.install_surface_steps(surface_steps,|bank,key|install.cache_sound(bank,key));
         report(0.88,"game interface");
         let mut config=ui(&install,&level,save.clone(),background.clone(),dialog.clone(),&inv.item_sections(),false)?;
         config.grass=grass;
-        Ok(PreparedSession{scene,session,doors,live,inventory:inv,environment,config})
+        Ok(PreparedSession{scene,session,doors,live,inventory:inv.into_prepared()?,environment:environment.into_prepared()?,config})
     });
-    xray_rust::render::gpu::play_deferred(config,DeferredLoader{geometry,finish})
+    xray_rust::render::gpu::play_deferred(config,DeferredLoader{prepare})
 }

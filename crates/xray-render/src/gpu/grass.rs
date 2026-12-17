@@ -4,7 +4,7 @@ use crate::{Mesh,Vertex};
 use xray_physics::Session;
 use wgpu::util::DeviceExt;
 use std::{collections::BTreeMap,sync::Arc};
-type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>>;
+type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>+Send>;
 pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<String,Arc<wgpu::Texture>>,flat:Option<Arc<wgpu::Texture>>}
 impl GrassStream{
     pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None}}

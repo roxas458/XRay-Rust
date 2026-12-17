@@ -5,7 +5,24 @@ use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
 pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:xray_game::lifecycle::Tracker,npc_events:std::collections::VecDeque<xray_game::lifecycle::Event>,task_elapsed:f32,task_paused:bool}
+/// Sendable startup state; Lua VM and event trackers are created on the
+/// window thread. Only use this conversion before any gameplay ticks.
+pub struct PreparedInventory{
+    inventory:Inventory,visuals:Vec<ItemMesh>,story:Story,campaign:xray_script::campaign::Runtime,
+    lua_program:Option<xray_script::lua::persistent::Program>,lua_update:Option<String>,npc_callback:Option<String>,
+}
+impl PreparedInventory{
+    pub fn activate(self)->InventoryView{
+        let mut view=InventoryView::new(self.inventory,self.visuals);
+        view.story=self.story;view.campaign=self.campaign;view.lua_program=self.lua_program;
+        view.lua_update=self.lua_update;view.npc_callback=self.npc_callback;view
+    }
+}
 impl InventoryView{
+    pub fn into_prepared(self)->Result<PreparedInventory,String>{
+        if self.lua_attempted||self.lua_vm.is_some(){return Err("cannot transfer active Lua session".into());}
+        Ok(PreparedInventory{inventory:self.inventory,visuals:self.visuals,story:self.story,campaign:self.campaign,lua_program:self.lua_program,lua_update:self.lua_update,npc_callback:self.npc_callback})
+    }
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default(),task_elapsed:0.,task_paused:false}}
     pub fn validate_object_catalog(&self,catalog:&mut xray_game::objects::Catalog)->Result<(),String>{catalog.register_supplies(&self.inventory)?;catalog.validate_inventory(&self.inventory)}
     pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();self.story.install_info_disables(campaign.info_disables.clone());self.campaign=campaign;}

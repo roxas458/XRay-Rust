@@ -526,15 +526,18 @@ pub fn play_session(scene:Scene,session:Session,doors:Vec<DoorPreview>,live:live
 }
 pub struct PreparedSession{
     pub scene:Scene,pub session:Session,pub doors:Vec<DoorPreview>,pub live:live::LivePreview,
-    pub inventory:inventory::InventoryView,pub environment:environment::EnvironmentView,pub config:ui::UiConfig,
+    pub inventory:inventory::PreparedInventory,pub environment:environment::PreparedEnvironment,pub config:ui::UiConfig,
 }
-pub type Geometry= (Scene,Session);
 pub struct DeferredLoader{
-    pub geometry:Arc<dyn Fn(&mut dyn FnMut(f32,&str))->Result<Geometry,String>+Send+Sync>,
-    pub finish:Box<dyn FnMut(Geometry,u8,&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>>,
+    pub prepare:Arc<dyn Fn(u8,&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>+Send+Sync>,
 }
-enum LoadMessage{Progress(f32,String),Ready(Result<Geometry,String>)}
+enum LoadMessage{Progress(f32,String),Ready(Result<PreparedSession,String>)}
 struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
+#[cfg(test)]
+#[test]fn prepared_session_can_cross_worker_boundary(){
+    fn assert_send<T:Send>(){}
+    assert_send::<PreparedSession>();
+}
 pub fn play_deferred(config:ui::UiConfig,loader:DeferredLoader)->Result<(),String>{
     run_mode_inner(Scene{impostors:Default::default(),impostor_meshes:Default::default(),archive:None,hom:Vec::new(),topology:None,mesh_sectors:Default::default(),lod:Default::default(),meshes:vec![],normal_maps:Default::default(),surface_properties:Default::default(),lights:Vec::new(),detail_maps:Default::default(),height_maps:Default::default()},false,None,None,vec![],None,None,None,Some(config),Some(loader))
 }
@@ -570,10 +573,17 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                     if pending.is_none(){
                         if let Some(request)=state.ui.as_mut().and_then(|u|u.take_start()){
                             if let Some(loader)=deferred.as_ref(){
-                                let geometry=Arc::clone(&loader.geometry);
+                                let prepare=Arc::clone(&loader.prepare);let difficulty=request.difficulty;
                                 let (tx,receiver)=std::sync::mpsc::channel();
-                                match std::thread::Builder::new().name("xray-geometry".into()).stack_size(32*1024*1024).spawn(move||{
-                                    let result=geometry(&mut |fraction,label|{let _=tx.send(LoadMessage::Progress(fraction,label.to_owned()));});
+                                match std::thread::Builder::new().name("xray-session-loader".into()).stack_size(32*1024*1024).spawn(move||{
+                                    let started=Instant::now();let mut last=started;let mut previous=String::from("startup");
+                                    let result=prepare(difficulty,&mut |fraction,label|{
+                                        let now=Instant::now();
+                                        println!("XRAY_LOAD_STAGE: previous={previous}; stage_ms={}; total_ms={}; next={label}",now.duration_since(last).as_millis(),now.duration_since(started).as_millis());
+                                        last=now;previous=label.to_owned();
+                                        let _=tx.send(LoadMessage::Progress(fraction,label.to_owned()));
+                                    });
+                                    println!("XRAY_LOAD_CPU: success={}; last_stage={previous}; stage_ms={}; total_ms={}",result.is_ok(),last.elapsed().as_millis(),started.elapsed().as_millis());
                                     let _=tx.send(LoadMessage::Ready(result));
                                 }){
                                     Ok(_)=>{pending=Some(PendingLoad{request,receiver});}
@@ -592,18 +602,17 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                 },
                                 Ok(LoadMessage::Ready(result))=>{ready=Some(result);break;}
                                 Err(std::sync::mpsc::TryRecvError::Empty)=>break,
-                                Err(std::sync::mpsc::TryRecvError::Disconnected)=>{ready=Some(Err("geometry worker stopped".into()));break;}
+                                Err(std::sync::mpsc::TryRecvError::Disconnected)=>{ready=Some(Err("session loader worker stopped".into()));break;}
                             }
                         }
                     }
-                    if let Some(geometry)=ready{
-                        let request=pending.take().expect("pending geometry").request;
+                    if let Some(prepared)=ready{
+                        let request=pending.take().expect("pending session").request;
                         let mut report=|fraction:f32,label:&str|{
                             println!("XRAY_LOADING: {:.0}%; {label}",fraction*100.);
                             if let Some(u)=state.ui.as_mut(){u.set_loading(fraction,label);}
                             if let Err(e)=state.draw(&window){eprintln!("loading screen: {e:?}");}
                         };
-                        let prepared=geometry.and_then(|geometry|match deferred.as_mut(){Some(loader)=>(loader.finish)(geometry,request.difficulty,&mut report),None=>Err("session loader unavailable".into())});
                         match prepared{
                             Ok(prepared)=>{
                                 report(0.96,"GPU resources");
@@ -613,6 +622,8 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                 // Release the menu device, media workers and surface before creating the world renderer.
                                 drop(state_slot.take());
                                 let PreparedSession{scene,session,doors,live,inventory,environment,config}=prepared;
+                                let gpu_started=Instant::now();
+                                let inventory=inventory.activate();let environment=environment.activate();
                                 match pollster::block_on(State::new(window.clone(),scene,true,Some(session),None,doors,Some(live),Some(inventory),Some(environment),Some(config))){
                                     Ok(mut world)=>{
                                         if let Some(mut u)=world.ui.take(){
@@ -621,6 +632,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                             if let Some(slot)=request.slot{if let Err(e)=u.load(&mut world,slot){u.panels.status=e;u.panels.screen=xray_ui::panels::Screen::Pause;}}
                                             world.ui=Some(u);
                                         }
+                                        println!("XRAY_LOAD_GPU: total_ms={}",gpu_started.elapsed().as_millis());
                                         println!("XRAY_LOADING: 100%; session ready");
                                         state_slot=Some(world);deferred=None;first_frame=true;previous_frame=None;
                                     },
