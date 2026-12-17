@@ -261,7 +261,7 @@ impl State {
                 primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:false,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),multisample:Default::default(),multiview:None});
             if let Some(e)=device.pop_error_scope().await{eprintln!("XRAY_REFRACTION: fallback: {e}");None}else{Some(p)}
         }else{None};
-        println!("XRAY_RENDER_PATH: {}",if deferred.is_some(){"deferred experimental"}else{"forward"});
+        println!("XRAY_RENDER_PATH: {}",if deferred.as_ref().and_then(|d|d.hdr_view()).is_some(){"deferred + HDR"}else if deferred.is_some(){"deferred experimental"}else{"forward"});
         let eye=player.as_ref().map(|s|Vec3::from_array(s.player.eye())).unwrap_or(Vec3::from_array(center)+Vec3::new(0.,radius*0.8,radius*1.6));
         let playing=player.is_some();
         let mut grass=ui_config.as_mut().and_then(|c|c.grass.take());
@@ -467,10 +467,10 @@ impl State {
                 occlusion_query_set:None,timestamp_writes:None});
             if active_deferred.is_none(){if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass,false);}}
             pass.set_pipeline(if hdr.is_some(){self.hdr_transparent.as_ref().expect("HDR transparent pipeline")}else{&self.pipeline});pass.set_bind_group(0,&self.camera_group,&[]);pass.set_bind_group(2,&self.shadow.group,&[]);
-            let mut ordered:Vec<_>=self.meshes.iter().filter(|m|m.transparent).filter(visible).collect();
-            ordered.sort_by(|a,b|b.center.distance_squared(camera_pos).total_cmp(&a.center.distance_squared(camera_pos)));
+            let mut ordered:Vec<_>=self.meshes.iter().filter(|m|m.transparent).filter(visible).enumerate().map(|(i,m)|(m.center.distance_squared(camera_pos),i,m)).collect();
+            ordered.sort_unstable_by(|a,b|b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             let mut blending=false;
-            for m in self.meshes.iter().filter(|m|active_deferred.is_none()&&!m.transparent).filter(visible).chain(ordered){
+            for m in self.meshes.iter().filter(|m|active_deferred.is_none()&&!m.transparent).filter(visible).chain(ordered.into_iter().map(|(_,_,m)|m)){
                 if m.transparent&&!blending{
                     if let Some((pipeline,group))=self.water_pipeline.as_ref().zip(active_deferred.and_then(|d|d.water_group())){
                         pass.set_pipeline(pipeline);pass.set_bind_group(3,group,&[]);

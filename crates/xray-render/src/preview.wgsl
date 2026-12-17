@@ -197,7 +197,7 @@ fn terrain_detail(uv:vec2<f32>,world_xz:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,dept
             let mean=textureLoad(detail_tex,vec2<i32>(i32(i),i32(dimensions.y)-1),0).rgb;
             var color=mean;
             if fade>0.0{
-                var detail_color=textureSampleLevel(detail_tex,color_sampler,(tile_uv+offset)/dimensions,0.0).rgb;
+                var detail_color=mean;
                 // Two taps along the dominant footprint, wrapping inside
                 // the same authored tile before adding its atlas offset.
                 if anisotropic{
@@ -205,7 +205,7 @@ fn terrain_detail(uv:vec2<f32>,world_xz:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,dept
                     let uv1=vec2<f32>(1.0)+fract(world_xz*repeat_rate+major_axis*0.25)*inner;
                     detail_color=0.5*(textureSampleLevel(detail_tex,color_sampler,(uv0+offset)/dimensions,0.0).rgb+
                         textureSampleLevel(detail_tex,color_sampler,(uv1+offset)/dimensions,0.0).rgb);
-                }
+                }else{detail_color=textureSampleLevel(detail_tex,color_sampler,(tile_uv+offset)/dimensions,0.0).rgb;}
                 color=mix(mean,detail_color,fade);
             }
             rgb+=color*(weights[i]/sum);
@@ -228,6 +228,7 @@ fn terrain_normal(uv:vec2<f32>,p:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,depth:f32,s
     if sum<0.0001{return vec4<f32>(0.0,0.0,1.0,0.0);}
     let footprint=max(length(wx*repeat_rate*inner),length(wy*repeat_rate*inner));
     let fade=(1.0-smoothstep(1.0,4.0,footprint))*(1.0-smoothstep(35.0,100.0,depth));
+    if fade<=0.0{return vec4<f32>(0.0,0.0,1.0,0.0);}
     var blended=vec4<f32>(0.0);
     for(var i=0u;i<4u;i+=1u){
         if weights[i]>0.0001{
@@ -531,9 +532,15 @@ fn shade_forward(v:Out)->vec4<f32>{
         let view=eye/max(length(eye),0.0001);
         let water_normal=water_normal_at(v);
         let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(view,water_normal)),0.0,1.0),5.0);
-        let reflected=environment_color(reflect(-view,water_normal))*(0.8+0.12*ripple);
-        rgb=mix(rgb,mix(vec3<f32>(0.06,0.16,0.18),reflected,0.42+0.38*fresnel),0.70);
-        alpha = 0.70;
+        let reflected=environment_color(reflect(-view,water_normal))*(0.9+0.1*ripple);
+        // Keep authored water color in transmission and use a Schlick
+        // response instead of a fixed blue/gray tint and fixed opacity.
+        let transmitted=rgb*vec3<f32>(0.72,0.88,0.90);
+        let sun=-normalize(atmosphere.direction.xyz);
+        let h=view+sun;
+        let spec=pow(max(dot(water_normal,h/max(length(h),0.0001)),0.0),96.0)*max(dot(water_normal,sun),0.0);
+        rgb=mix(transmitted,reflected,fresnel)+atmosphere.sun.rgb*spec*sun_visibility(v.world_pos,1.0)*0.45;
+        alpha=clamp(0.42+0.53*fresnel,0.42,0.95);
     }
     if material.values.z > 0.5 {
         rgb=apply_fog(rgb,v.world_pos,v.depth);

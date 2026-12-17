@@ -88,11 +88,15 @@ impl Installation{
 impl Installation{
     pub fn cache_menu_music(&self,bank:&mut Bank,name:&str)->Result<(),String>{
         if bank.get(name).is_some(){return Ok(());}
-        if self.cache_sound(bank,name).is_ok(){return Ok(());}
+        let direct_error=match self.cache_sound(bank,name){Ok(())=>return Ok(()),Err(e)=>e};
         let stem=name.trim().trim_matches('"').replace('/',"\\");
         let stem=stem.strip_suffix(".ogg").unwrap_or(&stem);
-        if let (Ok(l),Ok(r))=(self.sound_bytes(&format!("{stem}_l")),self.sound_bytes(&format!("{stem}_r"))){
-            return bank.insert(name.to_owned(),xray_audio::stereo_pair(decode(l)?,decode(r)?)?);
+        let pair=(self.sound_bytes(&format!("{stem}_l")),self.sound_bytes(&format!("{stem}_r")));
+        if let (Ok(l),Ok(r))=pair{
+            match decode(l).and_then(|l|decode(r).and_then(|r|xray_audio::stereo_pair(l,r))){
+                Ok(clip)=>return bank.insert(name.to_owned(),clip),
+                Err(e)=>println!("XRAY_MENU_MUSIC_PAIR_SKIP: {stem}: {e}"),
+            }
         }
         // Some installations store multiple authored menu tracks under the
         // declared directory. Never substitute arbitrary ambient/music assets.
@@ -118,6 +122,20 @@ impl Installation{
                 }
             }
         }
+        // A declared reference may differ only by case in the mounted archive.
+        // Match the exact path or its complete stereo pair; log candidates.
+        let logical=stem.trim_start_matches("sounds\\").to_ascii_lowercase();
+        let paths=self.sound_paths();
+        let exact=|suffix:&str|paths.iter().find(|p|p.replace('/',"\\").to_ascii_lowercase().trim_start_matches("sounds\\")==format!("{logical}{suffix}"));
+        if let Some(path)=exact(".ogg"){
+            if let Ok(clip)=self.read(path,MAX_OGG).and_then(decode){return bank.insert(name.to_owned(),clip);}
+        }
+        if let (Some(l),Some(r))=(exact("_l.ogg"),exact("_r.ogg")){
+            if let Ok(clip)=self.read(l,MAX_OGG).and_then(decode).and_then(|l|self.read(r,MAX_OGG).and_then(decode).and_then(|r|xray_audio::stereo_pair(l,r))){
+                return bank.insert(name.to_owned(),clip);
+            }
+        }
+        println!("XRAY_MENU_MUSIC_AUDIT: declared={name:?}; direct_error={direct_error}; candidates={:?}",paths.iter().filter(|p|p.to_ascii_lowercase().contains("menu")).take(16).collect::<Vec<_>>());
         Err(format!("menu music not found: {name}"))
     }
 }

@@ -41,7 +41,7 @@ pub(super) fn parse_xml(text:&str)->Result<(XmlDocument,usize),String>{
 /// model themselves. Resolve exact authored IDs only, never invent a model.
 impl Installation{
     pub(super) fn character_visuals(&self)->(BTreeMap<String,String>,BTreeMap<String,Vec<(String,String)>>,BTreeMap<String,String>){
-        let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::new();let mut used=0usize;
+        let mut visuals=BTreeMap::new();let mut profiles=BTreeMap::<String,String>::new();let mut classes=BTreeMap::<String,Vec<String>>::new();let mut profile_classes=BTreeMap::<String,Vec<String>>::new();let mut used=0usize;
         let mut paths=self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).filter(|p|{
             let p=p.replace('/',"\\").to_ascii_lowercase();
             p.starts_with("configs\\gameplay\\")&&p.ends_with(".xml")&&(p.contains("character_desc")||p.contains("npc_profile"))
@@ -54,11 +54,14 @@ impl Installation{
             let Ok((doc,_))=parse_xml(&text) else{continue;};
             for c in doc.elements_named("specific_character"){
                 if let (Some(id),Some(v))=(c.find_attribute("id"),c.children_named("visual").next()){
-                    let v=v.get_text().trim();if !v.is_empty(){visuals.insert(id.to_owned(),v.to_owned());for class in c.children_named("class"){classes.entry(class.get_text().trim().to_owned()).or_default().push(id.to_owned());}}
+                    let v=v.get_text().trim();if !v.is_empty(){visuals.insert(id.to_owned(),v.to_owned());for class in c.children_named("class").flat_map(|c|class_names(c.get_text())){classes.entry(class).or_default().push(id.to_owned());}}
                 }
             }
             for c in doc.elements_named("character"){
-                if let (Some(id),Some(class))=(c.find_attribute("id"),c.children_named("class").next()){profile_classes.insert(id.to_owned(),class.get_text().trim().to_owned());}
+                if let Some(id)=c.find_attribute("id"){
+                    let mut names=c.children_named("class").flat_map(|c|class_names(c.get_text())).collect::<Vec<_>>();
+                    names.sort();names.dedup();if !names.is_empty(){profile_classes.insert(id.to_owned(),names);}
+                }
                 if let Some(id)=c.find_attribute("id"){
                     let mut choices=c.children_named("specific_character");
                     if let Some(v)=choices.next(){let v=v.get_text().trim();if !v.is_empty()&&choices.next().is_none(){profiles.insert(id.to_owned(),v.to_owned());}}
@@ -67,18 +70,18 @@ impl Installation{
         }
         profiles.retain(|_,id|visuals.contains_key(id));
         let mut pools=BTreeMap::new();
-        for (profile,class) in profile_classes{
-            // Exact authored identities always override class selection.
+        for (profile,names) in profile_classes{
+            // Preserve explicit identities; match each declared class token.
             if visuals.contains_key(&profile)||profiles.contains_key(&profile){continue;}
-            if let Some(ids)=classes.get_mut(&class){
-                ids.sort();ids.dedup();
-                let mut pool=ids.iter().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>();
-                pool.sort();pool.dedup();
-                if !pool.is_empty(){pools.insert(profile,pool);}
-            }
+            let mut pool=names.iter().filter_map(|class|classes.get(class)).flatten().filter_map(|id|visuals.get(id).map(|v|(id.clone(),v.clone()))).collect::<Vec<_>>();
+            pool.sort();pool.dedup();
+            if !pool.is_empty(){pools.insert(profile,pool);}
         }
         println!("XRAY_CHARACTER_PROFILES: visual_ids={}; class_pools={}; pool_visuals={}",visuals.len(),pools.len(),pools.values().map(Vec::len).sum::<usize>());(visuals,pools,profiles)
     }
+}
+fn class_names(value:&str)->impl Iterator<Item=String>+'_{
+    value.split(|c:char|c==','||c.is_ascii_whitespace()).map(str::trim).filter(|s|!s.is_empty()).take(64).map(str::to_owned)
 }
 /// Stable per-agent class selection, without replacing an explicit identity.
 pub(super) fn select_character(exact:&BTreeMap<String,String>,pools:&BTreeMap<String,Vec<(String,String)>>,aliases:&BTreeMap<String,String>,profile:&str,id:u32)->Option<(String,String)>{
@@ -94,6 +97,7 @@ pub(super) fn select_character(exact:&BTreeMap<String,String>,pools:&BTreeMap<St
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn authored_class_list_keeps_each_token(){assert_eq!(class_names("stalker, veteran elite").collect::<Vec<_>>(),vec!["stalker","veteran","elite"]);}
     #[test]fn class_selection_is_stable_and_exact_wins(){
         let exact=BTreeMap::from([("named".into(),"unique.ogf".into())]);
         let pools=BTreeMap::from([("class".into(),vec![("a".into(),"a.ogf".into()),("b".into(),"b.ogf".into()),("c".into(),"c.ogf".into())]),("named".into(),vec![("wrong".into(),"wrong.ogf".into())])]);

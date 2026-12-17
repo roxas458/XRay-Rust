@@ -106,6 +106,7 @@ impl Shadow{
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,group,&[]);
         let mut triangles=0u64;
         for (_,_,m) in candidates{
+            if budget.saturating_sub(triangles)==0{break;}
             let mut bound=false;
             for range in m.ranges(&frustum,None){
                 let n=u64::from(range.end-range.start)/3;
