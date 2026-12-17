@@ -515,7 +515,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
             let mut terrain_gpu=BTreeMap::<String,(Texture,Texture,f32)>::new();let mut terrain_bytes=0usize;
-            let terrain_budget=match quality{xray_rust::render::world::Quality::Low=>6,xray_rust::render::world::Quality::Medium=>12,xray_rust::render::world::Quality::High=>24}*1024*1024;
+            let terrain_budget=match quality{xray_rust::render::world::Quality::Low=>9,xray_rust::render::world::Quality::Medium=>15,xray_rust::render::world::Quality::High=>24}*1024*1024;
             let (mut scene,missing)=batch_quality(parts,quality,|key|{
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
@@ -526,9 +526,9 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     println!("XRAY_TERRAIN_INPUT: {key}; name={}; base={}; mask={}; layers={}/4; scale={}",s.name,base.is_some(),mask.is_some(),layers.iter().flatten().count(),s.terrain_scale);
                     if let Some(mask)=mask.as_ref(){
                         if base.is_some()&&std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){
-                            let tile=quality.normal_side().max(128);
+                            let tile=quality.normal_side().max(256);
                             if let Ok(atlas)=terrain_atlas(std::array::from_fn(|i|layers[i].as_ref()),tile){
-                                if let Ok(mask)=shrink(Texture{width:mask.width,height:mask.height,rgba:mask.rgba.clone()},quality.terrain_side()){
+                                if let Ok(mask)=xray_rust::render::world::shrink_ref(mask,quality.terrain_side()){
                                     let cost=atlas.rgba.len()+mask.rgba.len();
                                     if terrain_bytes+cost<=terrain_budget{
                                         terrain_bytes+=cost;terrain_gpu.insert(key.to_owned(),(mask,atlas,s.terrain_scale));return Ok(base.unwrap());

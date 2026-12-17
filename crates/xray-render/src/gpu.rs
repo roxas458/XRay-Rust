@@ -412,7 +412,7 @@ impl State {
         let eligible_triangles=self.meshes.iter().filter(|m|!m.hidden).map(|m|u64::from(m.count)/3).sum::<u64>();
         let sector=self.topology.as_ref().and_then(|_|self.player.as_ref()).and_then(|s|s.world.camera_sector(camera_pos.to_array()));
         let visibility_started=Instant::now();
-        let reachable=self.topology.as_ref().zip(sector).and_then(|(topology,sector)|{
+        let reachable=self.topology.as_ref().filter(|_|self.portal_enabled||*{static DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();DIAGNOSTICS.get_or_init(||std::env::var("XRAY_PORTAL_DIAGNOSTICS").as_deref()==Ok("1"))}).zip(sector).and_then(|(topology,sector)|{
             let seeds=topology.boundary_seeds(sector,|p|advanced_visibility::portal_near(p,camera_pos));
             topology.clipped(&seeds,|p|advanced_visibility::portal_window(p,vp,camera_pos))
         });

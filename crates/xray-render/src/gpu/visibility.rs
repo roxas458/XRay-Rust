@@ -60,8 +60,9 @@ pub(super) fn build_lod(vertices:&[Vertex],indices:&mut Vec<u32>,spans:Vec<crate
     if cursor<full_count{out.push(LodDraw{near:cursor..full_count,far:None,bounds,coarse:std::cell::Cell::new(false),impostor:None});}
     out
 }
+fn aggressive_lod()->bool{static VALUE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();*VALUE.get_or_init(||std::env::var("XRAY_AGGRESSIVE_LOD").as_deref()==Ok("1"))}
 fn use_far(bounds:Bounds,eye:Vec3,previous:bool)->bool{
-    let threshold=(bounds.radius*50.).max(60.)*if previous{0.90}else{1.10};
+    let threshold=if aggressive_lod(){(bounds.radius*40.).max(45.)}else{(bounds.radius*50.).max(60.)}*if previous{0.90}else{1.10};
     bounds.valid()&&eye.is_finite()&&bounds.center.distance_squared(eye)>threshold.powi(2)
 }
 pub(super) fn lod_ranges<'a>(draws:&'a [LodDraw],frustum:&'a Frustum,eye:Option<Vec3>)->impl Iterator<Item=Range<u32>>+'a{

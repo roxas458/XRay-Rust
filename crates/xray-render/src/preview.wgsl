@@ -150,17 +150,21 @@ struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @lo
 struct SurfaceSample { albedo:vec4<f32>, normal:vec3<f32>, gloss:f32, ao:f32, emission:f32, }
 // The terrain detail atlas has four independent periodic tiles with gutters.
 // Sample only mip zero and fade to the stored per-layer mean at unresolved frequencies.
-fn terrain_detail(uv:vec2<f32>,ux:vec2<f32>,uy:vec2<f32>,scale:f32)->vec3<f32>{
+fn terrain_detail(uv:vec2<f32>,world_xz:vec2<f32>,wx:vec2<f32>,wy:vec2<f32>,depth:f32,scale:f32)->vec3<f32>{
     let dimensions=vec2<f32>(textureDimensions(detail_tex,0));
     let stride=vec2<f32>(dimensions.x,dimensions.y-1.0)*0.5;let inner=stride-vec2<f32>(2.0);
-    let tile_uv=vec2<f32>(1.0)+fract(uv*scale)*inner;
+    // World-aligned close detail avoids stretching a few repeats across the
+    // entire level mask. The mask remains in its original authored UV space.
+    // Fade high frequencies into the authored layer average in the distance.
+    let repeat_rate=clamp(scale/128.0,0.0625,0.5);
+    let tile_uv=vec2<f32>(1.0)+fract(world_xz*repeat_rate)*inner;
     let mask_size=vec2<f32>(textureDimensions(height_tex,0));
     let mask_uv=clamp(uv,vec2<f32>(0.5)/mask_size,vec2<f32>(1.0)-vec2<f32>(0.5)/mask_size);
     let weights=textureSampleLevel(height_tex,color_sampler,mask_uv,0.0);
     let sum=dot(weights,vec4<f32>(1.0));
     if sum<0.0001{return vec3<f32>(1.0);}
-    let footprint=max(length(ux*scale*inner),length(uy*scale*inner));
-    let fade=1.0-smoothstep(0.65,2.5,footprint);
+    let footprint=max(length(wx*repeat_rate*inner),length(wy*repeat_rate*inner));
+    let fade=(1.0-smoothstep(1.0,4.0,footprint))*(1.0-smoothstep(35.0,100.0,depth));
     var rgb=vec3<f32>(0.0);
     for(var i=0u;i<4u;i+=1u){
         if weights[i]>0.0001{
@@ -197,7 +201,7 @@ fn sample_surface(v:Out)->SurfaceSample {
     var texel=textureSampleGrad(color_tex,color_sampler,uv,ux,uy);
     let scale=material.surface.z;
     if material.surface.w<0.0 && scale>0.0 {
-        texel=vec4<f32>(texel.rgb*terrain_detail(uv,ux,uy,scale),texel.a);
+        texel=vec4<f32>(texel.rgb*terrain_detail(uv,v.world_pos.xz,dx.xz,dy.xz,v.depth,scale),texel.a);
     }else if scale>0.0 && v.depth<55.0 {
         let detail=textureSampleGrad(detail_tex,color_sampler,uv*scale,ux*scale,uy*scale).rgb;
         let footprint=max(length(ux*scale),length(uy*scale));

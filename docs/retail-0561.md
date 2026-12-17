@@ -1,0 +1,14 @@
+# 0.56.1 — Retail Visual Fidelity & NPC Stability
+
+## Retail 0.56.0 evidence
+User's Windows x64 retail CoP test: 1920x1027, Deferred + HDR, Vulkan, NVIDIA GeForce 920MX. 24.0–34.1 FPS over reported intervals; cumulative GPU scene mean 32.58 ms (135 samples). 13,001 loaded world visuals, 118 sectors, 495 portals, 2,423 authored LOD visuals, 85 simulated NPCs. Observed 807 ms and 328 ms frame spikes. No matched baseline or process RAM/VRAM measurement. Optional HOM, portal and archive modes were off.
+
+## Source changes
+- Terrain: keep the original RGBA masks, base and four diffuse detail layers; increase low-quality terrain tile resolution from 128 to 256 and its bounded budget from 6 to 9 MiB. Experimental world-aligned close detail frequency, derivative-based fade and distance fade avoid coarse level-wide tiling. This is a visual approximation, not an exact reproduction of retail shader math.
+- NPC identity: exact specific characters preserved; class pools now select stable per-agent variants rather than the first model. Spawn records with explicit visuals remain authoritative. Generated startup groups prefer 1.8 m separation on linked nodes, retaining the existing clearance fallback. Physics-mode online activation limited to four new agents per simulation tick. No claim that every authored job, dialogue, squad or model is now implemented; the existing 24 visual-slot budget may need reassessment after model variety increases.
+- UI: prioritize menu artwork and selector resources for both startup and pause; bounded in-game decoded budget 96 MiB instead of 64 MiB (startup unchanged). Fallback text fits the rectangle. Normalize legacy font sheet aliases and tolerate non-UTF8 metadata comments. Resolve complete left/right menu music pairs under the declared directory. Resource availability still needs validation. No new proprietary assets.
+- Renderer: avoid portal traversal if culling and diagnostics are disabled; use XRAY_PORTAL_DIAGNOSTICS=1 for diagnostics without culling. Existing forward and deferred paths share the revised terrain material shader.
+- Optional XRAY_AGGRESSIVE_LOD=1: earlier authored LOD selection; default thresholds remain unchanged. Validate visual quality and performance separately.
+
+## Manual verification
+Use the manual Windows x64 validation workflow (no automatic dispatch); artifact XRay-Rust-0.56.1-Windows-x64-experimental. Start a new experimental session, not a prior save. Compare same route, time, resolution and renderer with 0.56.0; check pause menu, terrain near and far, variety/placement of NPCs, frame spikes, font and menu audio logs. Keep the 0.56.0 successful build as a fallback. Source edits and tests are not compiled or retail-tested at publication. Full retail terrain shader parity, all authored smart jobs, broader UI scaling and true deferred performance improvement remain unverified.
