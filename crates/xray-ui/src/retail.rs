@@ -21,7 +21,7 @@ pub struct Layout{
     pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
-pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
+pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub global_map:Option<String>,pub menu_sounds:Vec<String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
 fn attr(n:Node<'_, '_>,key:&str)->Option<f32>{n.attribute(key)?.parse::<f32>().ok().filter(|v|v.is_finite())}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
     let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
@@ -150,7 +150,7 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{
             }
             if tag=="shniaga_wnd"{l.menu=r;}
             if tag=="buttons_region"{l.menu=r;l.row_gap=attr(n,"vert_interval").unwrap_or(0.).clamp(0.,40.);}
-            if let Some(t)=n.children().find(|c|c.has_tag_name("texture")).or_else(||if tag.starts_with("progress_bar"){n.children().find(|c|c.has_tag_name("progress")).and_then(|p|p.children().find(|c|c.has_tag_name("texture")))}else{None}){
+            if let Some(t)=n.children().find(|c|c.has_tag_name("texture")).or_else(||n.children().find(|c|c.has_tag_name("texture_e"))).or_else(||if tag.starts_with("progress_bar"){n.children().find(|c|c.has_tag_name("progress")).and_then(|p|p.children().find(|c|c.has_tag_name("texture")))}else{None}){
                 if let Some(reference)=t.text().filter(|s|!s.trim().is_empty()).or_else(||t.attribute("name")).or_else(||t.attribute("id")).map(normalize).filter(|v|!v.is_empty()){
                     if l.pictures.len()<2048&&visible{l.pictures.push(Picture{name,rect:r,reference,crop:rectangle(t),animation:Animation::from_node(n).or_else(||Animation::from_node(t)),node:index,opacity:(u16::from(opacity)*u16::from(attr(t,"a").or_else(||attr(t,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8)/255) as u8});}
                 }
@@ -534,5 +534,26 @@ mod inventory_053_tests{
     #[test]fn authored_grid_bounds(){
         let l=parse_layout("actor_menu","<main x='10' y='20' width='1024' height='768'><dragdrop_bag x='100' y='200' width='300' height='400' cols_num='7' rows_num='14'/></main>").unwrap();
         let g=l.inventory_grid(&["dragdrop_bag"]).unwrap();assert_eq!((g.rect.x,g.rect.y,g.cols,g.rows),(110.,220.,7,14));
+    }
+}
+
+impl Layout{
+    /// Some retail C++ dialogs attach sibling XML anchors to a parent window.
+    /// Apply its offset only when the child is not already nested in that window.
+    pub fn attached_anchor(&self,name:&str,parent:&str)->Option<Rect>{
+        let r=self.anchor(name)?;
+        let index=self.nodes.iter().position(|n|n.name==name&&n.rect.is_some())?;
+        if self.node_within(index,parent){return Some(r);}
+        let p=self.anchor(parent)?;
+        Some(Rect{x:r.x+p.x,y:r.y+p.y,..r})
+    }
+}
+#[cfg(test)]
+mod story_layout_tests{
+    use super::*;
+    #[test]fn attached_dialog_list_offset_once(){
+        let l=parse_layout("talk","<frame_top x='198' y='10' width='630' height='543'/><answers_list x='44' y='60' width='544' height='444'/><frame_bottom x='198' y='543' width='630' height='193'><questions_list x='44' y='45' width='544' height='139'/></frame_bottom>").unwrap();
+        assert_eq!(l.attached_anchor("answers_list","frame_top").unwrap().x,242.);
+        assert_eq!(l.attached_anchor("questions_list","frame_bottom").unwrap().y,588.);
     }
 }

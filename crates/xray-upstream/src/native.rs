@@ -271,6 +271,15 @@ impl Installation {
 
 impl Installation{
     pub fn mounted_paths(&self)->Vec<String>{self.search.list_files().iter().map(|a|a.get_logical_path().as_str().to_owned()).collect()}
+    pub fn global_map_texture(&self)->Result<String,String>{
+        use xrf_ltx_project::{LtxProject,LtxProjectOptions};
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let maps=project.config_path("game_maps_single.ltx").and_then(|p|project.read_resolution(&p));
+        if let Ok(config)=maps{if let Some(reference)=config.ltx.get_from("global_map","texture"){if let Ok(path)=self.resolve_ui_texture(reference){return Ok(path);}}}
+        let config=project.system_ltx().map_err(err)?;
+        let reference=config.ltx.get_from("global_map","texture").ok_or("global map texture missing")?;
+        self.resolve_ui_texture(reference)
+    }
     pub fn level_map_resource(&self,level:&str)->Result<(String,[f32;4]),String>{
         use xrf_ltx_project::{LtxProject,LtxProjectOptions};
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;

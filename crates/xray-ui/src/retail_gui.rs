@@ -534,3 +534,99 @@ impl Skin{
         Some(actions)
     }
 }
+
+impl Skin{
+    pub fn pda_map(&self,ui:&mut egui::Ui,m:&Model,p:&mut Panels,size:Vec2)->bool{
+        let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
+        let before=p.global_map;
+        ui.horizontal_wrapped(|ui|{
+            ui.selectable_value(&mut p.global_map,false,tr("Local map","Карта локации"));
+            ui.add_enabled_ui(self.catalog.global_map.as_ref().is_some_and(|t|self.images.contains_key(t)),|ui|{ui.selectable_value(&mut p.global_map,true,tr("Zone map","Карта Зоны"));});
+            if ui.button("−").clicked(){p.map_view.zoom_at(0.8,[0.5;2]);}
+            if ui.button("+").clicked(){p.map_view.zoom_at(1.25,[0.5;2]);}
+            if ui.button(tr("Reset","Сброс")).clicked(){p.map_view=Default::default();}
+            if !p.global_map&&ui.button(tr("Player","Игрок")).clicked(){p.map_view.pending=Some(m.position);}
+        });
+        if before!=p.global_map{p.map_view=Default::default();}
+        let local=self.catalog.map.as_ref();
+        let texture=if p.global_map{self.catalog.global_map.as_ref()}else{local.map(|v|&v.texture)};
+        let Some((tex,w,h))=texture.and_then(|t|self.images.get(t))else{ui.label(tr("Map texture unavailable","Текстура карты недоступна"));return false;};
+        if let Some(target)=p.map_view.pending.take(){if !p.global_map{if let Some(uv)=local.and_then(|map|map.position(target)){p.map_view.center=uv;p.map_view.zoom=p.map_view.zoom.max(2.);}}}
+        p.map_view.normalize();
+        let available=Vec2::new(size.x.min(ui.available_width()).max(1.),size.y.min(ui.available_height()).max(1.));
+        let aspect=*w as f32/(*h).max(1) as f32;
+        let fit=Vec2::new(available.x.min(available.y*aspect),available.y.min(available.x/aspect));
+        let (outer,_)=ui.allocate_exact_size(available,Sense::hover());
+        let rect=egui::Rect::from_center_size(outer.center(),fit);
+        let response=ui.interact(rect,ui.id().with("pda_map_view"),Sense::click_and_drag());
+        if response.dragged(){let delta=ui.input(|i|i.pointer.delta());p.map_view.pan([delta.x/rect.width().max(1.),delta.y/rect.height().max(1.)]);}
+        if response.hovered(){
+            let scroll=ui.input(|i|i.smooth_scroll_delta.y);
+            if scroll!=0.{let pos=response.hover_pos().unwrap_or(rect.center());p.map_view.zoom_at((scroll*0.005).exp(),[(pos.x-rect.left())/rect.width().max(1.),(pos.y-rect.top())/rect.height().max(1.)]);}
+        }
+        let b=p.map_view.bounds();
+        let painter=ui.painter().with_clip_rect(rect);
+        painter.image(tex.id(),rect,egui::Rect::from_min_max(Pos2::new(b[0],b[1]),Pos2::new(b[2],b[3])),Color32::WHITE);
+        if !p.global_map{if let Some(map)=local{
+            let project=|v:[f32;3]|map.position(v).and_then(|uv|p.map_view.project(uv)).map(|uv|rect.min+Vec2::new(uv[0]*rect.width(),uv[1]*rect.height()));
+            if let Some(pos)=project(m.position){painter.circle_filled(pos,5.,Color32::from_rgb(180,220,150));}
+            for task in m.tasks.iter().filter(|t|t.state==crate::pda::TaskState::Active){
+                if let Some(pos)=task.target.and_then(project){
+                    let selected=p.task_selected.as_deref()==Some(task.id.as_str());
+                    painter.circle_stroke(pos,if selected{7.}else{5.},egui::Stroke::new(2.,Color32::from_rgb(235,195,82)));
+                    if response.hover_pos().is_some_and(|v|v.distance(pos)<12.){painter.text(pos+Vec2::new(8.,-8.),Align2::LEFT_BOTTOM,&task.title,FontId::proportional(13.),Color32::WHITE);}
+                }
+            }
+        }}
+        true
+    }
+    pub fn story_dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
+        let screen=ctx.screen_rect();let dialogue=p.screen==Screen::Dialogue;
+        let l=if dialogue{self.layout("talk",screen).or_else(||self.layout("ui_talk",screen))?}else{self.layout("pda",screen).or_else(||self.layout("pda_wnd",screen))?};
+        let canvas=if !l.source.contains("_16.xml")&&screen.width()/screen.height().max(1.)>1.45{egui::Rect::from_center_size(screen.center(),Vec2::new((screen.height()*4./3.).min(screen.width()),screen.height()))}else{screen};
+        if !l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&self.picture(pic).is_some()){return None;}
+        let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
+        let loc=|key:&str,fallback:&str|strings.get(key).cloned().unwrap_or_else(||fallback.to_owned());
+        let mut actions=Vec::new();
+        if dialogue{
+            let history=l.attached_anchor("answers_list","frame_top").or_else(||l.anchor("answers_list"))?;
+            let choices=l.attached_anchor("questions_list","frame_bottom").or_else(||l.anchor("questions_list"))?;
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_black_alpha(120))).show(ctx,|ui|{
+                for pic in l.pictures.iter().filter(|pic|l.within(pic,"frame_top")||l.within(pic,"frame_bottom")||matches!(pic.name.as_str(),"bottom_background"|"left_character_icon"|"right_character_icon")){
+                    if let Some((t,uv))=self.picture(pic){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+                }
+                let area=place(canvas,history);
+                ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));p.dialogue_log(ui,m,area.height());});
+                let area=place(canvas,choices);
+                ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);egui::ScrollArea::vertical().id_source("retail_questions").max_height(area.height()).show(ui,|ui|{
+                    for (id,line) in &m.choices{if ui.add(egui::Button::new(line).wrap(true)).clicked(){actions.push(Action::Choose(id.clone()));}}
+                    if m.choices.is_empty(){ui.label(tr("No available replies","Нет доступных реплик"));}
+                    if !p.status.is_empty(){ui.label(&p.status);}
+                });});
+                let r=l.anchor("button_exit").unwrap_or(Rect{x:514.,y:726.,w:157.,h:42.});
+                if self.dialog_button(ui,l,"button_exit",place(canvas,r),&loc("ui_inv_exit",tr("Exit","Выход")),true,false){p.screen=Screen::Game;}
+            });
+        }else{
+            let task_layout=self.layout("pda_tasks",screen).or_else(||self.layout("pda_map",screen));
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(19,24,19))).show(ctx,|ui|{
+                for pic in l.pictures.iter().filter(|pic|matches!(pic.name.as_str(),"background_static"|"noice_static"|"caption_static"|"anim_static")){
+                    if let Some((t,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+                }
+                let tabs=place(canvas,Rect{x:55.,y:49.,w:790.,h:36.});
+                ui.allocate_ui_at_rect(tabs,|ui|{ui.horizontal_wrapped(|ui|{
+                    ui.selectable_value(&mut p.pda_tab,0,loc("pda_btn_quests",tr("Tasks","Задания")));
+                    ui.selectable_value(&mut p.pda_tab,1,loc("pda_btn_map",tr("Map","Карта")));
+                    ui.label(format!("{} · {:02}:{:02}",m.level,(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
+                });});
+                let area=if p.pda_tab==1{task_layout.and_then(|t|t.anchor("level_frame").and_then(|r|t.nodes.iter().position(|n|n.name=="level_frame").filter(|&i|t.node_within(i,"main_wnd")).map(|_|r).or_else(||t.anchor("main_map_frame").map(|_|Rect{x:r.x+35.,y:r.y+190.,..r})))).unwrap_or(Rect{x:45.,y:105.,w:930.,h:595.})}else{Rect{x:45.,y:105.,w:930.,h:595.}};
+                let area=place(canvas,area);
+                ui.allocate_ui_at_rect(area,|ui|{ui.set_clip_rect(area);ui.set_width(area.width().max(1.));
+                    if p.pda_tab==1{self.pda_map(ui,m,p,Vec2::new(area.width(),(area.height()-36.).max(1.)));}else{egui::ScrollArea::vertical().id_source("pda_tasks").max_height(area.height()).show(ui,|ui|{p.task_journal(ui,m);});}
+                });
+                let r=l.anchor("close_button").unwrap_or(Rect{x:940.,y:720.,w:65.,h:30.});
+                if self.dialog_button(ui,l,"close_button",place(canvas,r),tr("Close","Закрыть"),true,false){p.screen=Screen::Game;}
+            });
+        }
+        Some(actions)
+    }
+}

@@ -18,7 +18,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             Err(e)=>{failed+=1;if failed<=8{println!("XRAY_UI_SKIP: {p}: {e}");}}
         }
     }
-    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","zone_map","zone_map_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_save_dlg_16","ui_mm_load_dlg","ui_mm_load_dlg_16","pda","pda_16","pda_wnd","pda_wnd_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16","ui_mm_loading","ui_mm_loading_16","loading","loading_16","load_screen","load_screen_16"];
+    let names=["ui_mm_main","ui_mm_main_16","maingame","maingame_16","zone_map","zone_map_16","ui_inventory","ui_inventory_16","actor_menu","actor_menu_16","talk","talk_16","ui_talk","ui_talk_16","ui_mm_opt","ui_mm_opt_16","ui_mm_save_dlg","ui_mm_save_dlg_16","ui_mm_load_dlg","ui_mm_load_dlg_16","pda","pda_16","pda_wnd","pda_wnd_16","pda_tasks","pda_tasks_16","pda_map","pda_map_16","map_wnd","map_wnd_16","ui_cursor","ui_cursor_16","ui_mm_loading","ui_mm_loading_16","loading","loading_16","load_screen","load_screen_16"];
     for name in names{
         if menu_only&&!name.starts_with("ui_mm")&&!name.contains("loading")&&!name.contains("load_screen")&&!name.starts_with("ui_cursor"){continue;}
         let p=format!("configs\\ui\\{name}.xml");
@@ -78,7 +78,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         catalog.sprites.insert("retail_cursor".into(),xray_rust::ui::retail::Sprite{texture:cursor.into(),rect:Some(xray_rust::ui::retail::Rect{x:0.,y:0.,w:40.,h:40.})});
     }
     println!("XRAY_UI_STAGE: map");
-    if !menu_only{if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}}
+    if !menu_only{if let Ok((texture,bounds))=install.level_map_resource(level){catalog.map=Some(xray_rust::ui::retail::MapImage{texture,bounds});}catalog.global_map=install.global_map_texture().ok();}
     println!("XRAY_UI_STAGE: video_discovery");
     let mut videos=BTreeMap::new();
     // Match video by the same texture reference in an authored menu picture.
@@ -121,11 +121,11 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     menu.extend(catalog.fonts.values().map(|f|f.texture.clone()));
     if let Some(cursor)=catalog.sprites.get("retail_cursor"){menu.insert(cursor.texture.clone());}
     if catalog.sprites.values().any(|s|s.texture==icon_path)&&!wanted.iter().any(|s|s==icon_path){wanted.push(icon_path.to_owned());}
-    for extra in [catalog.menu_font.as_ref().map(|f|f.texture.clone()),catalog.map.as_ref().map(|m|m.texture.clone()),catalog.sprites.get("retail_cursor").map(|s|s.texture.clone())].into_iter().flatten(){
+    for extra in [catalog.menu_font.as_ref().map(|f|f.texture.clone()),catalog.map.as_ref().map(|m|m.texture.clone()),catalog.global_map.clone(),catalog.sprites.get("retail_cursor").map(|s|s.texture.clone())].into_iter().flatten(){
         if !wanted.contains(&extra){wanted.push(extra);}
     }
     for font in catalog.fonts.values(){if !wanted.contains(&font.texture){wanted.push(font.texture.clone());}}
-    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path{1}else{2});
+    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path||catalog.map.as_ref().is_some_and(|m|&m.texture==p)||catalog.global_map.as_ref()==Some(p){1}else{2});
     let mut seq_frames=std::collections::BTreeSet::new();
     for path in wanted.clone().into_iter().take(128){
         let seq=format!("{}.seq",path.trim_end_matches(".dds"));
@@ -134,7 +134,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
     }
     for frame in seq_frames{menu.insert(frame.clone());if !wanted.contains(&frame){wanted.push(frame);}}
-    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path{1}else{2});
+    wanted.sort_by_key(|p|if menu.contains(p){0}else if p==icon_path||catalog.map.as_ref().is_some_and(|m|&m.texture==p)||catalog.global_map.as_ref()==Some(p){1}else{2});
     for path in wanted.into_iter().take(128){
         let actual=index.ui_texture(&path).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{
