@@ -84,3 +84,26 @@ mod tests{
         assert_eq!(l.validated().unwrap().direction,[0.,0.,1.]);
     }
 }
+
+/// Bounded world-space fog ramp shared by the forward and deferred uniforms.
+pub fn fog_range(density:f32,distance:f32)->[f32;2]{
+    let density=if density.is_finite(){density.clamp(0.,1.)}else{0.};
+    let distance=if distance.is_finite(){distance.clamp(10.,10_000.)}else{100.};
+    let end=(distance*0.99).max(10.);
+    let start=((1.-density)*0.85*distance).clamp(0.,end-1.);
+    [start,end]
+}
+#[cfg(test)]
+mod fog_range_tests{
+    use super::*;
+    #[test]fn density_moves_fog_onset_not_horizon(){
+        let clear=fog_range(0.,100.);let dense=fog_range(1.,100.);
+        assert_eq!(clear,[85.,99.]);assert_eq!(dense,[0.,99.]);
+        assert!(fog_range(0.7,100.)[0]<fog_range(0.2,100.)[0]);
+    }
+    #[test]fn invalid_fog_inputs_have_finite_ordered_range(){
+        for (d,r) in [(f32::NAN,f32::INFINITY),(-1.,0.),(2.,f32::MAX)]{
+            let [a,b]=fog_range(d,r);assert!(a.is_finite()&&b.is_finite()&&a>=0.&&b>=a+1.);
+        }
+    }
+}

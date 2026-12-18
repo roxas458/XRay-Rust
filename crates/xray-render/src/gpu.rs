@@ -155,7 +155,11 @@ impl State {
         let lod_enabled=free&&std::env::var("XRAY_AUTHORED_LOD").as_deref()!=Ok("0");
         let stream_enabled=free&&(scene.archive.is_some()||std::env::var("XRAY_TEXTURE_STREAM").as_deref()==Ok("1"));
         let mut staging_bytes=0usize;
-        let cutout_mips=free&&std::env::var("XRAY_CUTOUT_MIPS").as_deref()==Ok("1");
+        let cutout_setting=std::env::var("XRAY_CUTOUT_MIPS");
+        let cutout_mips=free&&cutout_setting.as_deref()!=Ok("0");
+        let all_cutout_mips=cutout_mips&&cutout_setting.as_deref()==Ok("1");
+        let foliage_reserve=if cutout_mips&&scene.meshes.iter().any(|m|m.material.name.starts_with("foliage:")&&matches!(m.material.mode,crate::DrawMode::Cutout(_))){mip_budget/4}else{0};
+        let mut foliage_mip_bytes=0usize;
         for m in scene.meshes {
             let transparent=m.material.mode.transparent();
             let mut values=m.material.mode.params(free);
@@ -192,11 +196,12 @@ impl State {
             // The cache identity includes the authored alpha threshold;
             // otherwise different cutout materials could share wrong mips.
             let mip_kind=if t.width.max(t.height)<=16{0}else{match m.material.mode{
-                crate::DrawMode::Opaque=>1,crate::DrawMode::Cutout(a) if cutout_mips=>2+u16::from(a),_=>0,
+                crate::DrawMode::Opaque=>1,crate::DrawMode::Cutout(a) if cutout_mips&&(all_cutout_mips||values[3]>0.5)=>2+u16::from(a),_=>0,
             }};
             let key=(t.width,t.height,hasher.finish(),mip_kind);
             let texture=if let Some(cached)=texture_cache.get(&key){Arc::clone(cached)}else{
-            let available=mip_budget.saturating_sub(mip_bytes);
+            let foliage_mip=values[3]>0.5&&mip_kind>=2;
+            let available=mip_budget.saturating_sub(mip_bytes).saturating_sub(if foliage_mip{0}else{foliage_reserve.saturating_sub(foliage_mip_bytes)});
             let mips=match mip_kind{0=>Vec::new(),1=>crate::mip::chain_budgeted(&t,available).unwrap_or_default(),a=>crate::mip::cutout_chain_budgeted(&t,available,(a-2) as u8).unwrap_or_default()};
             let texture=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&m.material.name),size:extent,mip_level_count:1+mips.len() as u32,sample_count:1,
                 dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
@@ -205,7 +210,7 @@ impl State {
             for (i,mip) in mips.iter().enumerate(){
                 let size=wgpu::Extent3d{width:mip.width,height:mip.height,depth_or_array_layers:1};
                 queue.write_texture(wgpu::ImageCopyTexture{texture:&texture,mip_level:i as u32+1,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&mip.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(mip.width*4),rows_per_image:Some(mip.height)},size);
-                mip_bytes+=mip.rgba.len();payload.textures+=mip.rgba.len() as u64;
+                mip_bytes+=mip.rgba.len();if foliage_mip{foliage_mip_bytes+=mip.rgba.len();}payload.textures+=mip.rgba.len() as u64;
             }
             payload.textures+=t.rgba.len() as u64;
             texture_cache.insert(key,Arc::clone(&texture));texture};
@@ -235,7 +240,7 @@ impl State {
         println!("XRAY_GPU_PAYLOAD: vertices={}; indices={}; unique_texture_bytes={}; material_uniforms={}; estimated_scene_payload_bytes={}",payload.vertices,payload.indices,payload.textures,payload.uniforms,payload.total());
         println!("XRAY_GPU_NORMALS: unique={}; mip_bytes={normal_mip_bytes}; mip_budget={normal_mip_budget}",normal_cache.len());
         println!("XRAY_STREAM_INIT: enabled={stream_enabled}; staged_bytes={staging_bytes}; staged_meshes={}",meshes.iter().filter(|m|m.stream.is_some()).count());
-        println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}; cutout={cutout_mips}");
+        println!("XRAY_GPU_MIPS: bytes={mip_bytes}; budget={mip_budget}; cutout={cutout_mips}; foliage_mip_bytes={foliage_mip_bytes}");
         println!("XRAY_GPU_DETAIL: unique={}",detail_cache.len());
         drop(texture_cache);drop(normal_cache);drop(detail_cache);drop(height_cache);
         // Isolate compute initialization validation from the existing renderer.
@@ -382,12 +387,13 @@ impl State {
         let camera_pos=if self.free{self.eye}else{eye};
         let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         if let Some(e)=self.environment.as_mut(){
-            e.set_observer(self.eye.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;hemi_color=s.hemi;sun_shafts=s.sun_shafts;
+            e.set_observer(camera_pos.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;hemi_color=s.hemi;sun_shafts=s.sun_shafts;
             if self.free{sky_index=self.sky.as_ref().and_then(|sky|sky.prepare(&self.queue,s,sky_forward,aspect,self.wind_time,atmospheric));}
             // The authored sky color is a multiplier, so use a neutral sky base.
             clear=wgpu::Color{r:f64::from((s.sky[0]*0.32).clamp(0.,1.)),g:f64::from((s.sky[1]*0.42).clamp(0.,1.)),b:f64::from((s.sky[2]*0.55).clamp(0.,1.)),a:1.};
             let fog=s.fog.map(crate::world::display_to_linear);
-            env=[[fog[0],fog[1],fog[2],s.fog_density],[((1.-s.fog_density)*0.85*s.fog_distance).max(0.),(s.fog_distance*0.99).max(10.),s.rain,1.],
+            let [fog_start,fog_end]=crate::lighting::fog_range(s.fog_density,s.fog_distance);
+            env=[[fog[0],fog[1],fog[2],s.fog_density],[fog_start,fog_end,s.rain,1.],
                  [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         }
         env[2][3]=self.wind_time;

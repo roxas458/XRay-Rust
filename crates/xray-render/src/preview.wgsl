@@ -357,32 +357,39 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
         // the same attenuation to both. This is not a dynamic shadow map.
         
         let ambient=probe_ambient(position);
-        let hemisphere=atmosphere.hemi.rgb*(0.35+0.65*clamp(normal.y*0.5+0.5,0.0,1.0))*ao;
+        let sky_access=clamp(ao,0.0,1.0);
+        let hemi_orientation=select(0.35+0.65*clamp(normal.y*0.5+0.5,0.0,1.0),0.60+0.40*abs(normal.y),foliage);
+        let hemisphere=atmosphere.hemi.rgb*hemi_orientation*sky_access;
         let retail_lighting=atmosphere.hemi.w>0.5;
         let baked=clamp(ao,0.0,1.0);
         // Keep local/direct illumination independent from the baked
         // hemisphere term; modulated ambient avoids bright indoor leaks.
-        let ambient_factor=select(1.0,0.25+0.75*baked,retail_lighting);
-        let indirect=(ambient*ambient_factor+hemisphere)*contact_ao;
-        let visibility=sun_visibility(position,sun);
+        let ambient_factor=select(1.0,0.55+0.45*baked,retail_lighting);
+        // Bounded diffuse bounce retains readable shaded surfaces without adding sunlight.
+        let bounce=min(vec3<f32>(0.12),vec3<f32>(0.045)+max(ambient,atmosphere.hemi.rgb)*0.20);
+        let indirect=max(ambient*ambient_factor+hemisphere,bounce)*contact_ao;
+        let daylight=smoothstep(-0.02,0.08,sun_direction.y);
+        let solar_access=clamp(sun_access,0.0,1.0)*daylight;
+        var visibility=1.0;
+        if solar_access>0.001&&(sun>0.0||foliage){visibility=sun_visibility(position,sun);}
         let to_eye=atmosphere.eye.xyz-position;
         let view_dir=to_eye/max(length(to_eye),0.0001);
         let half_vector=view_dir-normalize(atmosphere.direction.xyz);
         let half_dir=half_vector/max(length(half_vector),0.0001);
         let wet=wet_factor(normal,position)*(1.0-clamp(emission,0.0,1.0))*profile.z;
         let puddle=puddle_factor(position,normal,wet,profile.z);
-        let shine=mix(gloss,max(gloss,0.7),wet);
+        let shine=mix(gloss,max(gloss,0.7),wet)*select(1.0,0.35,foliage);
         // A dielectric's highlight is reflected light, not diffuse
         // albedo. Keep it separate so dark materials retain solar glints.
         let highlight=shine*0.14*pow(max(dot(normal,half_dir),0.0),16.0)*sun;
-        let solar=atmosphere.sun.rgb*sun_access*mix(0.18,1.0,visibility);
+        let solar=atmosphere.sun.rgb*solar_access*mix(0.10,1.0,visibility);
         let direct=solar*sun;
         // Two-sided leaf transmission approximation: light behind the
         // visible leaf, bounded by the authored sunlight and shadow map.
         let leaf_transmission=select(0.0,0.24*max(-ndl,0.0)*max(dot(-view_dir,sun_direction),0.0),foliage);
-        let transmitted=albedo*atmosphere.sun.rgb*leaf_transmission*sun_access*mix(0.18,1.0,visibility)*vec3<f32>(0.95,1.0,0.70);
+        let transmitted=albedo*solar*leaf_transmission*vec3<f32>(0.95,1.0,0.70);
         let local=local_illumination(position,normal);
-        rgb=albedo*max(indirect+direct+local,vec3<f32>(0.045))+solar*highlight;
+        rgb=albedo*(indirect+direct+local)+solar*highlight;
         // Low-cost analytic sky response, not a reflected scene or cubemap.
         let facing=abs(dot(normal,view_dir));
         let sky_reflection=reflect(-view_dir,select(-normal,normal,dot(normal,view_dir)>=0.0));
@@ -396,11 +403,12 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
             let reflected=environment_lod(sky_reflection,rough);
             // Separate tinted specular from the diffuse response; this is
             // an independent legacy approximation, not the retail LUT.
-            rgb=albedo*(indirect+local+atmosphere.sun.rgb*sun*sun_access*mix(0.18,1.0,visibility))*(1.0-metal*0.65);
-            rgb+=f*atmosphere.sun.rgb*highlight*sun_access*mix(0.18,1.0,visibility);
+            rgb=albedo*(indirect+local+direct)*(1.0-metal*0.65);
+            rgb+=f*solar*highlight;
             rgb+=reflected*f*(0.15+0.5*shine)*baked*contact_ao;
         }else{
-            rgb=rgb*(1.0-wet*0.25)+environment_color(sky_reflection)*shine*fresnel*(0.12+wet*0.28)*contact_ao;
+            rgb*=1.0-wet*0.25;
+            if shine>0.001{rgb+=environment_color(sky_reflection)*shine*fresnel*(0.12+wet*0.28)*contact_ao*(0.2+0.8*baked);}
         }
         if atmosphere.controls.x>0.5{
             let n=select(-normal,normal,dot(normal,view_dir)>=0.0);
@@ -408,7 +416,7 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
             let metal=clamp(profile.x,0.0,1.0);
             let base=albedo*(1.0-wet*0.25);
             let incoming=-normalize(atmosphere.direction.xyz);
-            let sun_term=brdf(base,n,view_dir,incoming,rough,metal)*atmosphere.sun.rgb*sun_access*mix(0.18,1.0,visibility);
+            let sun_term=brdf(base,n,view_dir,incoming,rough,metal)*solar;
             let f0=mix(vec3<f32>(0.04),base,metal);
             let f=f0+(vec3<f32>(1.0)-f0)*pow(1.0-clamp(dot(n,view_dir),0.0,1.0),5.0);
             let env_color=environment_color(reflect(-view_dir,n));
@@ -427,7 +435,8 @@ fn shade_surface(albedo:vec3<f32>,normal:vec3<f32>,gloss:f32,ao:f32,sun_access:f
         }
         rgb+=transmitted;
         if puddle>0.0{rgb=mix(rgb,environment_color(sky_reflection)*0.55+rgb*0.35,puddle*0.6);}
-        rgb *= 1.0 - 0.18*atmosphere.distance.z;
+        // Weather keyframes already provide the direct and ambient colors;
+        // do not darken every interior and self-lit surface again solely for rain.
     }
     // Authored self-lit materials retain visible color in darkness. This
     // is a bounded forward approximation, not the retail emissive pass.
@@ -470,15 +479,17 @@ fn sun_shafts(position:vec3<f32>)->vec3<f32>{
 // The observer-relative height profile is an approximation, not retail fog volumes.
 fn apply_fog(rgb:vec3<f32>,position:vec3<f32>,depth:f32)->vec3<f32>{
     let start=atmosphere.distance.x;let finish=max(start+1.0,atmosphere.distance.y);
-    let linear_fog=clamp((max(depth,0.0)-start)/(finish-start),0.0,1.0);
+    let delta=position-atmosphere.eye.xyz;
+    let distance=length(delta);
+    let travel=select(max(depth,0.0),distance,atmosphere.distance.w>0.5);
+    let linear_fog=smoothstep(start,finish,travel);
     let base=select(linear_fog*atmosphere.fog.w,linear_fog,atmosphere.distance.w>0.5);
     let shafts=sun_shafts(position);
     if atmosphere.eye.w<0.5||atmosphere.distance.w<0.5{return mix(rgb,atmosphere.fog.rgb,base)+shafts;}
-    let delta=position-atmosphere.eye.xyz;
-    let distance=length(delta);
     let ray=delta/max(distance,0.0001);
     let path=min(distance,max(atmosphere.distance.y,0.0));
-    let density=clamp(atmosphere.fog.w,0.0,1.0);
+    let density=clamp(atmosphere.fog.w*(1.0+0.20*atmosphere.distance.z),0.0,1.0);
+    if density<=0.001||path<=0.01{return mix(rgb,atmosphere.fog.rgb,base)+shafts;}
     var optical=0.0;
     var lit=0.0;
     let sun=-normalize(atmosphere.direction.xyz);
@@ -505,19 +516,60 @@ fn water_normal_at(v:Out)->vec3<f32>{
     let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
     let ripple2=sin(dot(v.world_pos.xz,vec2<f32>(0.31,0.63))-t*1.5);
     let water_uv=v.uv*1.7+vec2<f32>(t*0.023,-t*0.017);
+    let dx=dpdx(v.uv);let dy=dpdy(v.uv);
+    let fade=1.0-smoothstep(35.0,115.0,v.depth);
     var waves=vec2<f32>(0.0);
-    if material.surface.x>0.5{
-        let a=textureSampleLevel(normal_tex,color_sampler,water_uv,0.0).rg*2.0-vec2<f32>(1.0);
-        let b=textureSampleLevel(normal_tex,color_sampler,v.uv*2.3+vec2<f32>(-t*0.014,t*0.019),0.0).rg*2.0-vec2<f32>(1.0);
+    if material.surface.x>0.5&&fade>0.0{
+        let a=textureSampleGrad(normal_tex,color_sampler,water_uv,dx*1.7,dy*1.7).rg*2.0-vec2<f32>(1.0);
+        let b=textureSampleGrad(normal_tex,color_sampler,v.uv*2.3+vec2<f32>(-t*0.014,t*0.019),dx*2.3,dy*2.3).rg*2.0-vec2<f32>(1.0);
         waves=a*0.65+b*0.35;
     }
-    return normalize(vec3<f32>(0.07*ripple+0.035*ripple2+waves.x*0.12,1.0,0.05*ripple2+waves.y*0.12));
+    let rain=1.0+0.30*atmosphere.distance.z;
+    return normalize(vec3<f32>((0.07*ripple+0.035*ripple2+waves.x*0.12)*fade*rain,1.0,(0.05*ripple2+waves.y*0.12)*fade*rain));
+}
+// Straight-alpha water compositing. Opaque screen samples already include fog.
+struct WaterLayer { normal:vec3<f32>, fresnel:f32, body:vec3<f32>, reflected:vec3<f32>, glint:vec3<f32>, }
+fn water_layer(v:Out)->WaterLayer{
+    let eye=atmosphere.eye.xyz-v.world_pos;
+    let view=eye/max(length(eye),0.0001);
+    var n=water_normal_at(v);
+    if dot(n,view)<0.0{n=-n;}
+    let facing=clamp(dot(n,view),0.0,1.0);
+    let grazing=1.0-facing;let g2=grazing*grazing;
+    let fresnel=0.0204+0.9796*g2*g2*grazing;
+    let tint=textureSampleGrad(color_tex,color_sampler,v.uv,dpdx(v.uv),dpdy(v.uv)).rgb;
+    let body=tint*(vec3<f32>(0.12)+probe_ambient(v.world_pos)*0.60+atmosphere.hemi.rgb*0.25);
+    let reflected=environment_lod(reflect(-view,n),clamp(0.08+0.18*atmosphere.distance.z+0.18*smoothstep(45.0,120.0,v.depth),0.0,1.0));
+    let sun=-normalize(atmosphere.direction.xyz);
+    let h=view+sun;
+    let ndl=max(dot(n,sun),0.0);
+    var glint=vec3<f32>(0.0);
+    if ndl>0.0&&sun.y>0.0{
+        let spec=pow(max(dot(n,h/max(length(h),0.0001)),0.0),mix(96.0,38.0,atmosphere.distance.z))*ndl;
+        if spec>0.001{glint=atmosphere.sun.rgb*spec*sun_visibility(v.world_pos,ndl)*0.45*clamp(v.sun_access,0.0,1.0);}
+    }
+    return WaterLayer(n,fresnel,body,reflected,glint);
+}
+fn water_composite(v:Out,w:WaterLayer,scene:vec3<f32>,scene_confidence:f32,thickness:f32,reflection:vec4<f32>)->vec4<f32>{
+    let absorption=mix(0.28,1.0-exp(-max(thickness,0.0)*0.16),scene_confidence);
+    let body_weight=(1.0-w.fresnel)*clamp(absorption,0.08,0.96);
+    let scene_weight=max(1.0-w.fresnel-body_weight,0.0)*scene_confidence;
+    let reflection_weight=w.fresnel*clamp(reflection.a,0.0,1.0);
+    let intrinsic_weight=max(body_weight+w.fresnel-reflection_weight,0.0);
+    let alpha=clamp(body_weight+w.fresnel+scene_weight,0.001,1.0);
+    var intrinsic=(w.body*body_weight+w.reflected*(w.fresnel-reflection_weight)+w.glint)/max(intrinsic_weight,0.001);
+    if material.values.z>0.5{intrinsic=apply_fog(intrinsic,v.world_pos,v.depth);}
+    // Scene and SSR samples have already passed opaque lighting and fog.
+    let premul=intrinsic*intrinsic_weight+scene*scene_weight+reflection.rgb*reflection_weight;
+    return vec4<f32>(premul/alpha,alpha);
 }
 fn shade_forward(v:Out)->vec4<f32>{
+    let mode=material.values.x;
+    if mode==3.0{return water_composite(v,water_layer(v),vec3<f32>(0.0),0.0,0.0,vec4<f32>(0.0));}
     let surface=sample_surface(v);
-    let texel=surface.albedo;let normal=surface.normal;let mode=material.values.x;
+    let texel=surface.albedo;let normal=surface.normal;
     var rgb=shade_surface(texel.rgb,normal,surface.gloss,surface.ao,v.sun_access,surface.emission,v.world_pos,1.0,material.pbr.xyz,material.values.w>0.5);
-    var alpha = 1.0;
+    var alpha=1.0;
     if mode == 2.0 {
         alpha=texel.a;
         if material.pbr.w>0.5{
@@ -528,23 +580,6 @@ fn shade_forward(v:Out)->vec4<f32>{
             rgb=mix(rgb,reflected,f*0.35);
             alpha=clamp(alpha+(1.0-alpha)*f*0.55,0.0,1.0);
         }
-    }
-    if mode == 3.0 {
-        let t=atmosphere.direction.w;
-        let ripple=sin(v.world_pos.x*0.42+t*1.2)*cos(v.world_pos.z*0.36-t);
-        let eye=atmosphere.eye.xyz-v.world_pos;
-        let view=eye/max(length(eye),0.0001);
-        let water_normal=water_normal_at(v);
-        let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(view,water_normal)),0.0,1.0),5.0);
-        let reflected=environment_color(reflect(-view,water_normal))*(0.9+0.1*ripple);
-        // Keep authored water color in transmission and use a Schlick
-        // response instead of a fixed blue/gray tint and fixed opacity.
-        let transmitted=rgb*vec3<f32>(0.72,0.88,0.90);
-        let sun=-normalize(atmosphere.direction.xyz);
-        let h=view+sun;
-        let spec=pow(max(dot(water_normal,h/max(length(h),0.0001)),0.0),96.0)*max(dot(water_normal,sun),0.0);
-        rgb=mix(transmitted,reflected,fresnel)+atmosphere.sun.rgb*spec*sun_visibility(v.world_pos,1.0)*0.45;
-        alpha=clamp(0.42+0.53*fresnel,0.42,0.95);
     }
     if material.values.z > 0.5 {
         rgb=apply_fog(rgb,v.world_pos,v.depth);
@@ -600,35 +635,43 @@ fn water_screen_reflection(v:Out,n:vec3<f32>)->vec4<f32>{
     }
     return vec4<f32>(0.0);
 }
+fn valid_water_depth(z:f32,water_depth:f32)->bool{
+    // Half-float depth has increasing quantization error at distance.
+    return z<65000.0&&z>water_depth+max(0.08,water_depth*0.0015);
+}
 @fragment fn fs_water_scene(v:Out)->@location(0) vec4<f32>{
-    var c=shade_forward(v);
-    if material.values.x==3.0{
+    if material.values.x!=3.0{return shade_forward(v);}
+    let w=water_layer(v);
+    var refracted=vec3<f32>(0.0);var confidence=0.0;var thickness=0.0;
+    if atmosphere.controls.w>0.5{
         let size=vec2<i32>(textureDimensions(opaque_snapshot,0));
-        let t=atmosphere.direction.w;
-        let wave=vec2<f32>(sin(v.world_pos.x*0.42+t*1.2),cos(v.world_pos.z*0.36-t));
-        let center=vec2<i32>(v.clip.xy*0.5);
-        let q=clamp(center+vec2<i32>(round(wave*3.0)),vec2<i32>(0),size-vec2<i32>(1));
-        let edge=min(min(v.clip.x,v.clip.y),min(f32(size.x)*2.0-v.clip.x,f32(size.y)*2.0-v.clip.y));
-        var refracted=textureLoad(opaque_snapshot,q,0);
-        // Reject foreground leakage at the displaced sample; retry the
-        // undistorted point rather than refracting the object in front.
-        if refracted.a<=v.depth+0.08||refracted.a>65000.0{
-            refracted=textureLoad(opaque_snapshot,clamp(center,vec2<i32>(0),size-vec2<i32>(1)),0);
-        }
-        let transmission=refracted.rgb*vec3<f32>(0.62,0.82,0.87);
-        let eye=atmosphere.eye.xyz-v.world_pos;
-        let facing=abs(eye.y)/max(length(eye),0.0001);
-        let behind=select(smoothstep(0.08,0.45,refracted.a-v.depth),0.0,refracted.a>65000.0);
-        let factor=atmosphere.controls.w*smoothstep(0.0,12.0,edge)*clamp(facing,0.0,1.0)*behind*0.55;
-        c=vec4<f32>(mix(c.rgb,transmission,factor),c.a);
-        if atmosphere.controls.z>0.5{
-            let n=water_normal_at(v);
-            let reflection=water_screen_reflection(v,n);
-            let fresnel=0.02+0.98*pow(1.0-clamp(abs(dot(n,eye/max(length(eye),0.0001))),0.0,1.0),5.0);
-            c=vec4<f32>(mix(c.rgb,reflection.rgb,reflection.a*(0.2+0.65*fresnel)),c.a);
+        let center=clamp(vec2<i32>(v.clip.xy*0.5),vec2<i32>(0),size-vec2<i32>(1));
+        let base=textureLoad(opaque_snapshot,center,0);
+        if valid_water_depth(base.a,v.depth){
+            let view_distance=length(atmosphere.eye.xyz-v.world_pos);
+            let scale=clamp(view_distance/max(v.depth,0.1),1.0,4.0);
+            let original_thickness=(base.a-v.depth)*scale;
+            // Project the world-space perturbed normal into screen space.
+            let shifted=camera.view_proj*vec4<f32>(v.world_pos+vec3<f32>(w.normal.x,0.0,w.normal.z)*min(original_thickness,3.0),1.0);
+            var offset=vec2<f32>(0.0);
+            if shifted.w>0.01{
+                offset=(shifted.xy/shifted.w*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5))*vec2<f32>(size)-v.clip.xy*0.5;
+            }
+            let q=center+vec2<i32>(round(clamp(offset,vec2<f32>(-5.0),vec2<f32>(5.0))));
+            var refracted_hit=base;
+            if all(q>=vec2<i32>(0))&&all(q<size){
+                let candidate=textureLoad(opaque_snapshot,q,0);
+                if valid_water_depth(candidate.a,v.depth)&&abs(candidate.a-base.a)<max(0.5,original_thickness*0.75){refracted_hit=candidate;}
+            }
+            thickness=min((refracted_hit.a-v.depth)*scale,32.0);
+            let edge=min(min(v.clip.x,v.clip.y),min(f32(size.x)*2.0-v.clip.x,f32(size.y)*2.0-v.clip.y));
+            confidence=smoothstep(0.0,12.0,edge)*smoothstep(0.08,0.4,thickness);
+            refracted=refracted_hit.rgb;
         }
     }
-    return c;
+    var reflection=vec4<f32>(0.0);
+    if atmosphere.controls.z>0.5&&w.fresnel>0.035{reflection=water_screen_reflection(v,w.normal);}
+    return water_composite(v,w,refracted,confidence,thickness,reflection);
 }
 struct GBufferOut {
     @location(0) albedo:vec4<f32>,

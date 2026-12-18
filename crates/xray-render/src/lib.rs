@@ -159,3 +159,33 @@ mod shader_tests{
         assert!(failures.is_empty(),"{}",failures.join("\n\n"));
     }
 }
+
+#[cfg(test)]
+mod water_contract_tests {
+    // CPU reference of the shader's straight-alpha compositing weights.
+    // These are numeric contract fixtures, not a GPU execution test.
+    fn weights(fresnel:f32,absorption:f32,scene_confidence:f32,reflection_confidence:f32)->[f32;5]{
+        let body=(1.-fresnel)*absorption.clamp(0.08,0.96);
+        let scene=(1.-fresnel-body).max(0.)*scene_confidence;
+        let ssr=fresnel*reflection_confidence;
+        let intrinsic=body+fresnel-ssr;
+        [body,scene,ssr,intrinsic,body+fresnel+scene]
+    }
+    #[test]fn water_without_snapshot_retains_transparency(){
+        let w=weights(0.0204,0.28,0.,0.);
+        assert!(w[4]>0.28&&w[4]<0.31);
+        assert_eq!(w[1],0.);assert_eq!(w[2],0.);
+    }
+    #[test]fn water_snapshot_composites_once_and_conserves_weights(){
+        for f in [0.0204,0.2,0.98,1.] {
+            for a in [0.08,0.28,0.96] {
+                for c in [0.,0.5,1.] {
+                    let w=weights(f,a,c,c);
+                    assert!(w.iter().all(|v|*v>=0.&&*v<=1.000001));
+                    assert!((w[1]+w[2]+w[3]-w[4]).abs()<0.000001);
+                    if c==1.{assert!((w[4]-1.).abs()<0.000001);}
+                }
+            }
+        }
+    }
+}

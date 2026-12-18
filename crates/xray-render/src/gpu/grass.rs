@@ -1,11 +1,12 @@
 //! Small moving vegetation cache. Static mesh indices never change.
 use super::{GpuMesh,Vec3};
-use crate::{Mesh,Vertex};
+use crate::{Mesh,Vertex,DrawMode};
+const EXTRA_MIP_BUDGET:usize=4*1024*1024;
 use xray_physics::Session;
 use wgpu::util::DeviceExt;
 use std::{collections::BTreeMap,sync::Arc};
 type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>+Send>;
-pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<String,Arc<wgpu::Texture>>,flat:Option<Arc<wgpu::Texture>>}
+pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<(String,DrawMode),(Arc<wgpu::Texture>,usize)>,flat:Option<Arc<wgpu::Texture>>}
 impl GrassStream{
     pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None}}
     pub(super) fn set_first(&mut self,first:usize){self.first=first;}
@@ -25,16 +26,27 @@ impl GrassStream{
         let normal_view=flat.create_view(&Default::default());
         let mut next=Vec::with_capacity(data.len());
         let mut triangles=0usize;
+        let mut mip_bytes=self.textures.values().map(|(_,bytes)|*bytes).sum::<usize>();
+        let use_mips=std::env::var("XRAY_CUTOUT_MIPS").as_deref()!=Ok("0");
         for m in data{
-            let name=m.material.name;let t=m.material.texture;
+            let name=m.material.name;let mode=m.material.mode;let t=m.material.texture;
             let extent=wgpu::Extent3d{width:t.width,height:t.height,depth_or_array_layers:1};
-            let texture=self.textures.entry(name.clone()).or_insert_with(||{
-                let t_gpu=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&name),size:extent,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
+            let (texture,_)=self.textures.entry((name.clone(),mode)).or_insert_with(||{
+                let mips=if use_mips{crate::mip::vegetation_chain_budgeted(&t,mode,EXTRA_MIP_BUDGET.saturating_sub(mip_bytes)).unwrap_or_default()}else{Vec::new()};
+                let t_gpu=Arc::new(device.create_texture(&wgpu::TextureDescriptor{label:Some(&name),size:extent,mip_level_count:1+mips.len() as u32,sample_count:1,dimension:wgpu::TextureDimension::D2,format:wgpu::TextureFormat::Rgba8UnormSrgb,usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_DST,view_formats:&[]}));
                 queue.write_texture(wgpu::ImageCopyTexture{texture:&t_gpu,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&t.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(t.width*4),rows_per_image:Some(t.height)},extent);
-                t_gpu
-            }).clone();
+                let mut extra=0usize;
+                for (i,mip) in mips.iter().enumerate(){
+                    let size=wgpu::Extent3d{width:mip.width,height:mip.height,depth_or_array_layers:1};
+                    queue.write_texture(wgpu::ImageCopyTexture{texture:&t_gpu,mip_level:i as u32+1,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},&mip.rgba,wgpu::ImageDataLayout{offset:0,bytes_per_row:Some(mip.width*4),rows_per_image:Some(mip.height)},size);
+                    extra+=mip.rgba.len();
+                }
+                mip_bytes+=extra;
+                (t_gpu,extra)
+            });
+            let texture=texture.clone();
             let view=texture.create_view(&Default::default());
-            let mut values=m.material.mode.params(true);values[3]=1.;
+            let mut values=mode.params(true);values[3]=1.;
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&[values,[0.0_f32;4],[0.0,1.0,0.0,0.0]]),usage:wgpu::BufferUsages::UNIFORM});
             let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
@@ -50,8 +62,9 @@ impl GrassStream{
             next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:false,shadowless:false,center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None,facet_cache:std::cell::Cell::new(None)});
         }
         meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
-        self.textures.retain(|_,texture|Arc::strong_count(texture)>1);
-        println!("XRAY_GRASS: batches={}; triangles={triangles}; resident_textures={}; rebuild_ms={:.1}",meshes.len()-self.first,self.textures.len(),started.elapsed().as_secs_f64()*1000.);
+        self.textures.retain(|_,(texture,_)|Arc::strong_count(texture)>1);
+        let mip_bytes=self.textures.values().map(|(_,bytes)|*bytes).sum::<usize>();
+        println!("XRAY_GRASS: batches={}; triangles={triangles}; resident_textures={}; mip_bytes={mip_bytes}; rebuild_ms={:.1}",meshes.len()-self.first,self.textures.len(),started.elapsed().as_secs_f64()*1000.);
     }
 }
 fn needs_refresh(a:[f32;3],b:[f32;3],d:f32)->bool{(a[0]-b[0]).powi(2)+(a[2]-b[2]).powi(2)>=d*d}

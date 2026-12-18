@@ -37,6 +37,14 @@ pub fn cutout_chain_budgeted(base:&Texture,budget:usize,cutoff:u8)->Result<Vec<T
     }
     Ok(levels)
 }
+/// Vegetation cache uses authored cutout threshold and a resident-byte cap.
+pub fn vegetation_chain_budgeted(base:&Texture,mode:crate::DrawMode,budget:usize)->Result<Vec<Texture>,String>{
+    match mode{
+        crate::DrawMode::Cutout(c)=>cutout_chain_budgeted(base,budget,c),
+        crate::DrawMode::Blend(_)=>alpha_chain_budgeted(base,budget),
+        _=>Ok(Vec::new()),
+    }
+}
 fn filtered_chain(base:&Texture,budget:usize,alpha_weighted:bool)->Result<Vec<Texture>,String>{
     base.validate()?;
     if budget<((base.width/2).max(1) as usize)*((base.height/2).max(1) as usize)*4{return Ok(Vec::new());}
@@ -91,6 +99,19 @@ mod tests{
     #[test]fn fully_transparent_cutout_remains_transparent(){
         let t=Texture{width:4,height:4,rgba:vec![0;64]};
         assert!(cutout_chain_budgeted(&t,20,128).unwrap().iter().all(|t|t.rgba.chunks_exact(4).all(|p|p[3]==0)));
+    }
+    #[test]fn vegetation_cutout_uses_authored_threshold_and_budget(){
+        let mut rgba=Vec::new();for a in [255,255,255,0,255,0,0,0]{rgba.extend_from_slice(&[80,120,40,a]);}
+        let t=Texture{width:4,height:2,rgba};
+        let m=vegetation_chain_budgeted(&t,crate::DrawMode::Cutout(200),8).unwrap();
+        assert_eq!(m.len(),1);assert_eq!(m[0].rgba.chunks_exact(4).filter(|p|p[3]>=200).count(),1);
+        assert!(vegetation_chain_budgeted(&t,crate::DrawMode::Cutout(200),7).unwrap().is_empty());
+    }
+    #[test]fn vegetation_blend_keeps_straight_alpha(){
+        let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,80,120,40,255]};
+        let m=vegetation_chain_budgeted(&t,crate::DrawMode::Blend(0),4).unwrap();
+        assert_eq!(m[0].rgba,vec![80,120,40,128]);
+        assert!(vegetation_chain_budgeted(&t,crate::DrawMode::Opaque,4).unwrap().is_empty());
     }
     #[test]fn linear_color_average(){
         let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,255,255,255,255]};

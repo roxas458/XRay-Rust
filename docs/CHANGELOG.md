@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.5 — Water, Lighting & Vegetation Rendering
+
+- Independent water shading with Schlick Fresnel, bounded absorption, depth-tested refraction, weighted SSR/environment fallback and single compositing of fogged opaque samples. Improve indoor diffuse bounce and foliage lighting, avoid rain-induced global darkening, use radial fog, and generate coverage-preserving static foliage and streamed grass mips within explicit budgets. Six added numeric/CPU regression fixtures; existing Naga shader validation and native GPU tests remain pending. [Notes](stability-0815.md).
+
 ## 0.81.4 — Advanced CPU & GPU Performance Optimization
 
 - Adaptive spatial partitioning, conservative portal seed validation, bounded draw-range bridging, cheaper HOM coverage, optional fast profile with reduced shadow budget and earlier LOD/NPC pose throttling, and CPU/GPU diagnostics. Five added regression fixtures. Native build and retail measurements pending. [Notes](stability-0814.md).
