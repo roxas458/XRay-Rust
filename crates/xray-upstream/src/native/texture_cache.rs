@@ -17,9 +17,21 @@ fn sized_key(bytes:&[u8],side:u32)->[u8;32]{
 /// Exact nearest sampling used by world::shrink; no filtering of authored alpha or light channels.
 pub(super) fn resize(t:RgbaTexture,side:u32)->Result<RgbaTexture,String>{
     if side==0{return Err("zero texture limit".into());}
+    validate_size(&t)?;
+    if t.width.max(t.height)<=side{return Ok(t);}
+    resize_ref(&t,side)
+}
+fn validate_size(t:&RgbaTexture)->Result<(),String>{
+    let bytes=u64::from(t.width).checked_mul(u64::from(t.height)).and_then(|n|n.checked_mul(4));
+    if t.width==0||t.height==0||bytes!=Some(t.pixels.len() as u64){return Err("invalid decoded texture".into());}
+    Ok(())
+}
+/// Sample directly from the retained full-size image; do not clone its pixels first.
+fn resize_ref(t:&RgbaTexture,side:u32)->Result<RgbaTexture,String>{
+    if side==0{return Err("zero texture limit".into());}
+    validate_size(t)?;
     let largest=t.width.max(t.height);
-    if t.width==0||t.height==0||u64::from(t.width)*u64::from(t.height)*4!=t.pixels.len() as u64{return Err("invalid decoded texture".into());}
-    if largest<=side{return Ok(t);}
+    if largest<=side{return Ok(t.clone());}
     let w=(u64::from(t.width)*u64::from(side)/u64::from(largest)).max(1) as u32;
     let h=(u64::from(t.height)*u64::from(side)/u64::from(largest)).max(1) as u32;
     let mut pixels=Vec::with_capacity(w as usize*h as usize*4);
@@ -104,8 +116,8 @@ impl Cache{
         if let Request::Side(side)=request{
             let full=(index.0.clone(),Request::Mip(0));
             if let Some(i)=self.ram.iter().position(|(k,_)|k==&full){
-                let row=self.ram.remove(i).unwrap();let t=resize(row.1.clone(),side)?;
-                self.ram.push_back(row);self.ram_hits+=1;
+                let row=self.ram.remove(i).unwrap();let result=resize_ref(&row.1,side);
+                self.ram.push_back(row);let t=result?;self.ram_hits+=1;
                 self.remember(index,&t);return Ok(t);
             }
         }
@@ -171,6 +183,11 @@ impl Cache{
         let t=RgbaTexture{width:4,height:2,pixels:(0..32).collect()};
         let t=resize(t,2).unwrap();assert_eq!((t.width,t.height),(2,1));
         assert_eq!(t.pixels,vec![0,1,2,3,8,9,10,11]);
+    }
+    #[test]fn resize_rejects_overflowing_dimensions(){
+        let image=RgbaTexture{width:u32::MAX,height:u32::MAX,pixels:vec![]};
+        assert!(resize_ref(&image,128).is_err());
+        assert!(resize(image,128).is_err());
     }
     #[test]fn full_ram_entry_serves_sized_variant_without_source_read(){
         let mut c=Cache::new();c.dir=None;

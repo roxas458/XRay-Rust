@@ -177,6 +177,8 @@ pub struct Agent{
     root_distance:f32,root_mode:Option<bool>,
     blocked_time:f32,avoid:Option<(u32,u32,f32)>,
     node:u32,route:Vec<u32>,cursor:usize,pause:f32,offline_time:f32,patrol:Option<(usize,usize)>,
+    // Startup selection, not the mutable target of a later tick.
+    incidental_patrol:Option<usize>,
 }
 /// Bounded initial locomotion job; not the original scripted scheme runtime.
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -202,7 +204,7 @@ impl Simulation{
             let patrol=patrols.iter().enumerate().filter(|(_,p)|!p.name.starts_with("xrr.cover.")&&!p.name.starts_with("xrr.stationary.")).flat_map(|(i,p)|p.nodes.iter().enumerate().map(move |(j,&n)|(i,j,n)))
                 .filter_map(|(i,j,n)|nav.position(n).map(|p|(i,j,distance(position,p))))
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
-            agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol});
+            agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol,incidental_patrol:patrol.map(|(p,_)|p)});
         }
         Self{switch_profile:Default::default(),population:Default::default(),world_graph:None,story_npcs:Default::default(),trader_npcs:Default::default(),last_game_time:None,characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
     }
@@ -218,7 +220,7 @@ impl Simulation{
         let Some(agent)=self.agents.iter_mut().find(|a|a.seed.id==id)else{return false;};
         if self.assigned.get(&id)==Some(&node){return true;}
         // Explicit startup assignments override incidental nearest-patrol guesses.
-        self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.pending_signals.remove(&id);self.exits.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
+        self.job_by_agent.remove(&id);self.active_logic.remove(&id);self.pending_signals.remove(&id);self.exits.remove(&id);self.assigned.insert(id,node);agent.patrol=None;agent.incidental_patrol=None;agent.route.clear();agent.cursor=0;agent.pause=0.;true
     }
     pub fn set_job_names(&mut self,id:u32,mut names:Vec<String>){names.retain(|n|!n.is_empty()&&n.len()<=128);names.sort();names.dedup();names.truncate(4);if self.agents.iter().any(|a|a.seed.id==id){self.job_names.insert(id,names);}}
     fn job_matches(&self,a:&Agent,j:&Job)->bool{a.seed.section==j.section||self.job_names.get(&a.seed.id).is_some_and(|names|names.contains(&j.section))}
@@ -563,6 +565,21 @@ mod tests{
     #[test]fn invalid_links(){assert!(Navigation::new(vec![Node{position:[0.;3],links:[2;4]}]).is_err());}
     #[test]fn nearest(){assert_eq!(nav().nearest([1.1,0.,0.],0.5),Some(1));assert_eq!(nav().nearest([10.,0.,0.],1.),None);}
     #[test]fn weighted_global(){let v=|edges|GameVertex{level:0,position:[0.;3],level_node:0,edges};let g=GameGraph::new(vec![v(vec![(1,8.),(2,1.)]),v(vec![]),v(vec![(1,1.)])]).unwrap();assert_eq!(g.route(0,1),Some(vec![0,2,1]));}
+    #[test]fn restore_between_patrol_waypoints_keeps_route_goal(){
+        let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,2],links:vec![(0,1)]}],vec![seed()]);
+        // Simulate overwriting a later session that had already discarded its target.
+        s.agents[0].patrol=None;
+        s.restore_nodes(&[(1,1,0.)]).unwrap();
+        s.restore_motion(&[(1,2,2,0.5,None)]).unwrap();
+        assert_eq!(s.agents[0].patrol,Some((0,1)));
+        assert_eq!(s.agents[0].position,[1.5,0.,0.]);
+        assert_eq!(s.motion_snapshot()[0].2,2);
+    }
+    #[test]fn reject_degenerate_saved_motion_edge(){
+        let n=Navigation::new(vec![Node{position:[0.;3],links:[1,NONE,NONE,NONE]},Node{position:[0.;3],links:[NONE;4]}]).unwrap();
+        let s=Simulation::new(n,vec![],vec![],vec![seed()]);
+        assert!(s.validate_motion_save(&[(1,1,1,0.5,None)],&s.saved_nodes()).is_err());
+    }
     #[test]fn partial_edge_and_root_phase_roundtrip(){
         use xray_game::skeleton::RootCurve;
         let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,2],links:vec![(0,1)]}],vec![seed()]);
@@ -637,7 +654,10 @@ impl Simulation{
         let mut ids=std::collections::BTreeSet::new();
         for (id,next,goal,progress,root) in rows{
             let node=nodes.iter().find(|r|r.0==*id).ok_or("motion anchor missing")?.1;
-            if !ids.insert(*id)||!progress.is_finite()||!(0.0..1.0).contains(progress)||!self.nav.links(node).any(|n|n==*next)||self.nav.route(*next,*goal,12_000).is_none(){return Err("invalid NPC motion route".into());}
+            if !ids.insert(*id)||!self.agents.iter().any(|a|a.seed.id==*id)||!progress.is_finite()||!(0.0..1.0).contains(progress)||!self.nav.links(node).any(|n|n==*next)||self.nav.route(*next,*goal,12_000).is_none(){return Err("invalid NPC motion route".into());}
+            let from=self.nav.position(node).ok_or("motion anchor missing")?;
+            let to=self.nav.position(*next).ok_or("motion target missing")?;
+            if distance(from,to)<0.001{return Err("degenerate saved NPC edge".into());}
             if let Some((running,d))=root{
                 let c=self.root_curves.get(id).and_then(|c|c[usize::from(*running)].as_ref()).ok_or("saved root curve unavailable")?;
                 if !d.is_finite()||*d<0.||*d>=c.total(){return Err("invalid root distance".into());}
@@ -675,8 +695,15 @@ impl Simulation{
             a.route.clear();a.cursor=0;a.pause=0.;a.offline_time=0.;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.online=false;a.distance_travelled=0.;a.blocked_time=0.;a.avoid=None;a.root_phase=None;a.root_distance=0.;a.root_mode=None;
             if let Some(job)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i)){
                 let p=&self.patrols[job.patrol];a.patrol=Some((job.patrol,p.nodes.iter().position(|n|*n==node).unwrap_or(0)));
-            }else if let Some((p,_))=a.patrol{
-                a.patrol=self.patrols.get(p).and_then(|patrol|patrol.nodes.iter().position(|n|*n==node)).map(|j|(p,j));
+            }else{
+                // Reconstruct from authored startup selection and saved anchor,
+                // not the patrol target in the session being overwritten.
+                a.patrol=if self.assigned.contains_key(&a.seed.id)||self.characters.get(&a.seed.id).is_some_and(|c|c.no_random){None}else{
+                    a.incidental_patrol.and_then(|p|self.patrols.get(p).and_then(|patrol|{
+                        patrol.nodes.iter().enumerate().filter_map(|(j,&n)|self.nav.position(n).map(|pos|(j,distance(a.position,pos))))
+                            .min_by(|a,b|a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|(j,_)|(p,j))
+                    }))
+                };
             }
         }self.pending_signals.clear();self.accumulator=0.;self.plan_cursor=0;self.move_cursor=0;self.job_refresh=0.;Ok(())
     }

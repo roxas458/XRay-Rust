@@ -157,7 +157,7 @@ impl LivePreview{
         self.upload_clock+=dt;
         if self.upload_clock<1./20.{return;}
         let elapsed=self.upload_clock;self.upload_clock=0.;
-        let mut encoder=skinning.map(|_|device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("NPC skinning")}));
+        let mut encoder=None;
         let mut dispatched=false;let mut packed_palette=Vec::new();
         // Reassign compatible visual slots to nearest online agents, without
         // allocating or uploading a new model when the player moves.
@@ -323,7 +323,8 @@ impl LivePreview{
                 let Some(mesh)=meshes.get_mut(visual.first+j) else{continue;};
                 mesh.hidden=!a.online||mesh.base_vertices.len()!=local.len();
                 if mesh.hidden{continue;}
-                if let (Some(skinning),Some(encoder))=(skinning,encoder.as_mut()){
+                if let Some(skinning)=skinning.filter(|s|s.supports_part(visual.first+j,packed_palette.len())){
+                    let encoder=encoder.get_or_insert_with(||device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("NPC skinning")}));
                     if skinning.encode(visual.first+j,&packed_palette,feet,s,c,queue,encoder){
                         mesh.center=Vec3::from_array(feet);dispatched=true;continue;
                     }

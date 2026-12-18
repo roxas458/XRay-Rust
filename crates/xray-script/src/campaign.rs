@@ -131,6 +131,22 @@ impl Runtime{
         if story.task(id).is_none(){story.set_task(id,crate::TaskState::Active)?;}
         Ok(())
     }
+    fn validate_authored_effect(&self,effect:&Effect)->Result<(),String>{
+        if let Effect::Task(id,state)=effect{
+            if !self.tasks.contains_key(id){return Err(format!("unresolved task: {id}"));}
+            if *state!=crate::TaskState::Active&&self.task_plans.contains_key(id){
+                return Err(format!("native-managed task must finish through authored conditions: {id}"));
+            }
+        }
+        Ok(())
+    }
+    /// Match the Lua campaign task authority for native dialogue and logic
+    /// actions. The task manager alone commits its terminal state and reward.
+    /// Callers stage their story transaction before applying a batch.
+    pub fn apply_authored_effect(&self,story:&mut Story,effect:&Effect)->Result<(),String>{
+        self.validate_authored_effect(effect)?;
+        if let Effect::Task(id,crate::TaskState::Active)=effect{self.grant_task(story,id)}else{effect.apply(story)}
+    }
     pub fn validate_references(&self,machine:&Machine)->Result<(),String>{
         machine.validate()?;
         for rule in machine.states.values().flatten(){
@@ -138,7 +154,7 @@ impl Runtime{
                 if !self.zones.contains_key(name){return Err(format!("unresolved zone: {name}"));}
             }
             for effect in &rule.branch.effects{
-                if let Effect::Task(id,_)=effect{if !self.tasks.contains_key(id){return Err(format!("unresolved task: {id}"));}}
+                self.validate_authored_effect(effect)?;
             }
         }
         Ok(())
@@ -201,7 +217,7 @@ impl Runtime{
             if active.is_empty(){next.set_info(&marker(&machine.id,&current),true)?;}
             let Some(rule)=machine.states[&current].iter().find(|r|r.after.is_none_or(|t|age.1>=t)&&r.branch.gate.permits(&next)&&r.branch.zones.iter().all(|(name,inside)|self.zone_status(name)==Some(*inside)))else{continue;};
             for effect in &rule.branch.effects{
-                if let Effect::Task(id,crate::TaskState::Active)=effect{self.grant_task(&mut next,id)?;}else{effect.apply(&mut next)?;}
+                self.apply_authored_effect(&mut next,effect)?;
             }
             if let Some(target)=&rule.branch.next{
                 if target!=&current{next.set_info(&marker(&machine.id,&current),false)?;next.set_info(&marker(&machine.id,target),true)?;*age=(target.clone(),0.);}

@@ -18,6 +18,7 @@ pub(super) struct Skinning{pipeline:wgpu::ComputePipeline,parts:BTreeMap<usize,P
 fn groups(count:u32)->u32{count.div_ceil(64)}
 impl Skinning{
     pub(super) fn part_count(&self)->usize{self.parts.len()}
+    pub(super) fn supports_part(&self,index:usize,joints:usize)->bool{self.parts.get(&index).is_some_and(|p|p.joints==joints)}
     pub(super) fn new(device:&wgpu::Device,live:&LivePreview,meshes:&[GpuMesh])->Option<Self>{
         if std::env::var("XRAY_DISABLE_GPU_SKINNING").ok().as_deref()==Some("1"){return None;}
         let limits=device.limits();

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.9 — Full Integration & Pre-Build Audit
+
+- Review the 0.81.1–0.81.8 integration surface. Restore incidental NPC patrols from their startup selection and saved route rather than the overwritten session's transient target; reject degenerate saved edges. Enforce native task completion authority in campaign and dialogue effects, prune malformed authored dialogue graphs at installation, avoid redundant full-size texture copies and mip lookup-table rebuilds, and defer skinning command encoder allocation until a compatible mesh is visited. Six new regression fixtures and an extended synthetic integration gate. Native save format remains 2. No build or test execution; Windows x64 validation is reserved for 0.82.0. [Audit](stability-0819.md).
+
 ## 0.81.8 — Advanced Lua, Quest & World Interaction Stability
 
 - Campaign Lua task authority, contextual callback errors, bounded trigger effects, patrol anchor restoration and holder occlusion checks. Four regression fixtures added; not executed. [Notes](stability-0818.md).

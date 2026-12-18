@@ -73,6 +73,18 @@ mod tests{
 #[derive(Clone,Debug,Default)]
 pub struct Bindings{pub by_npc:BTreeMap<u32,Vec<String>>,pub dialogs:BTreeMap<String,Dialog>}
 impl Bindings{
+    /// Validate immutable authored graphs once when installing a campaign.
+    /// Keep the order of surviving NPC bindings, including fallback starts.
+    pub fn prune_invalid(&mut self)->usize{
+        let before=self.dialogs.len();
+        self.dialogs.retain(|id,d|id==&d.id&&d.validate().is_ok());
+        let dialogs=&self.dialogs;
+        self.by_npc.retain(|_,ids|{
+            ids.retain(|id|dialogs.contains_key(id));
+            !ids.is_empty()
+        });
+        before-self.dialogs.len()
+    }
     pub fn available(&self,npc:u32,story:&Story)->Option<&Dialog>{
         self.by_npc.get(&npc)?.iter().filter_map(|id|self.dialogs.get(id)).find(|d|
             d.gate.permits(story)&&d.phrases.get("0").is_some_and(|p|p.gate.permits(story))&&d.validate().is_ok())
@@ -88,6 +100,18 @@ mod binding_tests{
         let mut b=Bindings::default();b.by_npc.insert(7,vec!["invalid".into(),"valid".into()]);
         b.dialogs.insert("invalid".into(),invalid);b.dialogs.insert("valid".into(),valid);
         assert_eq!(b.available(7,&Story::default()).unwrap().id,"valid");
+    }
+    #[test]fn prune_invalid_preserves_authored_order(){
+        let phrase=Phrase{id:"0".into(),text:None,next:vec![],gate:Gate::default(),effects:vec![],final_line:true};
+        let good=Dialog{id:"good".into(),gate:Gate::default(),entry_effects:vec![],phrases:[("0".into(),phrase)].into_iter().collect()};
+        let mut other=good.clone();other.id="other".into();
+        let mut bad=good.clone();bad.id="bad".into();bad.phrases.clear();
+        let mut b=Bindings::default();b.dialogs.insert("good".into(),good);b.dialogs.insert("other".into(),other);b.dialogs.insert("bad".into(),bad);
+        b.by_npc.insert(7,vec!["bad".into(),"other".into(),"missing".into(),"good".into()]);
+        b.by_npc.insert(9,vec!["bad".into()]);
+        assert_eq!(b.prune_invalid(),1);
+        assert_eq!(b.by_npc[&7],vec!["other".to_owned(),"good".to_owned()]);
+        assert!(!b.by_npc.contains_key(&9));
     }
     #[test]fn correct_npc_and_gate(){
         let p=Phrase{id:"0".into(),text:None,next:vec![],gate:Gate::default(),effects:vec![],final_line:true};

@@ -1,6 +1,6 @@
 //! Native subset of CoP task-manager LTX. No guessed script callbacks.
 use super::{Branch,Runtime,parse_branches,identifier};
-use crate::{Story,TaskState,Effect};
+use crate::{Story,TaskState};
 use xray_game::inventory::Inventory;
 use std::collections::BTreeMap;
 
@@ -57,7 +57,7 @@ impl TaskPlan{
     fn validate(&self,runtime:&Runtime)->Result<(),String>{
         for b in self.rules.iter().flatten().chain(&self.init).chain(&self.complete).chain(&self.fail){
             for (name,_) in &b.zones{if !runtime.zones.contains_key(name){return Err(format!("unresolved task zone: {name}"));}}
-            for e in &b.effects{if let Effect::Task(id,_)=e{if !runtime.tasks.contains_key(id){return Err(format!("unresolved granted task: {id}"));}}}
+            for e in &b.effects{runtime.validate_authored_effect(e)?;}
         }Ok(())
     }
 }
@@ -72,7 +72,7 @@ fn permits(r:&Runtime,b:&Branch,s:&Story)->bool{
 fn apply(r:&Runtime,branches:&[Branch],story:&mut Story)->Result<(),String>{
     if let Some(b)=branches.iter().find(|b|permits(r,b,story)){
         for e in &b.effects{
-            if let Effect::Task(id,TaskState::Active)=e{r.grant_task(story,id)?;}else{e.apply(story)?;}
+            r.apply_authored_effect(story,e)?;
         }
     }Ok(())
 }
@@ -132,7 +132,7 @@ impl Runtime{
 #[cfg(test)]
 mod tests{
     use super::*;
-    use crate::campaign::TaskMeta;
+    use crate::{campaign::TaskMeta,Effect};
     fn runtime()->Runtime{
         let mut r=Runtime::default();
         for id in ["first","second"]{r.tasks.insert(id.into(),TaskMeta{title:id.into(),description:String::new(),target:String::new()});}
@@ -143,6 +143,14 @@ mod tests{
         let mut r=runtime();let id="x".repeat(256);let meta=r.tasks["first"].clone();let plan=r.task_plans["first"].clone();r.tasks.insert(id.clone(),meta);r.task_plans.insert(id.clone(),plan.clone());r.task_plans.insert("missing".into(),plan);
         r.validate_task_plans();assert!(!r.task_plans.contains_key(&id));assert!(!r.task_plans.contains_key("missing"));assert!(r.task_plans.contains_key("first"));
         let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();r.grant_task(&mut s,&id).unwrap();r.grant_task(&mut s,"first").unwrap();s.set_info("ready",true).unwrap();assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),1);assert_eq!(i.money(),110);
+    }
+    #[test]fn authored_effect_cannot_bypass_native_task_reward(){
+        let r=runtime();let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();
+        r.grant_task(&mut s,"first").unwrap();
+        assert!(r.apply_authored_effect(&mut s,&Effect::Task("first".into(),TaskState::Completed)).is_err());
+        assert!(r.apply_authored_effect(&mut s,&Effect::Task("unknown".into(),TaskState::Active)).is_err());
+        assert_eq!(s.task("first"),Some(TaskState::Active));assert_eq!(i.money(),10);
+        s.set_info("ready",true).unwrap();assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),1);assert_eq!(i.money(),110);
     }
     #[test]fn reward_once_across_save_restore(){
         let r=runtime();let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();

@@ -25,7 +25,7 @@ impl InventoryView{
     }
     pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default(),task_elapsed:0.,task_paused:false}}
     pub fn validate_object_catalog(&self,catalog:&mut xray_game::objects::Catalog)->Result<(),String>{catalog.register_supplies(&self.inventory)?;catalog.validate_inventory(&self.inventory)}
-    pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();self.story.install_info_disables(campaign.info_disables.clone());self.campaign=campaign;}
+    pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();let skipped=campaign.npc_dialogues.prune_invalid();if skipped>0{eprintln!("XRAY_DIALOGUE_SKIP: invalid_graphs={skipped}");}self.story.install_info_disables(campaign.info_disables.clone());self.campaign=campaign;}
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
     pub fn set_npc_callback(&mut self,path:String){self.npc_callback=Some(path);}
@@ -46,7 +46,7 @@ impl InventoryView{
             }
         }
         for effect in effects{
-            if let xray_script::Effect::Task(id,xray_script::TaskState::Active)=effect{self.campaign.grant_task(&mut next,id)?;}else{effect.apply(&mut next)?;}
+            self.campaign.apply_authored_effect(&mut next,effect)?;
         }
         for gate in gates{for callback in &gate.unsupported{
             if let Some(path)=callback.strip_prefix("action: "){

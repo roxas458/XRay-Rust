@@ -121,7 +121,7 @@ impl GameUi{
                     for key in ids.iter().take(64){
                         if key==&first.id||candidates.iter().any(|d|&d.id==key){continue;}
                         if let Some(d)=i.campaign.npc_dialogues.dialogs.get(key){
-                            if d.validate().is_ok()&&i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){candidates.push(d.clone());}
+                            if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){candidates.push(d.clone());}
                         }
                     }
                 }
@@ -165,7 +165,8 @@ impl GameUi{
                 if d.validate().is_ok()&&i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
             }else if let Some(ids)=i.campaign.npc_dialogues.by_npc.get(&id){
                 for key in ids{if let Some(d)=i.campaign.npc_dialogues.dialogs.get(key){
-                    if d.validate().is_ok()&&i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
+                    // Installed graphs are already validated. Only dynamic conditions change.
+                    if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
                 }}
             }
         }

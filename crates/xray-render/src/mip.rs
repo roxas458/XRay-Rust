@@ -45,12 +45,15 @@ pub fn vegetation_chain_budgeted(base:&Texture,mode:crate::DrawMode,budget:usize
         _=>Ok(Vec::new()),
     }
 }
+fn scaled_edge(index:u32,source:u32,target:u32)->u32{(u64::from(index)*u64::from(source)/u64::from(target)) as u32}
 fn filtered_chain(base:&Texture,budget:usize,alpha_weighted:bool)->Result<Vec<Texture>,String>{
     base.validate()?;
-    if budget<((base.width/2).max(1) as usize)*((base.height/2).max(1) as usize)*4{return Ok(Vec::new());}
+    if (base.width==1&&base.height==1)||budget<((base.width/2).max(1) as usize)*((base.height/2).max(1) as usize)*4{return Ok(Vec::new());}
     let mut remaining=budget;
-    let linear:[f32;256]=std::array::from_fn(|i|{let v=i as f32/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
-    let encode:[u8;4096]=std::array::from_fn(|i|{let v=i as f32/4095.;let s=if v<=0.0031308{12.92*v}else{1.055*v.powf(1./2.4)-0.055};(s.clamp(0.,1.)*255.).round() as u8});
+    static LINEAR:std::sync::OnceLock<[f32;256]>=std::sync::OnceLock::new();
+    static ENCODE:std::sync::OnceLock<[u8;4096]>=std::sync::OnceLock::new();
+    let linear=LINEAR.get_or_init(||std::array::from_fn(|i|{let v=i as f32/255.;if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}}));
+    let encode=ENCODE.get_or_init(||std::array::from_fn(|i|{let v=i as f32/4095.;let s=if v<=0.0031308{12.92*v}else{1.055*v.powf(1./2.4)-0.055};(s.clamp(0.,1.)*255.).round() as u8}));
     let mut levels:Vec<Texture>=Vec::new();
     loop{
         let p=levels.last().unwrap_or(base);
@@ -61,8 +64,8 @@ fn filtered_chain(base:&Texture,budget:usize,alpha_weighted:bool)->Result<Vec<Te
         remaining-=bytes;
         let mut rgba=Vec::with_capacity(bytes);
         for y in 0..h{for x in 0..w{
-            let x0=x*p.width/w;let x1=(x+1)*p.width/w;
-            let y0=y*p.height/h;let y1=(y+1)*p.height/h;
+            let x0=scaled_edge(x,p.width,w);let x1=scaled_edge(x+1,p.width,w);
+            let y0=scaled_edge(y,p.height,h);let y1=scaled_edge(y+1,p.height,h);
             let mut s=[0.0_f32;4];let count=((x1-x0)*(y1-y0)) as f32;
             for yy in y0..y1{for xx in x0..x1{
                 let i=((yy*p.width+xx)*4) as usize;
@@ -82,6 +85,10 @@ fn filtered_chain(base:&Texture,budget:usize,alpha_weighted:bool)->Result<Vec<Te
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn scaled_edge_does_not_overflow_for_wide_images(){
+        assert_eq!(scaled_edge(65_536,131_072,65_536),131_072);
+        assert_eq!(scaled_edge(1,5,2),2);
+    }
     #[test]fn transparent_cloud_texels_do_not_darkening_color(){
         let t=Texture{width:2,height:1,rgba:vec![0,0,0,0,255,255,255,255]};
         let l=alpha_chain_budgeted(&t,4).unwrap();assert_eq!(l[0].rgba,vec![255,255,255,128]);

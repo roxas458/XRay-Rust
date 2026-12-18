@@ -26,6 +26,12 @@ pub fn check()->Result<(),String>{
     vm.initialize(&program,&mut story,&campaign,&[],[0.;3])?;
     if story.has("waiting")||!story.has("ready"){return Err("info exclusion integration mismatch".into());}
     campaign.grant_task(&mut story,"sample_task")?;
+    if campaign.apply_authored_effect(&mut story,&xray_rust::script::Effect::Task("sample_task".into(),TaskState::Completed)).is_ok(){
+        return Err("authored effect bypassed native task authority".into());
+    }
+    if xray_rust::script::lua::execute_campaign("integration",b"xray.set_task('sample_task','completed')",&mut story,&[],Some(&inventory),&campaign).is_ok()||story.task("sample_task")!=Some(TaskState::Active){
+        return Err("one-shot Lua bypassed native task authority".into());
+    }
     let transitions=campaign.tick_tasks_with(&mut story,&mut inventory,|path,id,st|vm.task_status(path,id,st,&campaign,&[],[0.;3]))?;
     if transitions!=1||story.task("sample_task")!=Some(TaskState::Completed)||inventory.money()!=35{return Err("task status/reward integration mismatch".into());}
     // Exercise the same native format and validation path as the session UI.
