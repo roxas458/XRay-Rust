@@ -110,6 +110,14 @@ impl CollisionWorld {
     fn clear_static(&self,feet:[f32;3],height:f32)->bool{
         self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG)).is_none()
     }
+    /// Static world and enabled object occlusion; character proxies do not block their own interaction.
+    pub fn interaction_clear(&self,from:[f32;3],to:[f32;3])->bool{
+        if !finite(from)||!finite(to){return false;}
+        let delta=vector![to[0]-from[0],to[1]-from[1],to[2]-from[2]];
+        let length=delta.norm();if !length.is_finite()||length>8.{return false;}if length<0.001{return true;}
+        let ray=Ray::new(point![from[0],from[1],from[2]],delta/length);
+        self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,length,true,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG)).is_none()
+    }
     fn ground(&self,origin:[f32;3],distance:f32)->Option<[f32;3]>{
         let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
         let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,distance,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))?;
@@ -321,6 +329,14 @@ impl CollisionWorld{
 #[cfg(test)]
 mod object_tests{
     use super::*;
+    #[test]fn interaction_tracks_enabled_door(){
+        let mut w=CollisionWorld::new(vec![[-5.,0.,-5.],[5.,0.,-5.],[0.,0.,5.]],vec![[0,2,1]]).unwrap();
+        let h=w.add_object_box([0.9,0.1,-0.5],[1.1,2.,0.5]).unwrap();
+        assert!(!w.interaction_clear([0.,1.,0.],[2.,1.,0.]));
+        assert!(w.set_object_enabled(h,false));
+        assert!(w.interaction_clear([0.,1.,0.],[2.,1.,0.]));
+        assert!(!w.interaction_clear([f32::NAN,1.,0.],[2.,1.,0.]));
+    }
     #[test]fn invalid_box(){
         let mut w=CollisionWorld::new(vec![[0.,0.,0.],[0.,0.,1.],[1.,0.,0.]],vec![[0,1,2]]).unwrap();
         assert!(w.add_object_box([0.;3],[0.;3]).is_err());

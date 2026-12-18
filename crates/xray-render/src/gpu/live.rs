@@ -51,7 +51,7 @@ impl Crossfade{
         if self.last.as_ref().is_some_and(|s|s.key!=next.key){self.source=self.last.clone();self.age=0.;}
         self.last=Some(next.clone());
         if self.source.is_none(){return 1.;}
-        self.age=(self.age+dt.clamp(0.,0.25)).min(0.2);
+        self.age=(self.age+if dt.is_finite(){dt.clamp(0.,0.25)}else{0.}).min(0.2);
         let alpha=self.age/0.2;
         if alpha>=1.{self.source=None;}
         alpha*alpha*(3.-2.*alpha)

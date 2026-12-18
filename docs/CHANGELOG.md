@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.7 — Advanced NPC Behavior & A-Life Stability
+
+- Bounded authored patrol branch selection, stable endpoint behavior, locomotion hysteresis, root-motion reset after rerouting, animation entry carry-over and finite crossfade timing. Live dialogue and trader interaction respect static occlusion and current reachability; malformed dialogue graphs are skipped. Added five regression fixtures. Builds and test execution deferred until 0.82.0. [Notes](stability-0817.md).
+
 ## 0.81.6 — Inventory, HUD & Interface
 
 - Independent inventory and HUD for native sessions, with searchable paged ownership lists, item use and equipment, drag targets, explicit trade confirmation, bounded virtual item profiles, camera-relative radar and saved radiation state. Added nine Rust regression fixtures. Native build, tests and device validation are deferred. [Notes](stability-0816.md).

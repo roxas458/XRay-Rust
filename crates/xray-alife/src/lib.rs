@@ -154,6 +154,19 @@ impl GameGraph{
 pub struct Terrain{pub name:String,pub position:Point,pub node:u32}
 #[derive(Clone,Debug)]
 pub struct Patrol{pub name:String,pub nodes:Vec<u32>,pub links:Vec<(usize,usize)>}
+/// Try authored alternatives in stable order with a bounded total search cost.
+fn patrol_route(nav:&Navigation,p:&Patrol,current:usize,node:u32)->Option<(usize,Vec<u32>)>{
+    let target=*p.nodes.get(current)?;
+    if target!=node{return nav.route(node,target,12_000).filter(|r|r.len()>1).map(|r|(current,r));}
+    let branches=p.links.iter().filter(|(from,to)|*from==current&&*to<p.nodes.len()&&p.nodes[*to]!=node)
+        .take(4).map(|&(_,to)|to).collect::<Vec<_>>();
+    let budget=12_000/branches.len().max(1);
+    branches.into_iter().find_map(|to|nav.route(node,p.nodes[to],budget).filter(|r|r.len()>1).map(|r|(to,r)))
+}
+fn running_mode(previous:Option<bool>,remaining:f32)->bool{
+    remaining>match previous{Some(true)=>22.,Some(false)=>28.,None=>25.}
+}
+
 #[derive(Clone,Debug)]
 pub struct Seed{pub id:u32,pub squad:Option<u16>,pub section:String,pub visual:Option<String>,pub position:Point,pub node:u32}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -332,16 +345,11 @@ impl Simulation{
             if state.is_none()&&path.is_some_and(|i|(self.patrols[i].name.starts_with("xrr.cover.")||self.patrols[i].name.starts_with("xrr.stationary."))){a.pause=1.;a.behavior=Behavior::Waiting;return;}
             let Some(path)=path else{a.pause=1.;a.behavior=Behavior::AssignedJob;return;};
             let p=&self.patrols[path];let j=a.patrol.filter(|(i,j)|*i==path&&*j<p.nodes.len()).map(|(_,j)|j).unwrap_or(0);
-            let mut next=j;
-            if p.nodes[j]==a.node{
-                if let Some((_,to))=p.links.iter().find(|(from,to)|*from==j&&*to<p.nodes.len()){next=*to;}
-                else{
-                    if let Some(cover)=state.and_then(|s|s.cover.as_ref()).and_then(|n|self.covers.get(n)){a.yaw=cover.yaw;}
-                    a.pause=2.;a.behavior=Behavior::AssignedJob;return;
-                }
+            if let Some((next,route))=patrol_route(&self.nav,p,j,a.node){
+                a.route=route;a.cursor=1;a.patrol=Some((path,next));a.behavior=Behavior::AssignedJob;return;
             }
-            if let Some(route)=self.nav.route(a.node,p.nodes[next],12_000){
-                if route.len()>1{a.route=route;a.cursor=1;a.patrol=Some((path,next));a.behavior=Behavior::AssignedJob;return;}
+            if p.nodes.get(j)==Some(&a.node){
+                if let Some(cover)=state.and_then(|s|s.cover.as_ref()).and_then(|n|self.covers.get(n)){a.yaw=cover.yaw;}
             }
             a.pause=2.;a.behavior=Behavior::AssignedJob;return;
         }
@@ -354,14 +362,14 @@ impl Simulation{
         let assigned=self.assigned.get(&a.seed.id).copied();
         let home=assigned.and_then(|n|self.nav.position(n)).unwrap_or(a.seed.position);
         if let Some((p,j))=a.patrol{
-            if let Some(patrol)=self.patrols.get(p){
-                let current=patrol.nodes.get(j).copied();
-                if current.is_some_and(|n|n!=a.node){goal=current;}
-                else if let Some((_,to))=patrol.links.iter().find(|(from,to)|*from==j&&*to<patrol.nodes.len()){
-                    goal=Some(patrol.nodes[*to]);a.patrol=Some((p,*to));
+            if let Some(patrol)=self.patrols.get(p).filter(|p|j<p.nodes.len()){
+                if let Some((next,route))=patrol_route(&self.nav,patrol,j,a.node){
+                    a.route=route;a.cursor=1;a.patrol=Some((p,next));a.behavior=Behavior::Patrol;return;
                 }
-                if goal.is_some(){a.behavior=Behavior::Patrol;}
+                // Retain the authored target and wait rather than roam off the patrol.
+                a.pause=2.;a.behavior=Behavior::Patrol;return;
             }
+            a.patrol=None;
         }
         if goal.is_none(){
             if let Some(node)=assigned{
@@ -449,14 +457,14 @@ impl Simulation{
                             if path.len()>1{
                                 let at_anchor=distance(anchor,a.position)<0.001;
                                 a.avoid=Some((from,blocked,2.));a.blocked_time=0.;
-                                a.cursor=usize::from(at_anchor);a.route=std::mem::take(&mut path);
+                                a.cursor=usize::from(at_anchor);a.route=std::mem::take(&mut path);a.root_phase=None;a.root_mode=None;a.root_distance=0.;
                             }
                         }
                     }
                 }
             }
             let remaining=self.nav.position(*a.route.last().unwrap()).map(|p|distance(p,a.position)).unwrap_or(0.);
-            let running=remaining>25.;
+            let running=running_mode(a.root_mode,remaining);
             let speed=self.root_speeds.get(&a.seed.id).and_then(|s|s[usize::from(running)]).unwrap_or(if running{4.}else{1.5});
             let curve=if a.online{self.root_curves.get(&a.seed.id).and_then(|c|c[usize::from(running)].as_deref())}else{None};
             if a.root_mode!=Some(running){a.root_mode=Some(running);a.root_distance=0.;}
@@ -487,7 +495,7 @@ impl Simulation{
             if let Some(c)=curve{a.root_distance=(a.root_distance+(a.distance_travelled-before).max(0.)).rem_euclid(c.total());a.root_phase=Some(c.phase_at(a.root_distance));}else{a.root_phase=None;}
             bodies[i].1=a.position;
             a.blocked_time=if obstructed{(a.blocked_time+dt).min(2.)}else{0.};
-            if a.cursor>=a.route.len(){a.pause=0.8+animation::individual_phase(a.seed.id)*1.6;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.blocked_time=0.;a.avoid=None;a.root_mode=None;a.root_phase=None;}
+            if a.cursor>=a.route.len(){a.pause=0.8+animation::individual_phase(a.seed.id)*1.6;a.motion=Motion::Idle;if a.behavior==Behavior::VisitTerrain{a.behavior=Behavior::Waiting;}a.blocked_time=0.;a.avoid=None;a.root_mode=None;a.root_phase=None;}
         }
         self.move_cursor=(self.move_cursor+1)%count;
     }
@@ -497,6 +505,18 @@ mod tests{
     use super::*;
     fn nav()->Navigation{Navigation::new(vec![Node{position:[0.,0.,0.],links:[1,NONE,NONE,NONE]},Node{position:[1.,0.,0.],links:[2,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap()}
     fn seed()->Seed{Seed{id:1,squad:None,section:"npc".into(),visual:None,position:[0.;3],node:0}}
+    #[test]fn patrol_skips_unreachable_branch_and_retains_endpoint(){
+        let n=Navigation::new(vec![Node{position:[0.;3],links:[2,NONE,NONE,NONE]},Node{position:[1.,0.,1.],links:[NONE;4]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap();
+        let p=Patrol{name:"p".into(),nodes:vec![0,1,2],links:vec![(0,1),(0,2)]};
+        assert_eq!(patrol_route(&n,&p,0,0),Some((2,vec![0,2])));
+        let mut s=Simulation::new(n,vec![],vec![p],vec![seed()]);
+        for _ in 0..80{s.advance(0.1,[0.;3]);}
+        assert_eq!(s.agents[0].node,2);assert_eq!(s.agents[0].patrol,Some((0,2)));
+    }
+    #[test]fn locomotion_hysteresis(){
+        assert!(!running_mode(Some(false),26.));assert!(running_mode(Some(true),24.));
+        assert!(running_mode(Some(false),29.));assert!(!running_mode(Some(true),21.));
+    }
     #[test]fn blocked_agent_takes_alternate_route(){
         let n=Navigation::new(vec![Node{position:[0.;3],links:[1,2,NONE,NONE]},Node{position:[1.,0.,0.],links:[3,NONE,NONE,NONE]},Node{position:[0.,0.,1.],links:[3,NONE,NONE,NONE]},Node{position:[2.,0.,0.],links:[NONE;4]}]).unwrap();
         let mut s=Simulation::new(n,vec![],vec![Patrol{name:"p".into(),nodes:vec![0,3],links:vec![(0,1)]}],vec![seed()]);

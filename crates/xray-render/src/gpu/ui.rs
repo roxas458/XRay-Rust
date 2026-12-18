@@ -121,7 +121,7 @@ impl GameUi{
                     for key in ids.iter().take(64){
                         if key==&first.id||candidates.iter().any(|d|&d.id==key){continue;}
                         if let Some(d)=i.campaign.npc_dialogues.dialogs.get(key){
-                            if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){candidates.push(d.clone());}
+                            if d.validate().is_ok()&&i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){candidates.push(d.clone());}
                         }
                     }
                 }
@@ -146,7 +146,7 @@ impl GameUi{
     fn choose(&mut self,s:&mut State,id:&str)->Result<(),String>{
         if self.finished{return Err("dialogue finished".into());}
         let speaker=self.speaker.ok_or("no dialogue speaker")?;
-        if !nearby_npcs(s).contains(&speaker){return Err("dialogue speaker is no longer nearby".into());}
+        if !nearby_npcs(s).contains(&speaker){self.finished=true;return Err("dialogue speaker is no longer reachable".into());}
         let d=self.active_dialog.as_ref().ok_or("no dialogue")?;
         let p=d.phrases.get(self.current.as_deref().ok_or("dialogue not started")?).ok_or("unknown phrase")?;
         let next=d.phrases.get(id).filter(|_|p.next.iter().any(|x|x==id)).ok_or("choice unavailable")?;
@@ -162,10 +162,10 @@ impl GameUi{
         for id in near{
             if let Some(d)=self.config.dialog.as_ref(){
                 // Existing explicit diagnostic override, not an authored binding.
-                if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
+                if d.validate().is_ok()&&i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
             }else if let Some(ids)=i.campaign.npc_dialogues.by_npc.get(&id){
                 for key in ids{if let Some(d)=i.campaign.npc_dialogues.dialogs.get(key){
-                    if i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
+                    if d.validate().is_ok()&&i.gate_candidate(&d.gate)&&d.phrases.get("0").is_some_and(|p|i.gate_candidate(&p.gate)){return Some((id,d));}
                 }}
             }
         }
@@ -192,7 +192,7 @@ impl GameUi{
                 if let Some(r)=row(v,self.panels.partner){rows.push(r);}
             }
         }
-        let partners=if self.panels.screen==xray_ui::panels::Screen::Inventory{ i.inventory.holders().filter(|h|holder_position(s,h).is_some_and(|pos|xray_game::inventory::nearby(pos,p.player.feet))).take(16).map(|h|{
+        let partners=if self.panels.screen==xray_ui::panels::Screen::Inventory{ i.inventory.holders().filter(|h|reachable_holder(s,h).is_some()).take(16).map(|h|{
             let trader=h.kind==xray_game::inventory::HolderKind::Trader;
             let owner=if trader{Owner::Trader(h.id)}else{Owner::Container(h.id)};
             let mut partner_rows=Vec::new();let mut total=0;
@@ -207,7 +207,7 @@ impl GameUi{
         }).collect()}else{vec![]};
         let phrase=self.current.as_ref().and_then(|id|self.active_dialog.as_ref()?.phrases.get(id));
         let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();
-        let choices=if self.finished{Vec::new()}else{phrase.into_iter().flat_map(|p|&p.next).filter_map(|id|{
+        let choices=if self.finished||!self.speaker.is_some_and(|id|nearby_npcs(s).contains(&id)){Vec::new()}else{phrase.into_iter().flat_map(|p|&p.next).filter_map(|id|{
             let p=self.active_dialog.as_ref()?.phrases.get(id)?;
             i.gate_candidate(&p.gate).then(|| (id.clone(),p.text.as_deref().map(text).unwrap_or_else(||id.clone())))
         }).collect()};
@@ -294,7 +294,7 @@ impl GameUi{
                 Action::Equip(id,slot)=>match s.inventory.as_mut(){Some(i)=>i.inventory.equip_replace(id,slot),None=>Err("no inventory session".into())},
                 Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
                 Action::Trade{item,holder,incoming,price}=>{
-                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|holder_position(s,h));
+                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|reachable_holder(s,h));
                     match (s.player.as_ref(),s.inventory.as_mut(),pos){
                         (Some(p),Some(i),Some(pos)) if i.inventory.quote_for(item,holder,incoming)==Some(price)=>{
                             let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.exchange(item,holder,incoming,p.player.feet));
@@ -304,7 +304,7 @@ impl GameUi{
                     }
                 },
                 Action::Exchange{item,holder,incoming}=>{
-                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|holder_position(s,h));
+                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|reachable_holder(s,h));
                     match (s.player.as_ref(),s.inventory.as_mut(),pos){
                         (Some(p),Some(i),Some(pos))=>{let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.exchange(item,holder,incoming,p.player.feet));i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},
                         _=>Err("holder unavailable or offline".into())
@@ -357,9 +357,20 @@ fn holder_position(s:&State,h:&xray_game::inventory::Holder)->Option<[f32;3]>{
     let id=live.sim.trader_npcs.get(&h.id)?;
     live.sim.agents.iter().find(|a|a.seed.id==*id&&a.online).map(|a|a.position)
 }
+fn interaction_reachable(p:&xray_physics::Session,pos:[f32;3])->bool{
+    let feet=p.player.feet;
+    xray_game::inventory::nearby(pos,feet)&&p.world.interaction_clear([feet[0],feet[1]+1.,feet[2]],[pos[0],pos[1]+1.,pos[2]])
+}
+fn reachable_holder(s:&State,h:&xray_game::inventory::Holder)->Option<[f32;3]>{
+    let pos=holder_position(s,h)?;
+    let p=s.player.as_ref()?;
+    if h.kind==xray_game::inventory::HolderKind::Trader&&s.live.is_some(){
+        interaction_reachable(p,pos).then_some(pos)
+    }else{xray_game::inventory::nearby(pos,p.player.feet).then_some(pos)}
+}
 fn nearby_npcs(s:&State)->Vec<u32>{
     let (Some(p),Some(l))=(s.player.as_ref(),s.live.as_ref())else{return Vec::new();};
-    let mut agents=l.sim.agents.iter().filter(|a|a.online&&xray_game::inventory::nearby(a.position,p.player.feet)).collect::<Vec<_>>();
+    let mut agents=l.sim.agents.iter().filter(|a|a.online&&interaction_reachable(p,a.position)).collect::<Vec<_>>();
     agents.sort_by(|a,b|xray_alife::distance(a.position,p.player.feet).total_cmp(&xray_alife::distance(b.position,p.player.feet)).then(a.seed.id.cmp(&b.seed.id)));
     agents.into_iter().map(|a|a.seed.id).collect()
 }

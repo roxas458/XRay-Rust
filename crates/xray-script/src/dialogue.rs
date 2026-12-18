@@ -75,12 +75,20 @@ pub struct Bindings{pub by_npc:BTreeMap<u32,Vec<String>>,pub dialogs:BTreeMap<St
 impl Bindings{
     pub fn available(&self,npc:u32,story:&Story)->Option<&Dialog>{
         self.by_npc.get(&npc)?.iter().filter_map(|id|self.dialogs.get(id)).find(|d|
-            d.gate.permits(story)&&d.phrases.get("0").is_some_and(|p|p.gate.permits(story)))
+            d.gate.permits(story)&&d.phrases.get("0").is_some_and(|p|p.gate.permits(story))&&d.validate().is_ok())
     }
 }
 #[cfg(test)]
 mod binding_tests{
     use super::*;
+    #[test]fn invalid_dialogue_does_not_shadow_valid_binding(){
+        let phrase=Phrase{id:"0".into(),text:None,next:vec![],gate:Gate::default(),effects:vec![],final_line:true};
+        let valid=Dialog{id:"valid".into(),gate:Gate::default(),entry_effects:vec![],phrases:[("0".into(),phrase)].into_iter().collect()};
+        let mut invalid=valid.clone();invalid.id="invalid".into();invalid.phrases.get_mut("0").unwrap().next.push("missing".into());
+        let mut b=Bindings::default();b.by_npc.insert(7,vec!["invalid".into(),"valid".into()]);
+        b.dialogs.insert("invalid".into(),invalid);b.dialogs.insert("valid".into(),valid);
+        assert_eq!(b.available(7,&Story::default()).unwrap().id,"valid");
+    }
     #[test]fn correct_npc_and_gate(){
         let p=Phrase{id:"0".into(),text:None,next:vec![],gate:Gate::default(),effects:vec![],final_line:true};
         let d=Dialog{id:"intro".into(),entry_effects:vec![],gate:Gate{required:vec!["ready".into()],..Default::default()},phrases:[("0".into(),p)].into_iter().collect()};

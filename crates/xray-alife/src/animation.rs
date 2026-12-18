@@ -93,9 +93,11 @@ impl Playback{
         let kind=options.iter().find(|(n,_)|n==&name).map(|(_,kind)|*kind)?;
         let seconds=duration(&name).filter(|d|valid_duration(*d))?;
         if kind!=Variant::Idle{
+            let elapsed=self.phase(id,&name,epoch,seconds).map_or(0.,|p|p.0*seconds);
+            let carry=(elapsed+dt.min(0.25)-seconds).max(0.);
             let (phase,done)=self.advance(id,&name,epoch,dt,seconds)?;
             if done||self.finished{
-                let phase=self.advance_loop(id,base,epoch,0.,base_seconds)?;
+                let phase=self.advance_loop(id,base,epoch,carry,base_seconds)?;
                 return Some((base.to_owned(),phase,true));
             }
             return Some((name,phase,false));
@@ -155,6 +157,12 @@ idle = { "idle_0_idle_1", 'idle_0_idle_2' } --[[ "hidden" ]]
 other = "not a clip""#);
         assert!(s.contains("idle_0_idle_1")&&s.contains("idle_0_idle_2"));
         assert!(!s.contains("ignored")&&!s.contains("hidden")&&!s.contains("not a clip"));
+    }
+    #[test]fn entry_carries_remaining_frame_into_idle(){
+        let base="animpoint_stay_wall_idle_1";let entry="animpoint_stay_wall_in_0";
+        let mut p=Playback::default();
+        let (name,phase,looped)=p.advance_graph(1,base,1,0.25,|n|if n==entry{Some(0.125)}else if n==base{Some(0.5)}else{None}).unwrap();
+        assert_eq!(name,base);assert!((phase-0.25).abs()<0.00001);assert!(looped);
     }
     #[test]fn graph_cycle_counter_resume(){
         let base="idle_0_idle_1";let bg="idle_0_idle_2";let d=|n:&str|[base,bg].contains(&n).then_some(0.5);
