@@ -47,13 +47,26 @@ impl GameUi{
         Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default(),task_states:BTreeMap::new(),last_screen:xray_ui::panels::Screen::Main}
     }
     pub(super) fn has_preferences(&self)->bool{xray_ui::preferences::read(&self.config.path).is_ok()}
+    pub(super) fn wants_keyboard(&self)->bool{self.context.wants_keyboard_input()}
+    pub(super) fn quick_action(&mut self,slot:usize,p:&mut xray_physics::Session,i:&mut super::inventory::InventoryView)->bool{
+        let id=self.panels.quick.resolve(slot,i.inventory.items().filter(|v|v.owner==xray_game::inventory::Owner::Player).map(|v|(v.id,v.section.as_str())));
+        let Some(id)=id else{return false;};
+        if i.inventory.use_effect(id).is_none(){
+            self.panels.inventory_query.clear();self.panels.select_quick(slot,i.inventory.items().filter(|v|v.owner==xray_game::inventory::Owner::Player).map(|v|(v.id,v.section.clone())));
+            return false;
+        }
+        let result=i.use_id(id,&mut p.player.vitals);
+        let lang=self.panels.settings.language;
+        self.notice(match &result{Ok(())=>lang.text("Item used","Предмет использован").into(),Err(e)=>e.clone()});
+        result.is_ok()
+    }
     pub fn event(&mut self,window:&Window,event:&WindowEvent){let _=self.input.on_window_event(window,event);}
     pub(super) fn store_thumbnail(&mut self,slot:usize,b:&[u8]){if xray_ui::slots::set_thumbnail(&self.config.path,slot,b).is_ok(){self.panels.thumbnails.insert(slot,self.context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],b),egui::TextureOptions::LINEAR));}}
     fn save(&self,s:&State,slot:usize)->Result<(),String>{
         let p=s.player.as_ref().ok_or("no player")?;let i=s.inventory.as_ref().ok_or("no inventory")?;
         let live=s.live.as_ref().ok_or("no A-Life")?;let e=s.environment.as_ref().ok_or("no weather")?;
         Save{format:FORMAT,level:self.config.level.clone(),cycle:e.cycle_name().into(),feet:p.player.feet,yaw:s.yaw,pitch:s.pitch,
-            health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),campaign_timers:i.campaign.timer_snapshot(&i.story),
+            health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),radiation:p.player.vitals.radiation(),time:e.seconds(),inventory:i.inventory.snapshot(),story:i.story.snapshot(),campaign_timers:i.campaign.timer_snapshot(&i.story),
             npc_nodes:live.sim.saved_nodes(),npc_logic:live.sim.logic_snapshot(),npc_game_timers:live.sim.game_timer_snapshot(),npc_animations:live.animation_snapshot(),npc_graph_cycles:live.graph_cycle_snapshot(),npc_exits:live.sim.exit_snapshot(),npc_channels:live.channel_snapshot(),npc_motion:live.sim.motion_snapshot(),settings:self.panels.settings.clone(),crouched:p.player.crouched,doors:s.doors.iter().map(|d|(d.id,d.open)).collect()}.write(&xray_ui::slots::path(&self.config.path,slot)?)
     }
     fn refresh_saved_slot(&mut self,slot:usize,name:&str)->Result<(),String>{
@@ -81,7 +94,8 @@ impl GameUi{
                 let open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;
                 if !player.world.set_object_enabled(d.collider,!open){return Err("saved door collider missing".into());}
             }
-            player.restore_pose(data.feet,data.health,data.stamina,data.crouched)
+            player.restore_pose(data.feet,data.health,data.stamina,data.crouched)?;
+            player.player.vitals.set_radiation(data.radiation)
         })();
         if let Err(e)=change{
             for (d,open) in s.doors.iter().zip(previous){let _=player.world.set_object_enabled(d.collider,!open);}
@@ -160,15 +174,36 @@ impl GameUi{
     pub(super) fn notice(&mut self,message:String){if message.is_empty(){return;}while self.notices.len()>=4{self.notices.pop_front();}self.notices.push_back((std::time::Instant::now(),message.chars().take(160).collect()));}
     fn model(&self,s:&State)->Model{
         use xray_game::inventory::Owner;
-        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),speaker:String::new(),dialogue_history:vec![],choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
+        let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,radiation:0.,total_rows:0,quick_counts:[0;4],weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),speaker:String::new(),dialogue_history:vec![],choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
-        let row=|v:&xray_game::inventory::Item,partner:Option<u32>|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:match partner{Some(id)=>i.inventory.quote_for(v.id,id,true),None=>i.inventory.quote(v.id,true)},sell:match partner{Some(id)=>i.inventory.quote_for(v.id,id,false),None=>i.inventory.quote(v.id,false)}})};
-        let rows=i.inventory.items().filter(|v|v.owner==Owner::Player).take(200).filter_map(|v|row(v,self.panels.partner)).collect();
+        let row=|v:&xray_game::inventory::Item,partner:Option<u32>|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),profile:i.inventory.profile(&v.section),can_drop:i.can_drop(v.id),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:match partner{Some(id)=>i.inventory.quote_for(v.id,id,true),None=>i.inventory.quote(v.id,true)},sell:match partner{Some(id)=>i.inventory.quote_for(v.id,id,false),None=>i.inventory.quote(v.id,false)}})};
+        let mut quick_counts=[0usize;4];
+        let mut total_rows=0;
+        let mut rows=Vec::new();
+        let equipped=i.inventory.equipped().map(|(_,id)|id).collect::<std::collections::BTreeSet<_>>();
+        let query=self.panels.inventory_query.to_lowercase();
+        for v in i.inventory.items().filter(|v|v.owner==Owner::Player){
+            let mut quick=false;
+            for (slot,section) in self.panels.quick.0.iter().enumerate(){if section.as_deref()==Some(v.section.as_str()){quick_counts[slot]+=1;quick=true;}}
+            let visible=self.panels.screen==xray_ui::panels::Screen::Inventory&&(query.is_empty()||v.section.to_lowercase().contains(&query)||i.inventory.definition(&v.section).is_some_and(|d|text(&d.name).to_lowercase().contains(&query)));
+            if visible{total_rows+=1;}
+            if (visible&&rows.len()<2048)||equipped.contains(&v.id)||(quick&&self.panels.screen==xray_ui::panels::Screen::Game&&!rows.iter().any(|r:&Row|r.section==v.section)){
+                if let Some(r)=row(v,self.panels.partner){rows.push(r);}
+            }
+        }
         let partners=if self.panels.screen==xray_ui::panels::Screen::Inventory{ i.inventory.holders().filter(|h|holder_position(s,h).is_some_and(|pos|xray_game::inventory::nearby(pos,p.player.feet))).take(16).map(|h|{
             let trader=h.kind==xray_game::inventory::HolderKind::Trader;
             let owner=if trader{Owner::Trader(h.id)}else{Owner::Container(h.id)};
-            xray_ui::panels::Partner{id:h.id,name:s.live.as_ref().and_then(|l|l.sim.trader_npcs.get(&h.id).and_then(|id|l.sim.characters.get(id))).filter(|_|trader).map(|c|c.display_name(table).to_owned()).unwrap_or_else(||text(&h.name)),trader,money:h.money,weight:i.inventory.mass(owner) as f32/1000.,capacity:h.capacity as f32/1000.,rows:i.inventory.items().filter(|v|v.owner==owner) .take(200).filter_map(|v|row(v,Some(h.id))).collect()}
+            let mut partner_rows=Vec::new();let mut total=0;
+            if self.panels.partner==Some(h.id){
+                let query=self.panels.partner_query.to_lowercase();
+                for v in i.inventory.items().filter(|v|v.owner==owner){
+                    if !query.is_empty()&&!v.section.to_lowercase().contains(&query)&&!i.inventory.definition(&v.section).is_some_and(|d|text(&d.name).to_lowercase().contains(&query)){continue;}
+                    total+=1;if partner_rows.len()<2048{if let Some(r)=row(v,Some(h.id)){partner_rows.push(r);}}
+                }
+            }
+            xray_ui::panels::Partner{id:h.id,name:s.live.as_ref().and_then(|l|l.sim.trader_npcs.get(&h.id).and_then(|id|l.sim.characters.get(id))).filter(|_|trader).map(|c|c.display_name(table).to_owned()).unwrap_or_else(||text(&h.name)),trader,money:h.money,weight:i.inventory.mass(owner) as f32/1000.,capacity:h.capacity as f32/1000.,total_rows:total,rows:partner_rows}
         }).collect()}else{vec![]};
         let phrase=self.current.as_ref().and_then(|id|self.active_dialog.as_ref()?.phrases.get(id));
         let line=phrase.and_then(|p|p.text.as_deref()).map(text).unwrap_or_default();
@@ -191,7 +226,7 @@ impl GameUi{
         let hint=if let Some(item)=i.pick_candidate(p.player.feet){let name=i.inventory.definition(&item.section).map(|d|text(&d.name)).unwrap_or_else(||item.section.clone());format!("[F] {} {name}",lang.text("Pick up","Подобрать"))}else if s.doors.iter().any(|d|super::Vec3::from_array(p.player.feet).distance_squared(super::Vec3::from_array(d.center()))<=6.25){format!("[E] {}",lang.text("Door","Дверь"))}else{String::new()};
         let markers=i.inventory.holders().filter_map(|h|holder_position(s,h)).filter(|&pos|xray_ui::hud::marker_offset(p.player.feet,pos,s.yaw,65.).is_some()).take(32).collect();
         let notices=self.notices.iter().filter(|(at,_)|at.elapsed().as_secs_f32()<5.).map(|(_,n)|n.clone()).collect();
-        Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
+        Model{tasks,level:self.config.level.clone(),position:p.player.feet,yaw:s.yaw,time:s.environment.as_ref().map_or(0.,|e|e.seconds()),save_labels:self.save_labels.clone(),equipped:i.inventory.equipped().collect(),health:p.player.vitals.health(),stamina:p.player.vitals.stamina(),radiation:p.player.vitals.radiation(),total_rows,quick_counts,weight:i.inventory.mass(Owner::Player) as f32/1000.,capacity:i.inventory.capacity() as f32/1000.,
             money:i.inventory.money(),npcs:s.live.as_ref().map_or(0,|l|l.sim.agents.len()),rows,line,speaker,dialogue_history,choices,can_talk:self.dialogue_candidate(s).is_some(),markers,hint,notices,partners}
     }
     pub(super) fn take_start(&mut self)->Option<StartRequest>{self.startup.take()}
@@ -206,7 +241,7 @@ impl GameUi{
         if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause|xray_ui::panels::Screen::Difficulty){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
         let out=self.context.run(raw,|ctx|{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
-            if self.panels.paused(){if let Some(skin)=&self.retail{skin.cursor(ctx);}}
+            if self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Inventory{if let Some(skin)=&self.retail{skin.cursor(ctx);}}
         });
         self.panels.finish_transition(before);
         if s.player.is_none()&&self.panels.screen==xray_ui::panels::Screen::Game{
@@ -227,7 +262,7 @@ impl GameUi{
         self.panels.menu_sound=false;
         self.input.handle_platform_output(window,out.platform_output);
         for action in actions{
-            let effect=match &action{Action::Equip(..)=>Some("snd_item_to_slot"),Action::Unequip(..)|Action::Exchange{..}=>Some("snd_item_to_ruck"),Action::Drop(..)=>Some("snd_drop_item"),_=>None};
+            let effect=match &action{Action::Equip(..)=>Some("snd_item_to_slot"),Action::Unequip(..)|Action::Exchange{..}|Action::Trade{..}=>Some("snd_item_to_ruck"),Action::Drop(..)=>Some("snd_drop_item"),_=>None};
             let result=match action{
                 Action::Save(slot)=>self.save(s,slot).and_then(|_|self.refresh_saved_slot(slot,"")),Action::Load(slot)=>{if s.player.is_none(){self.startup=Some(StartRequest{slot:Some(slot),difficulty:self.panels.difficulty});self.set_loading(0.,"loading save");Ok(())}else{self.load(s,slot)}},
                 Action::ApplySettings=>{
@@ -251,9 +286,23 @@ impl GameUi{
                         None=>Err("No valid XRay-Rust save".into()),
                     }
                 },
+                Action::Use(id)=>match (s.player.as_mut(),s.inventory.as_mut()){
+                    (Some(p),Some(i))=>{let r=i.use_id(id,&mut p.player.vitals);if r.is_ok(){i.refresh(&mut s.meshes,&s.queue);}r},
+                    _=>Err("no inventory session".into())
+                },
                 Action::Drop(id)=>{match (s.player.as_ref(),s.inventory.as_mut()){(Some(p),Some(i))=>{let r=i.drop_id(id,p.player.feet);i.refresh(&mut s.meshes,&s.queue);r},_=>Err("no inventory session".into())}},
                 Action::Equip(id,slot)=>match s.inventory.as_mut(){Some(i)=>i.inventory.equip_replace(id,slot),None=>Err("no inventory session".into())},
                 Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
+                Action::Trade{item,holder,incoming,price}=>{
+                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|holder_position(s,h));
+                    match (s.player.as_ref(),s.inventory.as_mut(),pos){
+                        (Some(p),Some(i),Some(pos)) if i.inventory.quote_for(item,holder,incoming)==Some(price)=>{
+                            let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.exchange(item,holder,incoming,p.player.feet));
+                            i.refresh(&mut s.meshes,&s.queue);r.map(|_|())
+                        },
+                        _=>Err("trade changed or holder unavailable".into())
+                    }
+                },
                 Action::Exchange{item,holder,incoming}=>{
                     let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|holder_position(s,h));
                     match (s.player.as_ref(),s.inventory.as_mut(),pos){

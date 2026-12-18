@@ -1,0 +1,300 @@
+//! Independent, text-first gameplay interface. No proprietary UI art is required.
+use crate::{hud, panels::{Action, Model, Panels, Partner, Row, Screen}, Language};
+use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Vec2};
+
+const PANEL: Color32 = Color32::from_rgb(25, 32, 39);
+const ACCENT: Color32 = Color32::from_rgb(98, 210, 192);
+const TEXT: Color32 = Color32::from_rgb(225, 233, 239);
+const PAGE: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pending {
+    item: u32,
+    holder: u32,
+    incoming: bool,
+    quote: u64,
+}
+fn can_exchange(m: &Model, partner: &Partner, row: &Row, incoming: bool) -> bool {
+    let (weight, capacity) = if incoming { (m.weight, m.capacity) } else { (partner.weight, partner.capacity) };
+    if weight + row.grams as f32 / 1000. > capacity + 0.0001 { return false; }
+    !partner.trader || if incoming { row.buy.is_some_and(|p| p <= m.money) }
+        else { row.sell.is_some_and(|p| p <= partner.money) }
+}
+fn stage(m: &Model, partner: &Partner, id: u32, incoming: bool, p: &mut Panels, actions: &mut Vec<Action>) {
+    let rows = if incoming { &partner.rows } else { &m.rows };
+    let Some(row) = rows.iter().find(|r| r.id == id) else { return; };
+    if !can_exchange(m, partner, row, incoming) {
+        p.status = p.settings.language.text("Transfer unavailable: capacity, funds or trade rules.", "Обмен недоступен: вес, средства или правила торговли.").into();
+        return;
+    }
+    if partner.trader {
+        if let Some(quote) = if incoming { row.buy } else { row.sell } {
+            p.trade_pending = Some(Pending{item:id, holder:partner.id, incoming, quote});
+        }
+    } else {
+        actions.push(Action::Exchange{item:id, holder:partner.id, incoming});
+    }
+}
+fn page<'a, 'r>(ui: &mut egui::Ui, rows: &'a [&'r Row], current: &mut usize) -> &'a [&'r Row] {
+    let pages = rows.len().div_ceil(PAGE).max(1);
+    *current = (*current).min(pages - 1);
+    ui.horizontal(|ui| {
+        if ui.add_enabled(*current > 0, egui::Button::new("◀")).clicked() { *current -= 1; }
+        ui.label(format!("{}/{}", *current + 1, pages));
+        if ui.add_enabled(*current + 1 < pages, egui::Button::new("▶")).clicked() { *current += 1; }
+    });
+    let start = *current * PAGE;
+    &rows[start..(start + PAGE).min(rows.len())]
+}
+fn meter(ui: &mut egui::Ui, label: &str, value: f32, color: Color32) {
+    ui.horizontal(|ui| { ui.label(label); });
+    ui.add(egui::ProgressBar::new(hud::fraction(value)).fill(color).show_percentage());
+}
+fn row_widget(ui: &mut egui::Ui, row: &Row, selected: bool, suffix: &str) -> egui::Response {
+    let color = if selected { ACCENT } else { TEXT };
+    ui.add_sized([ui.available_width().max(1.), 29.], egui::Label::new(
+        RichText::new(format!("{}  ·  {:.2} kg{}", row.name.chars().take(80).collect::<String>(), row.grams as f32 / 1000., suffix)).color(color)
+    ).sense(Sense::click_and_drag()))
+}
+fn detail(ui: &mut egui::Ui, row: &Row, lang: Language) {
+    ui.label(RichText::new(&row.name).strong().size(19.).color(TEXT));
+    if !row.description.is_empty() { ui.label(&row.description); }
+    let stats = row.profile.stats;
+    if let Some(v) = stats.power { ui.label(format!("{}: {v:.2}", lang.text("Game power", "Игровая мощность"))); }
+    if let Some(v) = stats.spread { ui.label(format!("{}: {v:.2}", lang.text("Game spread", "Игровой разброс"))); }
+    if let Some(v) = stats.capacity { ui.label(format!("{}: {v}", lang.text("Game capacity", "Игровая ёмкость"))); }
+    if let Some(e) = row.profile.effect {
+        ui.label(format!("{} {:+.0}% · {} {:+.0}% · {} {:+.0}%",
+            lang.text("Health", "Здоровье"), e.health*100., lang.text("Stamina", "Выносливость"), e.stamina*100., lang.text("Radiation", "Радиация"), e.radiation*100.));
+    }
+}
+pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<Action> {
+    let lang = p.settings.language;
+    let tr = |en,ru| lang.text(en,ru);
+    let mut actions = Vec::new();
+    if p.partner.is_some_and(|id| !m.partners.iter().any(|o| o.id == id)) {
+        p.partner = None; p.partner_selected = None; p.trade_pending = None; p.drag = None;
+    }
+    if p.selected.is_some_and(|id| !m.rows.iter().any(|r| r.id == id)) { p.selected = None; }
+    let old_partner = p.partner;
+    let mut bag_rect = None;
+    let mut other_rect = None;
+    let mut reorder_targets = Vec::<(u32, Rect)>::new();
+    let mut slot_targets = Vec::<(u16, Rect)>::new();
+
+    egui::CentralPanel::default().frame(egui::Frame::none().fill(PANEL).inner_margin(16.)).show(ctx, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(tr("Equipment & supplies", "Снаряжение и запасы"));
+            if ui.button(tr("Return  [I / Esc]", "Вернуться  [I / Esc]")).clicked() { p.screen = Screen::Game; }
+            ui.label(format!("{:.2}/{:.2} kg  ·  {} RU", m.weight, m.capacity, m.money));
+        });
+        ui.separator();
+        egui::ComboBox::from_id_source("session_partner").selected_text(
+            p.partner.and_then(|id| m.partners.iter().find(|o| o.id == id)).map(|o| o.name.as_str()).unwrap_or(tr("Personal inventory", "Личный инвентарь"))
+        ).show_ui(ui, |ui| {
+            ui.selectable_value(&mut p.partner, None, tr("Personal inventory", "Личный инвентарь"));
+            for o in &m.partners { ui.selectable_value(&mut p.partner, Some(o.id), &o.name); }
+        });
+        if old_partner != p.partner {
+            p.partner_selected = None; p.trade_pending = None; p.drag = None; p.partner_page = 0; p.partner_query.clear();
+            return; // Prices and rows must be rebuilt for the newly selected holder.
+        }
+        let partner = p.partner.and_then(|id| m.partners.iter().find(|o| o.id == id));
+        if ui.add(egui::TextEdit::singleline(&mut p.inventory_query).hint_text(tr("Find in all carried items", "Поиск по всем вещам")).char_limit(96)).changed() {
+            p.bag_page = 0; p.drag = None; p.trade_pending = None;
+        }
+        if !p.status.is_empty() { ui.label(RichText::new(&p.status).color(ACCENT)); }
+        let query = p.inventory_query.to_lowercase();
+        let visible = |r: &&Row| query.is_empty() || r.name.to_lowercase().contains(&query) || r.section.to_lowercase().contains(&query);
+        // Keep order of all visible identities; hidden items retain their order.
+        let visible_ids=m.rows.iter().map(|r|r.id).collect::<std::collections::BTreeSet<_>>();
+        if query.is_empty()&&m.total_rows<=2048 { p.order.retain(|id| visible_ids.contains(id)); }
+        let existing = p.order.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        for r in &m.rows { if !existing.contains(&r.id) { p.order.push(r.id); } }
+        if p.order.len() > xray_game::inventory::MAX_ITEMS { p.order.clear(); }
+        let indices = p.order.iter().enumerate().map(|(i,id)|(*id,i)).collect::<std::collections::BTreeMap<_,_>>();
+        let mut bag = m.rows.iter().filter(visible).collect::<Vec<_>>();
+        bag.sort_by_key(|r| indices.get(&r.id).copied().unwrap_or(usize::MAX));
+        egui::ScrollArea::vertical().id_source("interface_scroll").show(ui, |ui| {
+            ui.columns(2, |cols| {
+                let left = &mut cols[0];
+                left.label(RichText::new(tr("Carried items", "Вещи игрока")).strong().color(ACCENT));
+                if m.total_rows > bag.len() { left.label(tr("Refine search to see additional items.", "Уточните поиск, чтобы увидеть остальные вещи.")); }
+                let response = left.group(|ui| {
+                    ui.set_min_height(70.);
+                    for row in page(ui, &bag, &mut p.bag_page) {
+                        let suffix = if m.equipped.iter().any(|(_,id)| *id == row.id) { tr("  · equipped","  · экипировано") } else { "" };
+                        let response = row_widget(ui,row,p.selected==Some(row.id),suffix);
+                        reorder_targets.push((row.id,response.rect.intersect(ui.clip_rect())));
+                        if response.clicked() || response.drag_started() { p.selected=Some(row.id); p.trade_pending=None; }
+                        if response.drag_started() { p.drag=Some(row.id); }
+                        if response.double_clicked() && row.profile.effect.is_some() && partner.is_none() { actions.push(Action::Use(row.id)); }
+                    }
+                    if bag.is_empty() { ui.label(tr("No matching items", "Нет подходящих вещей")); }
+                }).response;
+                bag_rect=Some(response.rect.intersect(left.clip_rect()));
+                if let Some(row)=m.rows.iter().find(|r| p.selected==Some(r.id)) {
+                    left.separator();detail(left,row,lang);
+                    left.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(row.profile.effect.is_some(),egui::Button::new(tr("Use","Использовать"))).clicked() { actions.push(Action::Use(row.id)); }
+                        if ui.add_enabled(row.can_drop,egui::Button::new(tr("Drop","Выбросить"))).clicked() { actions.push(Action::Drop(row.id)); }
+                        if let Some(o)=partner {
+                            let caption=if o.trader { format!("{} · {} RU",tr("Sell","Продать"),row.sell.map_or("—".into(),|v| v.to_string())) } else { tr("Store","Переложить").into() };
+                            if ui.add_enabled(can_exchange(m,o,row,false),egui::Button::new(caption)).clicked(){stage(m,o,row.id,false,p,&mut actions);}
+                        }
+                    });
+                    left.horizontal_wrapped(|ui| {
+                        ui.label(tr("Quick slots","Быстрые слоты"));
+                        for slot in 0..hud::QUICK_SLOTS {
+                            let active=p.quick.0[slot].as_deref()==Some(row.section.as_str());
+                            if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{p.quick.clear(slot);}else{p.quick.assign(slot,&row.section);}}
+                        }
+                    });
+                }
+                let right=&mut cols[1];
+                if let Some(o)=partner {
+                    right.label(RichText::new(&o.name).strong().color(ACCENT));
+                    right.label(format!("{:.2}/{:.2} kg  ·  {} RU",o.weight,o.capacity,o.money));
+                    if right.add(egui::TextEdit::singleline(&mut p.partner_query).hint_text(tr("Find partner items","Поиск по вещам партнёра")).char_limit(96)).changed(){
+                        p.partner_page=0;p.partner_selected=None;p.drag=None;p.trade_pending=None;
+                    }
+                    let query=p.partner_query.to_lowercase();
+                    let list=o.rows.iter().filter(|r|query.is_empty()||r.name.to_lowercase().contains(&query)||r.section.to_lowercase().contains(&query)).collect::<Vec<_>>();
+                    if o.total_rows>list.len(){right.label(tr("Refine search to see additional items.","Уточните поиск, чтобы увидеть остальные вещи."));}
+                    let response=right.group(|ui| {
+                        ui.set_min_height(70.);
+                        for row in page(ui,&list,&mut p.partner_page) {
+                            let suffix=if o.trader{format!(" · {} RU",row.buy.map_or("—".into(),|v|v.to_string()))}else{String::new()};
+                            let hit=row_widget(ui,row,p.partner_selected==Some(row.id),&suffix);
+                            if hit.clicked()||hit.drag_started(){p.partner_selected=Some(row.id);p.trade_pending=None;}
+                            if hit.drag_started(){p.drag=Some(row.id);}
+                        }
+                        if list.is_empty(){ui.label(tr("Empty","Пусто"));}
+                    }).response;
+                    other_rect=Some(response.rect.intersect(right.clip_rect()));
+                    if let Some(row)=o.rows.iter().find(|r|p.partner_selected==Some(r.id)){
+                        detail(right,row,lang);
+                        if right.add_enabled(can_exchange(m,o,row,true),egui::Button::new(if o.trader{tr("Buy","Купить")}else{tr("Take","Забрать")})).clicked(){stage(m,o,row.id,true,p,&mut actions);}
+                    }
+                    if let Some(pending)=p.trade_pending {
+                        let row=if pending.incoming { o.rows.iter().find(|r|r.id==pending.item) } else { m.rows.iter().find(|r|r.id==pending.item) };
+                        let valid=pending.holder==o.id && o.trader && row.is_some_and(|r|{
+                            can_exchange(m,o,r,pending.incoming) && (if pending.incoming{r.buy}else{r.sell})==Some(pending.quote)
+                        });
+                        if valid {
+                            right.separator();
+                            right.label(format!("{} · {} RU",if pending.incoming{tr("Confirm purchase","Подтвердить покупку")}else{tr("Confirm sale","Подтвердить продажу")},pending.quote));
+                            right.horizontal(|ui| {
+                                if ui.button(tr("Confirm","Подтвердить")).clicked(){actions.push(Action::Trade{item:pending.item,holder:pending.holder,incoming:pending.incoming,price:pending.quote});p.trade_pending=None;}
+                                if ui.button(tr("Cancel","Отмена")).clicked(){p.trade_pending=None;}
+                            });
+                        } else { p.trade_pending=None; }
+                    }
+                }
+                right.separator();
+                right.label(RichText::new(tr("Equipment","Экипировка")).strong().color(ACCENT));
+                let slots=m.rows.iter().flat_map(|r|r.slots.iter().copied()).chain(m.equipped.iter().map(|v|v.0)).collect::<std::collections::BTreeSet<_>>();
+                for slot in slots {
+                    let equipped=m.equipped.iter().find(|v|v.0==slot).and_then(|v|m.rows.iter().find(|r|r.id==v.1));
+                    let response=right.group(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{} {slot}",tr("Slot","Слот")));
+                            ui.label(equipped.map(|r|r.name.as_str()).unwrap_or(tr("Empty","Пусто")));
+                            if equipped.is_some() && ui.button(tr("Remove","Снять")).clicked(){actions.push(Action::Unequip(slot));}
+                            if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected&&r.slots.contains(&slot)) {
+                                if ui.button(tr("Equip","Экипировать")).clicked(){actions.push(Action::Equip(row.id,slot));}
+                            }
+                        });
+                    }).response;
+                    slot_targets.push((slot,response.rect.intersect(right.clip_rect())));
+                }
+            });
+        });
+        // Resolve release exactly once, after all target rectangles are known.
+        if ui.input(|input| input.pointer.any_released()) {
+            if let (Some(id),Some(pos))=(p.drag.take(),ui.input(|input|input.pointer.interact_pos())) {
+                if p.screen!=Screen::Inventory { return; }
+                let over=|r:Rect| r.contains(pos)&&ui.clip_rect().contains(pos);
+                if let Some((slot,_))=slot_targets.iter().find(|(_,r)|over(*r)) {
+                    if m.rows.iter().any(|r|r.id==id&&r.slots.contains(slot)){actions.push(Action::Equip(id,*slot));}
+                    else {p.status=tr("Item cannot occupy this slot","Предмет не подходит для слота").into();}
+                } else if other_rect.is_some_and(over) {
+                    if let Some(o)=partner {stage(m,o,id,false,p,&mut actions);}
+                } else if bag_rect.is_some_and(over) {
+                    if partner.is_some_and(|o|o.rows.iter().any(|r|r.id==id)) {
+                        if let Some(o)=partner {stage(m,o,id,true,p,&mut actions);}
+                    } else if let Some((target,_))=reorder_targets.iter().find(|(_,r)|over(*r)){
+                        crate::grid::move_before(&mut p.order,id,*target);
+                    }
+                }
+            }
+        } else if p.drag.is_some() && !ui.input(|input|input.pointer.primary_down()) { p.drag=None; }
+    });
+    if p.screen!=Screen::Inventory { actions.clear(); p.drag=None; p.trade_pending=None; }
+    if let (Some(id),Some(pos))=(p.drag,ctx.pointer_hover_pos()){
+        let row=m.rows.iter().chain(m.partners.iter().flat_map(|o|o.rows.iter())).find(|r|r.id==id);
+        if let Some(row)=row{
+            let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,egui::Id::new("item_drag")));
+            painter.text(pos+Vec2::new(14.,14.),Align2::LEFT_TOP,row.name.chars().take(40).collect::<String>(),FontId::proportional(14.),ACCENT);
+        }
+    }
+    actions
+}
+
+pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Language){
+    let tr=|en,ru|lang.text(en,ru);
+    let screen=ctx.screen_rect();
+    if screen.width()<160.||screen.height()<160.{return;}
+    let width=(screen.width()*0.32).clamp(128.,245.);
+    let map_size=(screen.width()*0.23).min(screen.height()*0.29).clamp(72.,164.);
+    egui::Area::new(egui::Id::new("session_vitals")).anchor(Align2::LEFT_BOTTOM,[12.,-12.]).interactable(false).show(ctx,|ui|{
+        egui::Frame::none().fill(PANEL).rounding(5.).inner_margin(8.).show(ui,|ui|{
+            ui.set_width(width);
+            meter(ui,tr("Health","Здоровье"),m.health,Color32::from_rgb(215,101,108));
+            meter(ui,tr("Stamina","Выносливость"),m.stamina,ACCENT);
+            meter(ui,tr("Radiation","Радиация"),m.radiation,Color32::from_rgb(230,176,77));
+            ui.label(format!("{:.1}/{:.1} kg",m.weight,m.capacity));
+        });
+    });
+    egui::Area::new(egui::Id::new("session_radar")).anchor(Align2::RIGHT_TOP,[-12.,12.]).interactable(false).show(ctx,|ui|{
+        let (r,_)=ui.allocate_exact_size(Vec2::splat(map_size),Sense::hover());
+        let painter=ui.painter_at(r);let c=r.center();let radius=map_size*0.43;
+        painter.circle_filled(c,map_size*0.49,PANEL);
+        for f in [0.5,1.]{painter.circle_stroke(c,radius*f,Stroke::new(1.,Color32::from_gray(83)));}
+        let heading=hud::heading(m.yaw);
+        painter.text(r.center_top()+Vec2::new(0.,6.),Align2::CENTER_TOP,heading,FontId::proportional(11.),TEXT);
+        for &pos in &m.markers {
+            if let Some([x,y])=hud::marker_offset(m.position,pos,m.yaw,65.){
+                painter.circle_filled(c+Vec2::new(x,y)*radius,3.,ACCENT);
+            }
+        }
+        for target in m.tasks.iter().filter(|t|t.state==crate::pda::TaskState::Active).filter_map(|t|t.target).take(16){
+            if let Some(([x,y],outside))=hud::edge_marker(m.position,target,m.yaw,65.){
+                let pt=c+Vec2::new(x,y)*radius;
+                let color=Color32::from_rgb(239,193,96);
+                if outside{painter.circle_stroke(pt,4.,Stroke::new(2.,color));}else{painter.circle_filled(pt,4.,color);}
+            }
+        }
+        painter.add(egui::Shape::convex_polygon(vec![c+Vec2::new(0.,-7.),c+Vec2::new(-5.,5.),c+Vec2::new(5.,5.)],TEXT,Stroke::NONE));
+        painter.text(r.center_bottom()-Vec2::new(0.,4.),Align2::CENTER_BOTTOM,"65 m",FontId::proportional(10.),TEXT);
+        ui.label(format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
+    });
+    if screen.width()>=480.{
+        egui::Area::new(egui::Id::new("session_shortcuts")).anchor(Align2::RIGHT_BOTTOM,[-12.,-12.]).interactable(false).show(ctx,|ui|{
+            egui::Frame::none().fill(PANEL).inner_margin(8.).rounding(5.).show(ui,|ui|{
+                for (slot,section) in quick.0.iter().enumerate(){
+                    if let Some(section)=section {
+                        let name=m.rows.iter().find(|r|&r.section==section).map(|r|r.name.as_str()).unwrap_or(section.as_str());
+                        ui.label(format!("F{}  {} ×{}",slot+1,name.chars().take(24).collect::<String>(),m.quick_counts[slot]));
+                    }
+                }
+                ui.label(tr("I · Inventory   P · Journal","I · Инвентарь   P · Журнал"));
+            });
+        });
+    }
+    let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("session_hud_overlay")));
+    let center=screen.center();
+    for (x,y) in [(Vec2::new(-7.,0.),Vec2::new(-2.,0.)),(Vec2::new(2.,0.),Vec2::new(7.,0.)),(Vec2::new(0.,-7.),Vec2::new(0.,-2.)),(Vec2::new(0.,2.),Vec2::new(0.,7.))]{painter.line_segment([center+x,center+y],Stroke::new(1.,TEXT));}
+    if !m.hint.is_empty(){painter.text(center+Vec2::new(0.,30.),Align2::CENTER_CENTER,&m.hint,FontId::proportional(15.),TEXT);}
+    for (i,n) in m.notices.iter().take(4).enumerate(){painter.text(screen.left_top()+Vec2::new(12.,12.+20.*i as f32),Align2::LEFT_TOP,n,FontId::proportional(14.),TEXT);}
+}

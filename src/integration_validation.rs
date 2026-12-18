@@ -32,7 +32,7 @@ pub fn check()->Result<(),String>{
     // No original game data or user save is touched.
     let save=xray_rust::ui::Save{
         format:xray_rust::ui::FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,
-        health:1.,stamina:1.,time:0.,inventory:inventory.snapshot(),story:story.snapshot(),
+        health:1.,stamina:1.,radiation:0.,time:0.,inventory:inventory.snapshot(),story:story.snapshot(),
         campaign_timers:campaign.timer_snapshot(&story),npc_nodes:vec![],npc_logic:vec![],npc_game_timers:vec![],
         npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],
         settings:Default::default(),crouched:false,doors:vec![],

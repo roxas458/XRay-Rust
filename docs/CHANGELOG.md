@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.6 — Inventory, HUD & Interface
+
+- Independent inventory and HUD for native sessions, with searchable paged ownership lists, item use and equipment, drag targets, explicit trade confirmation, bounded virtual item profiles, camera-relative radar and saved radiation state. Added nine Rust regression fixtures. Native build, tests and device validation are deferred. [Notes](stability-0816.md).
+
 ## 0.81.5 — Water, Lighting & Vegetation Rendering
 
 - Independent water shading with Schlick Fresnel, bounded absorption, depth-tested refraction, weighted SSR/environment fallback and single compositing of fogged opaque samples. Improve indoor diffuse bounce and foliage lighting, avoid rain-induced global darkening, use radial fog, and generate coverage-preserving static foliage and streamed grass mips within explicit budgets. Six added numeric/CPU regression fixtures; existing Naga shader validation and native GPU tests remain pending. [Notes](stability-0815.md).

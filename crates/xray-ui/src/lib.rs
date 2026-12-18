@@ -21,6 +21,8 @@ impl Settings{pub fn validate(&self)->Result<(),String>{
 #[serde(deny_unknown_fields)]
 pub struct Save{
     pub format:u32,pub level:String,pub cycle:String,pub feet:[f32;3],pub yaw:f32,pub pitch:f32,pub health:f32,pub stamina:f32,pub time:f32,
+    #[serde(default)]
+    pub radiation:f32,
     pub inventory:InventorySave,pub story:StorySave,
     #[serde(default)]
     pub campaign_timers:xray_script::campaign::TimerSave,
@@ -48,6 +50,7 @@ impl Save{
         if self.format!=FORMAT||self.level.is_empty()||self.level.len()>80||!self.level.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||self.cycle.len()>256||
         self.feet.iter().any(|v|!v.is_finite()||v.abs()>1.0e6)||!self.yaw.is_finite()||!self.pitch.is_finite()||self.pitch.abs()>1.45||
         !self.health.is_finite()||!(0.0..=1.).contains(&self.health)||!self.stamina.is_finite()||!(0.0..=1.).contains(&self.stamina)||
+        !self.radiation.is_finite()||!(0.0..=1.).contains(&self.radiation)||
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
         if !self.campaign_timers.elapsed.is_finite()||!(0.0..0.25).contains(&self.campaign_timers.elapsed)||self.campaign_timers.states.len()>128||self.campaign_timers.states.iter().any(|(id,state,age)|id.is_empty()||state.is_empty()||id.len()>256||state.len()>256||!age.is_finite()||*age<0.||*age>1.0e9){return Err("invalid campaign timer data".into());}
         // Reject corrupt story payloads before advertising a slot as loadable.
@@ -98,7 +101,7 @@ impl Save{
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,time:0.,
+    fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,radiation:0.,time:0.,
         inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_game_timers:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn duplicate_or_unknown_npc_records_rejected(){
         let mut s=sample();s.npc_nodes=vec![(7,0,0.),(7,1,0.)];assert!(s.validate().is_err());
@@ -107,6 +110,14 @@ mod tests{
         s.npc_logic.push(s.npc_logic[0].clone());assert!(s.validate().is_err());
     }
     #[test]fn legacy_game_timer_field(){let mut value=serde_json::to_value(sample()).unwrap();value.as_object_mut().unwrap().remove("npc_game_timers");let s:Save=serde_json::from_value(value).unwrap();assert!(s.npc_game_timers.is_empty()&&s.validate().is_ok());}
+    #[test]fn saved_radiation_roundtrip_and_legacy_default(){
+        let mut s=sample();s.radiation=0.33;
+        let mut value=serde_json::to_value(&s).unwrap();
+        let round:Save=serde_json::from_value(value.clone()).unwrap();assert_eq!(round.radiation,0.33);
+        value.as_object_mut().unwrap().remove("radiation");
+        let legacy:Save=serde_json::from_value(value).unwrap();assert_eq!(legacy.radiation,0.);assert!(legacy.validate().is_ok());
+        s.radiation=1.1;assert!(s.validate().is_err());s.radiation=f32::NAN;assert!(s.validate().is_err());
+    }
     #[test]fn json_roundtrip(){let s=sample();let r:Save=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();assert!(r.validate().is_ok());assert_eq!(r.level,s.level);}
     #[test]fn disk_roundtrip(){
         let path=std::env::temp_dir().join(format!("xray-save-test-{}-{}.xrsave",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
@@ -212,3 +223,6 @@ pub mod grid;
 pub mod video;
 
 pub mod slots;
+
+#[cfg(feature="gui")]
+mod inventory_ui;

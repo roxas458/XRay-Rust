@@ -63,6 +63,7 @@ impl Installation{
                     visual:o.inherited.get_visual().filter(|s|!s.is_empty()).or_else(||get(&h.section,"visual")).map(str::to_owned)};
                 if inventory.define(d).is_err(){unresolved+=1;continue;}
                 if let Some(desc)=get(&h.section,"description"){inventory.set_description(&h.section,desc);}
+                inventory.set_profile(&h.section,xray_game::inventory::profile::Profile::from_config(|key|get(&h.section,key).map(str::to_owned)));
             }
             let position=[h.position.x,h.position.y,h.position.z];
             if inventory.insert(Item{id:i as u32,section:h.section.clone(),owner,position}).is_err(){unresolved+=1;}
@@ -116,6 +117,7 @@ impl Installation{
                         visual:get(&section,"visual").map(str::to_owned)};
                     if inventory.define(d).is_err(){unsupported+=1;continue;}
                     if let Some(desc)=get(&section,"description"){inventory.set_description(&section,desc);}
+                    inventory.set_profile(&section,xray_game::inventory::profile::Profile::from_config(|key|get(&section,key).map(str::to_owned)));
                 }
                 for _ in existing..count{match inventory.insert_supply(&section,owner,pos){Ok(_)=>supplied+=1,Err(_)=>{unsupported+=1;break;}}}
             }

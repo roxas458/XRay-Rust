@@ -3,17 +3,18 @@ use egui::{Color32,RichText};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty,Loading}
 #[derive(Clone,Debug)]
-pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Drop(u32),Equip(u32,u16),Unequip(u16),Exchange{item:u32,holder:u32,incoming:bool},Choose(String),StartDialogue,Quit}
-pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub slots:Vec<u16>,pub description:String,pub buy:Option<u64>,pub sell:Option<u64>}
-pub struct Partner{pub id:u32,pub name:String,pub trader:bool,pub money:u64,pub weight:f32,pub capacity:f32,pub rows:Vec<Row>}
-pub struct Model{pub tasks:Vec<crate::pda::Task>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub speaker:String,pub dialogue_history:Vec<String>,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>,pub partners:Vec<Partner>}
-pub struct Panels{pub screen:Screen,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub(crate) advanced_video:bool,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,advanced_video:false,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:1,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
+pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),LoadLatest,Use(u32),Drop(u32),Equip(u32,u16),Unequip(u16),Exchange{item:u32,holder:u32,incoming:bool},Trade{item:u32,holder:u32,incoming:bool,price:u64},Choose(String),StartDialogue,Quit}
+pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub profile:xray_game::inventory::profile::Profile,pub can_drop:bool,pub slots:Vec<u16>,pub description:String,pub buy:Option<u64>,pub sell:Option<u64>}
+pub struct Partner{pub id:u32,pub name:String,pub trader:bool,pub money:u64,pub weight:f32,pub capacity:f32,pub total_rows:usize,pub rows:Vec<Row>}
+pub struct Model{pub tasks:Vec<crate::pda::Task>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub radiation:f32,pub quick_counts:[usize;4],pub total_rows:usize,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub speaker:String,pub dialogue_history:Vec<String>,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>,pub partners:Vec<Partner>}
+pub struct Panels{pub screen:Screen,pub inventory_query:String,pub partner_query:String,pub(crate) bag_page:usize,pub(crate) partner_page:usize,pub(crate) trade_pending:Option<crate::inventory_ui::Pending>,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub(crate) advanced_video:bool,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,inventory_query:String::new(),partner_query:String::new(),bag_page:0,partner_page:0,trade_pending:None,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,advanced_video:false,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:1,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
 impl Panels{
-    pub fn finish_transition(&mut self,previous:Screen){if previous==self.screen{return;}self.menu_focus=None;self.menu_page.clear();self.menu_sound=true;self.drag=None;if previous==Screen::Inventory||self.screen!=Screen::Inventory{self.partner=None;self.partner_selected=None;}if !matches!(self.screen,Screen::Save|Screen::Load){self.overwrite=None;}}
-    pub fn reset_session_ui(&mut self){self.reset_story_ui();self.drag=None;self.partner=None;self.partner_selected=None;self.selected=None;self.order.clear();self.overwrite=None;self.quick=Default::default();self.status.clear();}
+    pub fn finish_transition(&mut self,previous:Screen){if previous==self.screen{return;}self.menu_focus=None;self.menu_page.clear();self.menu_sound=true;self.drag=None;self.trade_pending=None;if previous==Screen::Inventory||self.screen!=Screen::Inventory{self.partner=None;self.partner_selected=None;}if !matches!(self.screen,Screen::Save|Screen::Load){self.overwrite=None;}}
+    pub fn reset_session_ui(&mut self){self.reset_story_ui();self.drag=None;self.trade_pending=None;self.inventory_query.clear();self.partner_query.clear();self.bag_page=0;self.partner_page=0;self.partner=None;self.partner_selected=None;self.selected=None;self.order.clear();self.overwrite=None;self.quick=Default::default();self.status.clear();}
     pub fn reset_story_ui(&mut self){self.map_view=Default::default();self.global_map=false;self.pda_tab=1;self.task_filter=0;self.task_selected=None;}
     pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
+    pub fn cancel_inventory_gesture(&mut self){self.drag=None;self.trade_pending=None;}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
     pub fn escape(&mut self){let previous=self.screen;if self.screen==Screen::Settings{self.cancel_settings();}else{self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}self.finish_transition(previous);}
     pub fn open_save(&mut self,load:bool){self.save_name.clear();self.overwrite=None;self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
@@ -27,7 +28,7 @@ impl Panels{
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
-        if self.screen==Screen::Inventory{if let Some(actions)=retail.and_then(|r|r.inventory_dialog(ctx,self,m,strings)){return actions;}}
+        if self.screen==Screen::Inventory{return crate::inventory_ui::inventory(ctx,self,m);}
         if matches!(self.screen,Screen::Pda|Screen::Dialogue){if let Some(actions)=retail.and_then(|r|r.story_dialog(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Loading{
@@ -45,19 +46,7 @@ impl Panels{
             return a;
         }
         if self.screen==Screen::Game{
-            let retail_hud=retail.is_some_and(|r|r.hud(ctx,m,&self.quick,lang));
-            if !retail_hud {egui::Area::new(egui::Id::new("hud")).anchor(egui::Align2::LEFT_BOTTOM,[18.,-18.]).interactable(false).show(ctx,|ui|{
-                egui::Frame::none().fill(Color32::from_rgba_unmultiplied(20,24,21,220)).inner_margin(12.).show(ui,|ui|{
-                    ui.set_width(220.);ui.label(tr("HEALTH","ЗДОРОВЬЕ"));ui.add(egui::ProgressBar::new(m.health).fill(Color32::from_rgb(146,76,58)).show_percentage());
-                    ui.label(tr("STAMINA","ВЫНОСЛИВОСТЬ"));ui.add(egui::ProgressBar::new(m.stamina).fill(Color32::from_rgb(125,145,86)).show_percentage());
-                    ui.label(format!("{:.1}/{:.1} kg · {} RU",m.weight,m.capacity,m.money));
-                });
-            });}
-            if !retail_hud{if let Some(skin)=retail{egui::Area::new(egui::Id::new("map_preview")).anchor(egui::Align2::LEFT_TOP,[14.,14.]).interactable(false).show(ctx,|ui|{skin.radar(ui,m,150.);});}}
-            let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("crosshair")));
-            let p=ctx.screen_rect().center();
-            if !retail_hud{if !m.hint.is_empty(){painter.text(p+egui::vec2(0.,36.),egui::Align2::CENTER_CENTER,&m.hint,egui::FontId::proportional(16.),Color32::LIGHT_GRAY);}for (i,n) in m.notices.iter().enumerate(){painter.text(ctx.screen_rect().left_top()+egui::vec2(18.,180.+20.*i as f32),egui::Align2::LEFT_TOP,n,egui::FontId::proportional(14.),Color32::LIGHT_GRAY);}}
-            for (x,y) in [(egui::vec2(-7.,0.),egui::vec2(-2.,0.)),(egui::vec2(2.,0.),egui::vec2(7.,0.)),(egui::vec2(0.,-7.),egui::vec2(0.,-2.)),(egui::vec2(0.,2.),egui::vec2(0.,7.))]{painter.line_segment([p+x,p+y],egui::Stroke::new(1.5,Color32::LIGHT_GRAY));}
+            crate::inventory_ui::hud(ctx,m,&self.quick,lang);
             return a;
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgba_unmultiplied(17,21,19,238)).inner_margin(28.)).show(ctx,|ui|{
@@ -91,76 +80,7 @@ impl Panels{
                         if ui.button(tr("Cancel","Отмена")).clicked(){self.cancel_settings();}
                     });
                 },
-                Screen::Inventory=>{
-                    ui.heading(tr("Inventory","Инвентарь"));ui.label(format!("{:.2}/{:.2} kg · {} RU",m.weight,m.capacity,m.money));
-                    self.partner_controls(ui,m,&mut a);self.partner_list(ui,m,&mut a);
-                    self.order.retain(|id|m.rows.iter().any(|r|r.id==*id));
-                    for row in &m.rows{if !self.order.contains(&row.id){self.order.push(row.id);}}
-                    let dimensions=self.order.iter().filter_map(|id|m.rows.iter().find(|r|r.id==*id)).map(|row|{
-                        let (w,h)=retail.map_or((1,1),|s|s.item_size(&row.section));
-                        (row.id,w,h)
-                    }).collect::<Vec<_>>();
-                    let cells=crate::grid::pack(&dimensions,8);
-                    let height=cells.iter().map(|c|c.y+c.h).max().unwrap_or(1);
-                    ui.horizontal_top(|ui|{
-                        egui::ScrollArea::vertical().max_height(360.).show(ui,|ui|{
-                            let cell=(ui.available_width()/8.).clamp(24.,48.);
-                            let (area,_)=ui.allocate_exact_size(egui::vec2(cell*8.,cell*height as f32),egui::Sense::hover());
-                            for y in 0..height{for x in 0..8{
-                                let r=egui::Rect::from_min_size(area.min+egui::vec2(x as f32*cell,y as f32*cell),egui::vec2(cell,cell));
-                                ui.painter().rect_filled(r.shrink(1.),0.,Color32::from_rgb(35,38,32));
-                                ui.painter().rect_stroke(r,0.,egui::Stroke::new(1.,Color32::from_gray(75)));
-                            }}
-                            for c in &cells{
-                                let Some(row)=m.rows.iter().find(|r|r.id==c.id)else{continue;};
-                                let r=egui::Rect::from_min_size(area.min+egui::vec2(c.x as f32*cell,c.y as f32*cell),egui::vec2(c.w as f32*cell,c.h as f32*cell)).shrink(2.);
-                                let response=ui.interact(r,ui.id().with(c.id),egui::Sense::click_and_drag());
-                                ui.painter().rect_filled(r,1.,Color32::from_rgb(58,62,47));
-                                if !retail.is_some_and(|s|s.paint_item(ui,&row.section,r)){ui.painter().text(r.center(),egui::Align2::CENTER_CENTER,"?",egui::FontId::proportional(16.),Color32::LIGHT_GRAY);}
-                                if self.selected==Some(c.id)||response.hovered(){ui.painter().rect_stroke(r,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
-                                if response.clicked()||response.drag_started(){self.selected=Some(c.id);}
-                                if response.drag_started(){self.drag=Some(c.id);}
-                                if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|r.contains(p))){
-                                    if let Some(id)=self.drag.take(){crate::grid::move_before(&mut self.order,id,c.id);}
-                                }
-                                response.on_hover_text(&row.name);
-                            }
-                        });
-                        ui.vertical(|ui|{
-                            if let Some(row)=m.rows.iter().find(|r|Some(r.id)==self.selected){
-                                ui.heading(&row.name);ui.label(format!("{:.2} kg",row.grams as f32/1000.));if !row.description.is_empty(){ui.label(&row.description);}if let Some(price)=row.buy{ui.label(format!("{} RU",price));}
-                                if let Some(skin)=retail{skin.item_icon(ui,&row.section);}
-                                if ui.button(tr("Drop","Выбросить")).clicked(){a.push(Action::Drop(row.id));self.selected=None;}
-                                ui.horizontal_wrapped(|ui|{ui.label(tr("Quick selection","Быстрый выбор"));for slot in 0..crate::hud::QUICK_SLOTS{let active=self.quick.0[slot].as_deref()==Some(row.section.as_str());if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{self.quick.clear(slot);}else{self.quick.assign(slot,&row.section);}}}});
-                                for &slot in &row.slots{if ui.button(format!("{} {slot}",tr("Equip slot","Экипировать в слот"))).clicked(){a.push(Action::Equip(row.id,slot));}}
-                            }
-                            ui.separator();ui.label(tr("Equipment","Экипировка"));
-                            let slots=m.rows.iter().flat_map(|r|r.slots.iter().copied()).chain(m.equipped.iter().map(|r|r.0)).collect::<std::collections::BTreeSet<_>>();
-                            for slot in slots{
-                                let (rect,response)=ui.allocate_exact_size(egui::vec2(100.,50.),egui::Sense::hover());
-                                ui.painter().rect_filled(rect,1.,Color32::from_rgb(35,38,32));
-                                if let Some(row)=m.equipped.iter().find(|r|r.0==slot).and_then(|r|m.rows.iter().find(|v|v.id==r.1)){
-                                    if !retail.is_some_and(|s|s.paint_item(ui,&row.section,rect.shrink(2.))){ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,&row.name,egui::FontId::proportional(11.),Color32::WHITE);}
-                                }else{ui.painter().text(rect.center(),egui::Align2::CENTER_CENTER,format!("Slot {slot}"),egui::FontId::proportional(12.),Color32::GRAY);}
-                                if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|rect.contains(p))){
-                                    if let Some(id)=self.drag.take(){if m.rows.iter().any(|r|r.id==id&&r.slots.contains(&slot)){a.push(Action::Equip(id,slot));}}
-                                }
-                            }
-                        });
-                    });
-                    if let Some(skin)=retail{
-                        let rects=skin.equipment_rects(ui.max_rect());
-                        for (slot,rect) in rects{
-                            if !m.rows.iter().any(|r|r.slots.contains(&slot)){continue;}
-                            let hit=ui.interact(rect,ui.id().with(("authored_slot",slot)),egui::Sense::hover());
-                            ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(115)));
-                            if let Some(row)=m.equipped.iter().find(|v|v.0==slot).and_then(|v|m.rows.iter().find(|r|r.id==v.1)){skin.paint_item(ui,&row.section,rect.shrink(2.));}
-                            if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|rect.contains(p))){if let Some(id)=self.drag.take(){if m.rows.iter().any(|r|r.id==id&&r.slots.contains(&slot)){a.push(Action::Equip(id,slot));}}}
-                        }
-                    }
-                    if ui.input(|i|i.pointer.any_released()){self.drag=None;}
-                    if ui.button(tr("Back to game","Вернуться в игру")).clicked(){self.screen=Screen::Game;}
-                },
+                Screen::Inventory=>{},
                 Screen::Dialogue=>{
                     ui.heading(tr("Dialogue","Диалог"));self.dialogue_log(ui,m,260.);
                     for (id,line) in &m.choices{if ui.button(line).clicked(){a.push(Action::Choose(id.clone()));}}

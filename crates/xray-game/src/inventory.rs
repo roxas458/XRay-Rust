@@ -8,10 +8,11 @@ pub const GENERATED_BASE:Id=0x4000_0000;
 pub const GENERATED_LIMIT:Id=4096;
 
 pub mod retail;
+pub mod profile;
 #[derive(Clone,Debug)]
 pub struct ItemDef{pub section:String,pub name:String,pub grams:u32,pub price:Option<u32>,pub slots:Vec<u16>,pub visual:Option<String>}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
-pub enum Owner{Ground,Player,Container(Id),Trader(Id)}
+pub enum Owner{Ground,Player,Container(Id),Trader(Id),Consumed}
 #[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
 pub struct Item{pub id:Id,pub section:String,pub owner:Owner,pub position:[f32;3]}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -24,18 +25,42 @@ fn finite(p:[f32;3])->bool{p.iter().all(|v|v.is_finite()&&v.abs()<1.0e6)}
 pub fn nearby(a:[f32;3],b:[f32;3])->bool{finite(a)&&finite(b)&&a.iter().zip(b).map(|(x,y)|(x-y).powi(2)).sum::<f32>()<=9.}
 #[derive(Clone)]
 pub struct Inventory{
-    definitions:BTreeMap<String,ItemDef>,descriptions:BTreeMap<String,String>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
+    definitions:BTreeMap<String,ItemDef>,profiles:BTreeMap<String,profile::Profile>,descriptions:BTreeMap<String,String>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
     equipped:BTreeMap<u16,Id>,capacity:u64,money:u64,events:VecDeque<Change>,
     generated:BTreeMap<Id,Owner>,actor_object:Option<Id>,trade_rules:BTreeMap<Id,retail::TradePolicy>,
 }
 impl Inventory{
     pub fn new(capacity:u64,money:u64)->Result<Self,String>{
         if capacity==0||capacity>10_000_000||money>1_000_000_000{return Err("invalid inventory limits".into());}
-        Ok(Self{definitions:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new(),generated:BTreeMap::new(),actor_object:None,trade_rules:BTreeMap::new()})
+        Ok(Self{definitions:BTreeMap::new(),profiles:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new(),generated:BTreeMap::new(),actor_object:None,trade_rules:BTreeMap::new()})
     }
     pub fn define(&mut self,mut d:ItemDef)->Result<(),String>{
         if d.section.is_empty()||d.section.len()>256||d.grams>1_000_000||d.slots.len()>32||self.definitions.len()>=32768||self.definitions.contains_key(&d.section){return Err("invalid or duplicate item definition".into());}
         d.slots.sort_unstable();d.slots.dedup();self.definitions.insert(d.section.clone(),d);Ok(())
+    }
+    pub fn set_profile(&mut self,section:&str,mut profile:profile::Profile){
+        if !self.definitions.contains_key(section){return;}
+        profile.effect=profile.effect.filter(|e|e.valid());
+        self.profiles.insert(section.to_owned(),profile);
+    }
+    pub fn profile(&self,section:&str)->profile::Profile{self.profiles.get(section).copied().unwrap_or_default()}
+    pub fn use_effect(&self,id:Id)->Option<profile::UseEffect>{
+        let item=self.item(id)?;
+        (item.owner==Owner::Player).then(||self.profile(&item.section).effect).flatten()
+    }
+    /// Consumed instances remain reserved for save and server identity.
+    /// No new ground or player item can be made from a consumed instance.
+    pub fn use_item(&mut self,id:Id,vitals:&mut Vitals)->Result<(),String>{
+        if self.events.len()>=MAX_EVENTS{return Err("inventory event queue full".into());}
+        let effect=self.use_effect(id).ok_or("item is not a supported player-owned consumable")?;
+        let mut next=*vitals;
+        next.apply_effect(effect)?;
+        let item=self.items.get_mut(&id).ok_or("unknown item")?;
+        let section=item.section.clone();
+        item.owner=Owner::Consumed;
+        self.equipped.retain(|_,v|*v!=id);
+        self.events.push_back(Change{id,section,from:Owner::Player,to:Owner::Consumed});
+        *vitals=next;Ok(())
     }
     pub fn add_holder(&mut self,h:Holder)->Result<(),String>{
         if !finite(h.position)||h.capacity==0||h.capacity>100_000_000||h.money>1_000_000_000||self.holders.len()>=16384||self.holders.contains_key(&h.id){return Err("invalid or duplicate holder".into());}
@@ -50,7 +75,7 @@ impl Inventory{
     pub fn actor_object(&self)->Option<Id>{self.actor_object}
     pub fn set_initial_money(&mut self,money:u64)->Result<(),String>{if money>1_000_000_000{return Err("invalid initial money".into());}self.money=money;Ok(())}
     pub fn insert_supply(&mut self,section:&str,owner:Owner,position:[f32;3])->Result<Id,String>{
-        if matches!(owner,Owner::Ground)||self.generated.len()>=GENERATED_LIMIT as usize{return Err("invalid supply owner or budget".into());}
+        if matches!(owner,Owner::Ground|Owner::Consumed)||self.generated.len()>=GENERATED_LIMIT as usize{return Err("invalid supply owner or budget".into());}
         let id=GENERATED_BASE+self.generated.len() as u32;
         self.insert(Item{id,section:section.to_owned(),owner,position})?;
         self.generated.insert(id,owner);Ok(id)
@@ -62,7 +87,7 @@ impl Inventory{
     }
     pub fn quote_for(&self,id:Id,trader:Id,buy:bool)->Option<u64>{
         self.holder(trader).filter(|h|h.kind==HolderKind::Trader)?;
-        let item=self.item(id)?;let base=self.definition(&item.section)?.price?;
+        let item=self.item(id)?;if item.owner!=(if buy{Owner::Trader(trader)}else{Owner::Player}){return None;}let base=self.definition(&item.section)?.price?;
         if let Some(policy)=self.trade_rules.get(&trader){policy.quote(&item.section,base,buy)}else{self.quote(id,buy)}
     }
     pub fn definitions(&self)->impl Iterator<Item=&ItemDef>{self.definitions.values()}
@@ -85,6 +110,7 @@ impl Inventory{
     fn check_room(&self,owner:Owner,grams:u64)->Result<(),String>{
         let limit=match owner{
             Owner::Ground=>return Ok(()),
+            Owner::Consumed=>return Err("consumed item cannot be inserted".into()),
             Owner::Player=>self.capacity,
             Owner::Container(id)=>self.holders.get(&id).filter(|h|h.kind==HolderKind::Container).ok_or("unknown container")?.capacity,
             Owner::Trader(id)=>self.holders.get(&id).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown trader")?.capacity,
@@ -92,7 +118,7 @@ impl Inventory{
         if self.mass(owner).checked_add(grams).ok_or("mass overflow")?>limit{return Err("inventory capacity exceeded".into());}Ok(())
     }
     fn check_access(&self,owner:Owner,position:[f32;3],observer:[f32;3])->Result<(),String>{
-        let location=match owner{Owner::Player=>return Ok(()),Owner::Ground=>position,Owner::Container(id)|Owner::Trader(id)=>self.holders.get(&id).ok_or("unknown holder")?.position};
+        let location=match owner{Owner::Player=>return Ok(()),Owner::Consumed=>return Err("item has been consumed".into()),Owner::Ground=>position,Owner::Container(id)|Owner::Trader(id)=>self.holders.get(&id).ok_or("unknown holder")?.position};
         if !nearby(location,observer){return Err("item or holder is out of reach".into());}Ok(())
     }
     fn move_item(&mut self,id:Id,from:Owner,to:Owner,observer:[f32;3])->Result<(),String>{
@@ -125,7 +151,7 @@ impl Inventory{
         self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
     }
     pub fn unequip(&mut self,slot:u16)->bool{self.equipped.remove(&slot).is_some()}
-    pub fn quote(&self,id:Id,buy:bool)->Option<u64>{let base=u64::from(self.definition(&self.item(id)?.section)?.price?);if base==0{return None;}Some(if buy{base}else{(base/2).max(1)})}
+    pub fn quote(&self,id:Id,buy:bool)->Option<u64>{let item=self.item(id)?;if item.owner==Owner::Consumed{return None;}let base=u64::from(self.definition(&item.section)?.price?);if base==0{return None;}Some(if buy{base}else{(base/2).max(1)})}
     /// Preview prices use authored base cost, with no retail reputation multipliers.
     pub fn trade(&mut self,id:Id,trader:Id,buy:bool,observer:[f32;3])->Result<u64,String>{
         let item=self.items.get(&id).ok_or("unknown item")?;
@@ -151,11 +177,24 @@ impl Inventory{
 }
 /// Normalised in-game health and stamina, independent from real-world measurements.
 #[derive(Clone,Copy,Debug)]
-pub struct Vitals{health:f32,stamina:f32}
-impl Default for Vitals{fn default()->Self{Self{health:1.,stamina:1.}}}
+pub struct Vitals{health:f32,stamina:f32,radiation:f32}
+impl Default for Vitals{fn default()->Self{Self{health:1.,stamina:1.,radiation:0.}}}
 impl Vitals{
     pub fn health(&self)->f32{self.health}
     pub fn stamina(&self)->f32{self.stamina}
+    pub fn radiation(&self)->f32{self.radiation}
+    pub fn set_radiation(&mut self,value:f32)->Result<(),String>{
+        if !value.is_finite(){return Err("invalid radiation".into());}
+        self.radiation=value.clamp(0.,1.);Ok(())
+    }
+    fn apply_effect(&mut self,effect:profile::UseEffect)->Result<(),String>{
+        if !effect.valid()||self.health<=0.{return Err("item cannot be used".into());}
+        let health=(self.health+effect.health).clamp(0.,1.);
+        let stamina=(self.stamina+effect.stamina).clamp(0.,1.);
+        let radiation=(self.radiation+effect.radiation).clamp(0.,1.);
+        if (health,stamina,radiation)==(self.health,self.stamina,self.radiation){return Err("item has no applicable effect".into());}
+        self.health=health;self.stamina=stamina;self.radiation=radiation;Ok(())
+    }
     pub fn set_health(&mut self,value:f32)->Result<(),String>{if !value.is_finite(){return Err("invalid health".into());}self.health=value.clamp(0.,1.);Ok(())}
     pub fn change_power(&mut self,delta:f32){if delta.is_finite(){self.stamina=(self.stamina+delta).clamp(0.,1.);}}
     pub fn jump_with_cost(&mut self,cost:f32)->bool{if self.health<=0.||!cost.is_finite()||cost<0.||self.stamina<cost{return false;}self.change_power(-cost);true}
@@ -222,6 +261,10 @@ impl Inventory{
         for item in &s.items{
             if !finite(item.position)||self.items.get(&item.id).is_none_or(|old|old.section!=item.section)||next.items.contains_key(&item.id){return Err("unknown, duplicate or invalid saved item".into());}
             let (key,limit)=match item.owner{
+                Owner::Consumed=>{
+                    if next.profile(&item.section).effect.is_none(){return Err("unsupported consumed item in save".into());}
+                    ((4,0),u64::MAX)
+                },
                 Owner::Ground=>((0,0),u64::MAX),Owner::Player=>((1,0),next.capacity),
                 Owner::Container(id)=>((2,id),next.holders.get(&id).filter(|h|h.kind==HolderKind::Container).ok_or("unknown saved container")?.capacity),
                 Owner::Trader(id)=>((3,id),next.holders.get(&id).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown saved trader")?.capacity),
@@ -244,7 +287,7 @@ impl Inventory{
 impl Vitals{
     pub fn restore(&mut self,health:f32,stamina:f32)->Result<(),String>{
         if !health.is_finite()||!stamina.is_finite()||!(0.0..=1.0).contains(&health)||!(0.0..=1.0).contains(&stamina){return Err("invalid saved vitals".into());}
-        self.health=health;self.stamina=stamina;Ok(())
+        self.health=health;self.stamina=stamina;self.radiation=0.;Ok(())
     }
 }
 #[cfg(test)]
@@ -257,4 +300,53 @@ mod save_tests{
         let before=i.snapshot();i.pickup(1,[0.;3]).unwrap();let after=i.snapshot();i.restore(&before).unwrap();assert_eq!(i.count("a"),0);i.restore(&after).unwrap();assert_eq!(i.count("a"),1);
     }
     #[test]fn rejects_bad_snapshot(){let mut i=Inventory::new(2000,5).unwrap();let mut s=i.snapshot();s.money=u64::MAX;assert!(i.restore(&s).is_err());assert_eq!(i.money(),5);}
+}
+
+#[cfg(test)]
+mod use_tests {
+    use super::*;
+    use profile::{Profile,UseEffect};
+    fn fixture()->Inventory{
+        let mut i=Inventory::new(1000,100).unwrap();
+        for (section,effect) in [("supply",true),("other",false)]{
+            i.define(ItemDef{section:section.into(),name:section.into(),grams:100,price:Some(10),slots:vec![1],visual:None}).unwrap();
+            if effect{i.set_profile(section,Profile{effect:Some(UseEffect{health:0.25,stamina:0.5,radiation:-0.2}),..Default::default()});}
+        }
+        i.insert(Item{id:1,section:"supply".into(),owner:Owner::Player,position:[0.;3]}).unwrap();
+        i.insert(Item{id:2,section:"supply".into(),owner:Owner::Ground,position:[0.;3]}).unwrap();
+        i.insert(Item{id:3,section:"other".into(),owner:Owner::Player,position:[0.;3]}).unwrap();
+        i.add_holder(Holder{id:5,name:"Test".into(),kind:HolderKind::Trader,position:[0.;3],capacity:1000,money:100}).unwrap();
+        i
+    }
+    #[test]fn use_changes_vitals_and_removes_one_instance(){
+        let mut i=fixture();let mut v=Vitals::default();
+        v.restore(0.5,0.2).unwrap();v.set_radiation(0.4).unwrap();i.equip(1,1).unwrap();
+        i.use_item(1,&mut v).unwrap();
+        assert_eq!(v.health(),0.75);assert!((v.stamina()-0.7).abs()<1e-6);assert!((v.radiation()-0.2).abs()<1e-6);
+        assert_eq!(i.item(1).unwrap().owner,Owner::Consumed);
+        assert_eq!(i.mass(Owner::Player),100);assert_eq!(i.equipped().count(),0);
+        let events=i.drain();assert_eq!(events.len(),1);assert_eq!(events[0].to,Owner::Consumed);
+        assert!(i.use_item(1,&mut v).is_err());assert!(i.pickup(1,[0.;3]).is_err());assert!(i.trade(1,5,false,[0.;3]).is_err());
+    }
+    #[test]fn rejected_use_preserves_owner_and_vitals(){
+        let mut i=fixture();let mut v=Vitals::default();
+        for id in [1,2,3,7]{assert!(i.use_item(id,&mut v).is_err());}
+        assert_eq!(i.count("supply"),1);assert_eq!(v.health(),1.);assert_eq!(v.stamina(),1.);assert_eq!(v.radiation(),0.);
+        assert!(i.drain().is_empty());
+    }
+    #[test]fn consumed_identity_survives_save_restore(){
+        let mut i=fixture();let mut v=Vitals::default();v.set_health(0.25).unwrap();
+        let initial=i.snapshot();i.use_item(1,&mut v).unwrap();let used=i.snapshot();
+        i.restore(&initial).unwrap();assert_eq!(i.count("supply"),1);
+        i.restore(&used).unwrap();assert_eq!(i.count("supply"),0);
+        let mut corrupt=used;corrupt.items.iter_mut().find(|r|r.id==3).unwrap().owner=Owner::Consumed;
+        assert!(i.restore(&corrupt).is_err());assert_eq!(i.item(3).unwrap().owner,Owner::Player);
+    }
+    #[test]fn trade_quote_is_bound_to_owner_and_direction(){
+        let mut i=fixture();
+        assert_eq!(i.quote_for(1,5,true),None);assert_eq!(i.quote_for(2,5,false),None);
+        assert_eq!(i.quote_for(1,5,false),Some(5));
+        i.trade(1,5,false,[0.;3]).unwrap();
+        assert_eq!(i.quote_for(1,5,false),None);assert_eq!(i.quote_for(1,5,true),Some(10));
+    }
 }

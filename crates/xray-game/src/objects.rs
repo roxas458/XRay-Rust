@@ -160,6 +160,7 @@ impl Catalog{
     pub fn owner_parent(&self,owner:Owner,actor:Option<u32>)->Result<Parent,String>{
         let (id,class)=match owner{
             Owner::Ground=>return Ok(Parent::Root),
+            Owner::Consumed=>return Err("consumed item has no runtime parent".into()),
             Owner::Player=>(ObjectId::Placed(actor.ok_or("missing inventory actor")?),Class::Actor),
             Owner::Container(id)=>(ObjectId::Placed(id),Class::Container),
             Owner::Trader(id)=>(ObjectId::Placed(id),Class::Trader),

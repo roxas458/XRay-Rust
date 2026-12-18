@@ -234,6 +234,7 @@ impl SessionVm{
             if let Some(&owner)=ownership.1.get(&id){
                 let current=c.catalog.owner_parent(owner,ownership.0);
                 match current{
+                    _ if owner==xray_game::inventory::Owner::Consumed=>t.set("runtime_parent_status","consumed")?,
                     Ok(Parent::Root)=>t.set("runtime_parent_status","root")?,
                     Ok(Parent::Attached(p))=>{t.set("runtime_parent_status","attached")?;t.set("runtime_parent",p.encoded())?;},
                     _=>t.set("runtime_parent_status","unresolved")?,

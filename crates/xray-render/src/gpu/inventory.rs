@@ -208,6 +208,15 @@ impl InventoryView{
         if !self.visuals.iter().any(|v|v.id==id){return Err("item has no allocated world visual".into());}
         self.inventory.drop_item(id,feet)?;if self.last==Some(id){self.last=None;}self.events()
     }
+    pub(super) fn can_drop(&self,id:Id)->bool{self.visuals.iter().any(|v|v.id==id)}
+    pub(super) fn use_id(&mut self,id:Id,vitals:&mut xray_game::inventory::Vitals)->Result<(),String>{
+        let mut inventory=self.inventory.clone();let mut story=self.story.clone();let mut next=*vitals;
+        inventory.use_item(id,&mut next)?;
+        xray_script::inventory_events(&mut story,&inventory.drain())?;
+        self.inventory=inventory;self.story=story;*vitals=next;
+        if self.last==Some(id){self.last=None;}
+        Ok(())
+    }
     pub(super) fn exchange(&mut self,id:Id,holder:Id,incoming:bool,feet:[f32;3])->Result<Option<u64>,String>{
         let mut inventory=self.inventory.clone();let mut story=self.story.clone();
         let price=inventory.exchange(id,holder,incoming,feet)?;
