@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.81.8 — Advanced Lua, Quest & World Interaction Stability
+
+- Campaign Lua task authority, contextual callback errors, bounded trigger effects, patrol anchor restoration and holder occlusion checks. Four regression fixtures added; not executed. [Notes](stability-0818.md).
+
 ## 0.81.7 — Advanced NPC Behavior & A-Life Stability
 
 - Bounded authored patrol branch selection, stable endpoint behavior, locomotion hysteresis, root-motion reset after rerouting, animation entry carry-over and finite crossfade timing. Live dialogue and trader interaction respect static occlusion and current reachability; malformed dialogue graphs are skipped. Added five regression fixtures. Builds and test execution deferred until 0.82.0. [Notes](stability-0817.md).

@@ -513,6 +513,10 @@ mod tests{
         for _ in 0..80{s.advance(0.1,[0.;3]);}
         assert_eq!(s.agents[0].node,2);assert_eq!(s.agents[0].patrol,Some((0,2)));
     }
+    #[test]fn restore_patrol_anchor_discards_future_target(){
+        let mut s=Simulation::new(nav(),vec![],vec![Patrol{name:"p".into(),nodes:vec![0,1,2],links:vec![(0,1),(1,2)]}],vec![seed()]);
+        s.agents[0].patrol=Some((0,2));s.restore_nodes(&[(1,0,0.)]).unwrap();assert_eq!(s.agents[0].patrol,Some((0,0)));
+    }
     #[test]fn locomotion_hysteresis(){
         assert!(!running_mode(Some(false),26.));assert!(running_mode(Some(true),24.));
         assert!(running_mode(Some(false),29.));assert!(!running_mode(Some(true),21.));
@@ -671,8 +675,10 @@ impl Simulation{
             a.route.clear();a.cursor=0;a.pause=0.;a.offline_time=0.;a.motion=Motion::Idle;a.behavior=Behavior::Waiting;a.online=false;a.distance_travelled=0.;a.blocked_time=0.;a.avoid=None;a.root_phase=None;a.root_distance=0.;a.root_mode=None;
             if let Some(job)=self.job_by_agent.get(&a.seed.id).and_then(|i|self.jobs.get(*i)){
                 let p=&self.patrols[job.patrol];a.patrol=Some((job.patrol,p.nodes.iter().position(|n|*n==node).unwrap_or(0)));
+            }else if let Some((p,_))=a.patrol{
+                a.patrol=self.patrols.get(p).and_then(|patrol|patrol.nodes.iter().position(|n|*n==node)).map(|j|(p,j));
             }
-        }self.accumulator=0.;self.plan_cursor=0;self.move_cursor=0;self.job_refresh=0.;Ok(())
+        }self.pending_signals.clear();self.accumulator=0.;self.plan_cursor=0;self.move_cursor=0;self.job_refresh=0.;Ok(())
     }
 }
 

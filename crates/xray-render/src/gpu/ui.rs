@@ -364,9 +364,7 @@ fn interaction_reachable(p:&xray_physics::Session,pos:[f32;3])->bool{
 fn reachable_holder(s:&State,h:&xray_game::inventory::Holder)->Option<[f32;3]>{
     let pos=holder_position(s,h)?;
     let p=s.player.as_ref()?;
-    if h.kind==xray_game::inventory::HolderKind::Trader&&s.live.is_some(){
-        interaction_reachable(p,pos).then_some(pos)
-    }else{xray_game::inventory::nearby(pos,p.player.feet).then_some(pos)}
+    interaction_reachable(p,pos).then_some(pos)
 }
 fn nearby_npcs(s:&State)->Vec<u32>{
     let (Some(p),Some(l))=(s.player.as_ref(),s.live.as_ref())else{return Vec::new();};

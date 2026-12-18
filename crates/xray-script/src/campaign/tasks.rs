@@ -108,7 +108,7 @@ impl Runtime{
                 if let Some(candidate)=staged{next=candidate;}continue;
             }
             let result=if let Some(path)=p.status_callback.as_deref(){
-                status(path,&id,candidate)?
+                status(path,&id,candidate).map_err(|e|format!("task {id}, callback {path}: {e}"))?
             }else{
                 // Each numbered condlist has its own alternatives. A nil
                 // result in one list must not mask a later numbered list.
@@ -151,6 +151,11 @@ mod tests{
         assert!(s.has("done"));assert_eq!(s.task("second"),Some(TaskState::Active));assert_eq!(i.money(),110);
         let ss=s.snapshot();let is=i.snapshot();s.restore(&ss).unwrap();i.restore(&is).unwrap();
         assert_eq!(r.tick_tasks(&mut s,&mut i).unwrap(),0);assert_eq!(i.money(),110);
+    }
+    #[test]fn callback_error_preserves_story_and_balance(){
+        let mut r=runtime();let rows=BTreeMap::from([("status_functor".into(),"quest.status".into()),("on_init".into(),"%+init%".into())]);
+        r.task_plans.insert("first".into(),TaskPlan::parse(&rows).unwrap().unwrap());let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();r.grant_task(&mut s,"first").unwrap();
+        let e=r.tick_tasks_with(&mut s,&mut i,|_,_,_|Err("bad callback".into())).unwrap_err();assert!(e.contains("first")&&e.contains("quest.status"));assert!(!s.has("init"));assert_eq!(s.task("first"),Some(TaskState::Active));assert_eq!(i.money(),10);
     }
     #[test]fn failure_never_pays(){let r=runtime();let mut s=Story::default();let mut i=Inventory::new(1000,10).unwrap();r.grant_task(&mut s,"first").unwrap();s.set_info("lost",true).unwrap();r.tick_tasks(&mut s,&mut i).unwrap();assert_eq!(s.task("first"),Some(TaskState::Failed));assert!(s.has("failed"));assert_eq!(i.money(),10);}
     #[test]fn overflow_rolls_back(){let r=runtime();let mut s=Story::default();let mut i=Inventory::new(1000,1_000_000_000).unwrap();r.grant_task(&mut s,"first").unwrap();s.set_info("ready",true).unwrap();assert!(r.tick_tasks(&mut s,&mut i).is_err());assert!(!s.has("started"));assert_eq!(s.task("first"),Some(TaskState::Active));assert_eq!(i.money(),1_000_000_000);}

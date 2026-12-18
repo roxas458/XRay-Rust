@@ -80,13 +80,14 @@ pub struct Trigger{pub event:Event,pub effects:Vec<Effect>,pub once:bool,pub fir
 /// Event batches are processed transactionally and bounded. Newly generated events
 /// are returned for the caller's next update, never recursively dispatched here.
 pub fn dispatch(story:&mut Story,triggers:&mut [Trigger],events:&[Event])->Result<usize,String>{
-    if triggers.len()>1024||events.len()>MAX_EVENTS{return Err("trigger budget exceeded".into());}
+    if triggers.len()>1024||events.len()>MAX_EVENTS||triggers.iter().any(|t|t.effects.len()>256){return Err("trigger budget exceeded".into());}
     if triggers.is_empty()||events.is_empty(){return Ok(0);}
-    let mut next=story.clone();let mut fired=Vec::new();
+    let mut next=story.clone();let mut fired=Vec::new();let mut effect_count=0usize;
     for event in events{
         for (i,t) in triggers.iter().enumerate(){
             if &t.event!=event||t.once&&(t.fired||fired.contains(&i)){continue;}
             if fired.len()>=1024{return Err("trigger dispatch limit exceeded".into());}
+            effect_count+=t.effects.len();if effect_count>4096{return Err("trigger effect budget exceeded".into());}
             for effect in &t.effects{effect.apply(&mut next)?;}
             fired.push(i);
         }
@@ -96,6 +97,10 @@ pub fn dispatch(story:&mut Story,triggers:&mut [Trigger],events:&[Event])->Resul
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn oversized_trigger_is_atomic(){
+        let mut s=Story::default();let event=Event::Signal("go".into());let mut t=[Trigger{event:event.clone(),effects:vec![Effect::Give("ready".into());257],once:true,fired:false}];
+        assert!(dispatch(&mut s,&mut t,&[event]).is_err());assert!(!s.has("ready"));assert!(!t[0].fired);
+    }
     #[test]fn script_cannot_change_internal_markers(){
         let mut s=Story::default();s.set_info("xrr.task.init.first",true).unwrap();
         assert!(s.set_script_info("xrr.task.init.first",false).is_err());

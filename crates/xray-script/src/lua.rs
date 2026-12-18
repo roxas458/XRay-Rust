@@ -58,8 +58,12 @@ fn execute_context(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:
     let s=state.clone();api.set("give_info",lua.create_function(move |_,key:String|s.borrow_mut().set_script_info(&key,true).map_err(runtime)).map_err(err)?).map_err(err)?;
     let s=state.clone();api.set("disable_info",lua.create_function(move |_,key:String|s.borrow_mut().set_script_info(&key,false).map_err(runtime)).map_err(err)?).map_err(err)?;
     let s=state.clone();api.set("signal",lua.create_function(move |_,key:String|s.borrow_mut().signal(&key).map_err(runtime)).map_err(err)?).map_err(err)?;
+    let declared=campaign.map(|c|c.tasks.keys().cloned().collect::<std::collections::BTreeSet<_>>());
+    let managed=campaign.map(|c|c.task_plans.keys().cloned().collect::<std::collections::BTreeSet<_>>());
     let s=state.clone();api.set("set_task",lua.create_function(move |_,(key,status):(String,String)|{
         let status=match status.as_str(){"active"=>TaskState::Active,"completed"=>TaskState::Completed,"failed"=>TaskState::Failed,_=>return Err(runtime("unknown task status"))};
+        if declared.as_ref().is_some_and(|ids|!ids.contains(&key)){return Err(runtime("unresolved task"));}
+        if status!=TaskState::Active&&managed.as_ref().is_some_and(|ids|ids.contains(&key)){return Err(runtime("native-managed task must finish through authored conditions"));}
         s.borrow_mut().set_task(&key,status).map_err(runtime)
     }).map_err(err)?).map_err(err)?;
     let s=state.clone();api.set("task_state",lua.create_function(move |_,key:String|Ok(s.borrow().task(&key).map(|v|match v{TaskState::Active=>"active",TaskState::Completed=>"completed",TaskState::Failed=>"failed"}))).map_err(err)?).map_err(err)?;
@@ -94,7 +98,7 @@ fn execute_context(name:&str,bytes:&[u8],story:&mut Story,npcs:&[Npc],inventory:
     lua.load("db = {actor = {has_info = function(self,k) return xray.has_info(k) end, give_info_portion = function(self,k) xray.give_info(k) end, disable_info_portion = function(self,k) xray.disable_info(k) end}}").exec().map_err(err)?;
     // Common X-Ray information aliases. Unknown engine API stays unresolved.
     lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; db.actor.has_info_portion = db.actor.has_info; db.actor.dont_has_info = function(self,k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
-    lua.load(bytes).set_name(name).set_mode(ChunkMode::Text).exec().map_err(err)?;
+    lua.load(bytes).set_name(name).set_mode(ChunkMode::Text).exec().map_err(|e|format!("{name}: {e}"))?;
     *story=state.borrow().clone();Ok(())
 }
 #[cfg(test)]
@@ -122,6 +126,10 @@ mod compatibility_tests{
 #[cfg(test)]
 mod campaign_api_tests{
     use super::*;
+    #[test]fn unknown_task_write_rolls_back(){
+        let r=crate::campaign::Runtime::default();let mut s=Story::default();
+        assert!(execute_campaign("quest",b"xray.give_info('temp'); xray.set_task('missing','active')",&mut s,&[],None,&r).is_err());assert!(!s.has("temp"));
+    }
     #[test]fn authored_task_and_zone_snapshot(){
         use crate::campaign::{Runtime,TaskMeta,Zone,Volume};
         let mut r=Runtime::default();r.tasks.insert("intro".into(),TaskMeta{title:"test".into(),description:String::new(),target:String::new()});
