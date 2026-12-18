@@ -28,9 +28,20 @@ fn xml_color(n:Node<'_, '_>)->Option<[u8;4]>{
     if !["r","g","b","a"].iter().any(|key|n.attribute(*key).is_some()){return None;}
     Some(["r","g","b","a"].map(|key|attr(n,key).unwrap_or(255.).clamp(0.,255.) as u8))
 }
+fn position(n:Node<'_, '_>)->[f32;2]{
+    [attr(n,"x").or_else(||attr(n,"left")).unwrap_or(0.),
+     attr(n,"y").or_else(||attr(n,"top")).unwrap_or(0.)]
+}
 fn rectangle(n:Node<'_, '_>)->Option<Rect>{
-    let r=Rect{x:attr(n,"x").unwrap_or(0.),y:attr(n,"y").unwrap_or(0.),w:attr(n,"width").or_else(||attr(n,"w"))?,h:attr(n,"height").or_else(||attr(n,"h"))?};
+    let [x,y]=position(n);
+    let r=Rect{x,y,w:attr(n,"width").or_else(||attr(n,"w")).or_else(||attr(n,"right").map(|v|v-x))?,
+        h:attr(n,"height").or_else(||attr(n,"h")).or_else(||attr(n,"bottom").map(|v|v-y))?};
     r.valid().then_some(r)
+}
+fn hidden(n:Node<'_, '_>)->bool{
+    let off=|v:&str|matches!(v.trim().to_ascii_lowercase().as_str(),"0"|"false"|"no"|"off");
+    let on=|v:&str|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on");
+    n.attribute("visible").is_some_and(off)||n.attribute("shown").is_some_and(off)||n.attribute("hidden").is_some_and(on)
 }
 fn normalize(s:&str)->String{s.trim().replace('/',"\\").to_ascii_lowercase()}
 pub fn texture_path(s:&str)->Option<String>{
@@ -121,7 +132,8 @@ pub fn parse_atlas(text:&str)->Result<BTreeMap<String,Sprite>,String>{
         });
         let Some(path)=reference.and_then(texture_path) else{continue;};
         if out.len()>=65536{return Err("atlas sprite limit".into());}
-        out.insert(normalize(id),Sprite{texture:path,rect:Some(rect)});
+        if rect.x<0.||rect.y<0.||id.trim().is_empty(){continue;}
+        out.entry(normalize(id)).or_insert(Sprite{texture:path,rect:Some(rect)});
     }
     Ok(out)
 }
@@ -135,16 +147,17 @@ pub fn parse_layout_with_colors(source:&str,text:&str,colors:&BTreeMap<String,[u
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
     let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),text_styles:BTreeMap::new(),text_colors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
     let mut ids=BTreeMap::new();
-    for n in doc.descendants().filter(Node::is_element).take(20000){
+    for (count,n) in doc.descendants().filter(Node::is_element).enumerate(){
+        if count>=20000{return Err("UI widget limit".into());}
         let tag=n.tag_name().name();
         let parent=n.ancestors().skip(1).find_map(|p|ids.get(&p.id().get()).copied());
         let index=l.nodes.len();
         let local=rectangle(n);
-        let x=attr(n,"x").unwrap_or(0.);let y=attr(n,"y").unwrap_or(0.);
+        let [x,y]=position(n);
         let (px,py,visible,opacity)=parent.map(|i:usize|{
             let p=&l.nodes[i];(p.origin[0],p.origin[1],p.visible,p.opacity)
         }).unwrap_or((0.,0.,true,255));
-        let visible=visible&&!matches!(n.attribute("visible").or_else(||n.attribute("shown")),Some("0"|"false"));
+        let visible=visible&&!hidden(n);
         let alpha=attr(n,"a").or_else(||attr(n,"alpha")).unwrap_or(255.).clamp(0.,255.) as u8;
         let opacity=(u16::from(opacity)*u16::from(alpha)/255) as u8;
         let origin=[px+x,py+y];
@@ -730,4 +743,18 @@ mod grid_0552_tests{
 mod color_0552_tests{
     use super::*;
     #[test]fn named_menu_color(){let colors=parse_color_defs("<colors><color name='menu' r='11' g='22' b='33'/></colors>").unwrap();let l=parse_layout_with_colors("menu","<menu_main color='menu'><btn name='btn_new_game' caption='new'/></menu_main>",&colors).unwrap();assert_eq!(l.page_styles["menu_main"].color,Some([11,22,33,255]));}
+}
+
+#[cfg(test)]
+mod resource_083_tests{
+    use super::*;
+    #[test]fn edge_based_widget_geometry_and_hidden_parent(){
+        let l=parse_layout("custom","<panel left='10' top='20' width='200' height='100'><child left='4' top='8' right='24' bottom='18'/><hidden hidden='TRUE'><child name='ghost' width='20' height='20'/></hidden></panel>").unwrap();
+        assert_eq!(l.anchor("child"),Some(Rect{x:14.,y:28.,w:20.,h:10.}));
+        assert!(l.anchor("ghost").is_none());
+    }
+    #[test]fn atlas_keeps_first_non_negative_crop(){
+        let a=parse_atlas("<file name='ui/sample'><texture id='x' x='-1' y='0' w='3' h='3'/><texture id='x' left='1' top='2' right='5' bottom='6'/><texture id='x' x='7' y='8' w='3' h='3'/></file>").unwrap();
+        assert_eq!(a["x"].rect,Some(Rect{x:1.,y:2.,w:4.,h:4.}));
+    }
 }

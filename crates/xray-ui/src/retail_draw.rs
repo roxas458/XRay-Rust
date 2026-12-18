@@ -25,13 +25,24 @@ pub fn fit_glyph_height(requested:f32,width:f32,advance_at_unit_height:f32)->f32
     if ![requested,width,advance_at_unit_height].into_iter().all(f32::is_finite)||requested<=0.||width<=0.||advance_at_unit_height<=0.{return 0.;}
     requested.min(width/advance_at_unit_height)
 }
-/// Normalize a real alpha mask, or an opaque grayscale font sheet.
- // Do not turn an opaque colored texture into an opaque white rectangle.
+/// Check a DDS header before allocating a decoded UI image. The decoder
+/// remains responsible for format and payload validation.
+pub fn dds_rgba_size(data:&[u8],max_dim:u32,budget:usize)->Result<usize,&'static str>{
+    if data.len()<128||&data[..4]!=b"DDS "{return Err("invalid DDS header");}
+    let u32_at=|offset:usize|u32::from_le_bytes([data[offset],data[offset+1],data[offset+2],data[offset+3]]);
+    if u32_at(4)!=124{return Err("invalid DDS header size");}
+    let (width,height)=(u32_at(16),u32_at(12));
+    if width==0||height==0||width>max_dim||height>max_dim{return Err("DDS dimensions outside UI limit");}
+    let size=(width as usize).checked_mul(height as usize).and_then(|n|n.checked_mul(4)).ok_or("DDS size overflow")?;
+    if size>budget{return Err("DDS exceeds remaining UI budget");}
+    Ok(size)
+}
+/// Normalize a real alpha mask or an opaque grayscale font sheet.
+/// Do not turn an opaque colored texture into an opaque white rectangle.
 pub fn font_mask(rgba:&mut [u8]){
     if rgba.is_empty()||rgba.len()%4!=0{return;}
     let alpha=rgba.chunks_exact(4).any(|p|p[3]!=255);
-    let gray=rgba.chunks_exact(4).all(|p|p[0]==p[1]&&p[1]==p[2]);
-    if !alpha&&!gray{return;}
+    if !alpha&&!rgba.chunks_exact(4).all(|p|p[0]==p[1]&&p[1]==p[2]){return;}
     for p in rgba.chunks_exact_mut(4){
         if !alpha{p[3]=p[0];}
         p[0]=255;p[1]=255;p[2]=255;
@@ -55,4 +66,19 @@ mod tests{
     #[test]fn strip_small_destination(){let r=strip(Rect{x:0.,y:0.,w:10.,h:4.},8.,12.);assert_eq!(r[0].w,4.);assert!(r[1].w.abs()<0.0001);assert!((r[2].x-4.).abs()<0.0001);}
     #[test]fn slider_clamps_and_snaps(){assert_eq!(slider_value(52.,0.,100.,0.,1.,0.1),Some(0.5));assert_eq!(slider_value(200.,0.,100.,0.,1.,0.1),Some(1.));assert!(slider_value(0.,0.,0.,0.,1.,0.1).is_none());}
     #[test]fn text_fits_width(){assert_eq!(fit_glyph_height(24.,80.,5.),16.);}
+}
+
+#[cfg(test)]
+mod dds_budget_tests{
+    use super::*;
+    fn header(w:u32,h:u32)->[u8;128]{
+        let mut b=[0;128];b[..4].copy_from_slice(b"DDS ");b[4..8].copy_from_slice(&124u32.to_le_bytes());
+        b[12..16].copy_from_slice(&h.to_le_bytes());b[16..20].copy_from_slice(&w.to_le_bytes());b
+    }
+    #[test]fn rejects_before_decode(){
+        assert_eq!(dds_rgba_size(&header(32,16),4096,2048),Ok(2048));
+        assert!(dds_rgba_size(&header(32,16),4096,2047).is_err());
+        assert!(dds_rgba_size(&header(u32::MAX,1),4096,usize::MAX).is_err());
+        assert!(dds_rgba_size(&[0;16],4096,2048).is_err());
+    }
 }

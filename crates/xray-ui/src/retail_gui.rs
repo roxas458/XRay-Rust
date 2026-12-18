@@ -754,6 +754,8 @@ impl Skin{
         let painter=ui.painter().with_clip_rect(rect);
         painter.image(tex.id(),rect,egui::Rect::from_min_max(Pos2::new(b[0],b[1]),Pos2::new(b[2],b[3])),Color32::WHITE);
         if !p.global_map{if let Some(map)=local{
+            let mut selected_marker:Option<(f32,String)>=None;
+            let click=response.clicked().then(||response.hover_pos()).flatten();
             let project=|v:[f32;3]|map.position(v).and_then(|uv|p.map_view.project(uv)).map(|uv|rect.min+Vec2::new(uv[0]*rect.width(),uv[1]*rect.height()));
             if let Some(pos)=project(m.position){painter.circle_filled(pos,5.,Color32::from_rgb(180,220,150));}
             for task in m.tasks.iter().filter(|t|t.state==crate::pda::TaskState::Active){
@@ -761,8 +763,12 @@ impl Skin{
                     let selected=p.task_selected.as_deref()==Some(task.id.as_str());
                     painter.circle_stroke(pos,if selected{7.}else{5.},egui::Stroke::new(2.,Color32::from_rgb(235,195,82)));
                     if response.hover_pos().is_some_and(|v|v.distance(pos)<12.){painter.text(pos+Vec2::new(8.,-8.),Align2::LEFT_BOTTOM,&task.title,FontId::proportional(13.),Color32::WHITE);}
+                    if let Some(distance)=click.map(|v|v.distance(pos)).filter(|&v|v<12.){
+                        if selected_marker.as_ref().is_none_or(|(old,_)|distance<*old){selected_marker=Some((distance,task.id.clone()));}
+                    }
                 }
             }
+            if let Some((_,id))=selected_marker{p.task_selected=Some(id);}
         }}
         true
     }

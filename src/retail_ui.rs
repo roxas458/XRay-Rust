@@ -65,6 +65,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         let mut best=None;
         for ini in index.font_candidates(font,&alias){
             let path=ini[..ini.len()-4].to_owned()+".dds";
+            if index.exact(&path).is_none()&&index.ui_texture(&path).is_none()&&install.resolve_ui_texture(&path).is_err(){continue;}
             let Ok(source)=install.read(&ini,2*1024*1024)else{continue;};
             // Font metadata is ASCII in most releases; decode legacy text with
             // the same engine XML text decoder rather than rejecting non-UTF8 comments.
@@ -179,7 +180,10 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
             if index.exact(&format!("{}.ogm",path.trim_end_matches(".dds"))).is_none(){failed+=1;if failed<=20{println!("XRAY_UI_TEXTURE_SKIP: {path}: unresolved mounted DDS");}}
             continue;
         };
-        match install.read(&actual,MAX_RESOURCE).and_then(|b|decode_texture(&b,0)){
+        match install.read(&actual,MAX_RESOURCE).and_then(|b|{
+            xray_rust::ui::retail_draw::dds_rgba_size(&b,4096,ui_budget.saturating_sub(bytes)).map_err(|e|e.to_owned())?;
+            decode_texture(&b,0)
+        }){
             Ok(t)=>{
                 if t.width.max(t.height)>4096||bytes.saturating_add(t.pixels.len())>ui_budget{failed+=1;println!("XRAY_UI_TEXTURE_BUDGET_SKIP: {path}; {}x{}; bytes={}",t.width,t.height,t.pixels.len());continue;}
                 let mut rgba=t.pixels;
@@ -194,8 +198,13 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     let before=catalog.sequences.len();
     catalog.sequences.retain(|_,s|s.frames.iter().all(|p|images.contains_key(p)));
     println!("XRAY_UI_RESOURCE_PRIORITY: critical_ready={}/{}; hud_ready={}/{}; menu_ready={}/{}; complete_sequences={}/{}",critical.iter().filter(|p|images.contains_key(*p)).count(),critical.len(),hud.iter().filter(|p|images.contains_key(*p)).count(),hud.len(),menu.iter().filter(|p|images.contains_key(*p)).count(),menu.len(),catalog.sequences.len(),before);
-    catalog.fonts.retain(|_,font|images.contains_key(&font.texture));
-    if catalog.menu_font.as_ref().is_some_and(|font|!images.contains_key(&font.texture)){catalog.menu_font=catalog.fonts.values().next().cloned();}
+    let validate_font=|font:&mut xray_rust::ui::retail::BitmapFont|{
+        let Some(t)=images.get(&font.texture)else{return false;};
+        font.glyphs.retain(|_,rect|xray_rust::ui::retail::uv(Some(*rect),t.width,t.height).is_some());
+        !font.glyphs.is_empty()
+    };
+    catalog.fonts.retain(|_,font|validate_font(font));
+    if !catalog.menu_font.as_mut().is_some_and(validate_font){catalog.menu_font=catalog.fonts.values().next().cloned();}
     if catalog.map.as_ref().is_some_and(|map|!images.contains_key(&map.texture)){println!("XRAY_UI_MAP_NOT_UPLOADED");catalog.map=None;}
     if catalog.global_map.as_ref().is_some_and(|map|!images.contains_key(map)){catalog.global_map=None;}
     let items=catalog.sprites.iter().filter(|(k,_)|k.starts_with("item:")).count();

@@ -16,7 +16,7 @@ pub(crate) struct Pending {
 }
 fn can_exchange(m: &Model, partner: &Partner, row: &Row, incoming: bool) -> bool {
     let (weight, capacity) = if incoming { (m.weight, m.capacity) } else { (partner.weight, partner.capacity) };
-    if weight + row.grams as f32 / 1000. > capacity + 0.0001 { return false; }
+    if !weight.is_finite()||!capacity.is_finite()||weight<0.||capacity<0.||weight + row.grams as f32 / 1000. > capacity + 0.0001 { return false; }
     !partner.trader || if incoming { row.buy.is_some_and(|p| p <= m.money) }
         else { row.sell.is_some_and(|p| p <= partner.money) }
 }
@@ -58,26 +58,48 @@ fn meter(ui: &mut egui::Ui, label: &str, value: f32, color: Color32) {
     if v>0.{painter.rect_filled(Rect::from_min_size(bar.min,Vec2::new(bar.width()*v,bar.height())),2.,color);}
 
 }
+/// Keep equipment and different quotes/weights separate. The grouping only
+/// changes presentation; actions still target one authoritative item ID.
+fn group_rows<'a>(rows:&[&'a Row],enabled:bool,selected:Option<u32>,m:&Model)
+    ->(Vec<&'a Row>,std::collections::BTreeMap<u32,usize>){
+    if !enabled{return (rows.to_vec(),std::collections::BTreeMap::new());}
+    let equipped=m.equipped.iter().map(|&(_,id)|id).collect::<std::collections::BTreeSet<_>>();
+    let groups=crate::grid::display_groups(rows.iter().map(|r|{
+        let key=(r.slots.is_empty()&&!equipped.contains(&r.id)).then_some(
+            (r.section.as_str(),r.grams,r.can_drop,r.buy,r.sell));
+        (r.id,key)
+    }));
+    let index=rows.iter().map(|r|(r.id,*r)).collect::<std::collections::BTreeMap<_,_>>();
+    let mut result=Vec::with_capacity(groups.len());
+    let mut counts=std::collections::BTreeMap::new();
+    for group in groups{
+        if let Some(id)=crate::grid::representative(&group,selected){
+            if let Some(&row)=index.get(&id){result.push(row);counts.insert(id,group.len());}
+        }
+    }
+    (result,counts)
+}
 /// Pack item tiles in a bounded viewport. Interactions use item identity, not
 /// the displayed index, so filtering, paging and multi-cell items remain safe.
 fn item_grid<'a>(ui:&mut egui::Ui, rows:&[&'a Row], selected:Option<u32>,
-    skin:Option<&crate::retail_gui::Skin>, side:&str, m:&Model) -> Vec<(&'a Row,egui::Response)> {
+    skin:Option<&crate::retail_gui::Skin>, side:&str, m:&Model, counts:&std::collections::BTreeMap<u32,usize>) -> Vec<(&'a Row,egui::Response)> {
     if rows.is_empty(){return Vec::new();}
     let width=ui.available_width().max(1.);
     let columns=crate::grid::columns_for_width(width);
     let pitch=width/columns as f32;
+    let row_height=pitch.min(120.);
     let items=rows.iter().map(|r|{
         let (w,h)=skin.map_or((1,1),|s|s.item_size(&r.section));
         (r.id,w.clamp(1,3),h.clamp(1,3))
     }).collect::<Vec<_>>();
     let cells=crate::grid::pack(&items,columns);
-    let height=cells.iter().map(|c|c.y+c.h).max().unwrap_or(1) as f32*pitch;
+    let height=cells.iter().map(|c|c.y+c.h).max().unwrap_or(1) as f32*row_height;
     let (area,_)=ui.allocate_exact_size(Vec2::new(width,height),Sense::hover());
     let mut hits=Vec::with_capacity(cells.len());
     for cell in cells{
         let Some(row)=rows.iter().copied().find(|r|r.id==cell.id)else{continue;};
-        let rect=Rect::from_min_size(area.min+Vec2::new(cell.x as f32*pitch,cell.y as f32*pitch),
-            Vec2::new(cell.w as f32*pitch,cell.h as f32*pitch)).shrink((pitch*0.025).min(3.));
+        let rect=Rect::from_min_size(area.min+Vec2::new(cell.x as f32*pitch,cell.y as f32*row_height),
+            Vec2::new(cell.w as f32*pitch,cell.h as f32*row_height)).shrink((pitch*0.025).min(3.));
         let response=ui.interact(rect,ui.make_persistent_id((side,row.id)),Sense::click_and_drag());
         let painter=ui.painter_at(rect);
         let is_selected=selected==Some(row.id);
@@ -96,7 +118,12 @@ fn item_grid<'a>(ui:&mut egui::Ui, rows:&[&'a Row], selected:Option<u32>,
         let weight=if side=="trader"{row.buy.map(|q|format!("{q} RU")).unwrap_or_else(||format!("{:.2} kg",row.grams as f32/1000.))}else{format!("{:.2} kg",row.grams as f32/1000.)};
         painter.text(rect.left_bottom()+Vec2::new(5.,-3.),Align2::LEFT_BOTTOM,weight,FontId::proportional(10.),Color32::LIGHT_GRAY);
         if equipped{painter.circle_filled(rect.right_top()+Vec2::new(-8.,8.),3.,ACCENT);}
-        let response=response.on_hover_text(format!("{} · {:.2} kg",row.name,row.grams as f32/1000.));
+        let count=counts.get(&row.id).copied().unwrap_or(1);
+        if count>1{
+            let badge=rect.right_top()+Vec2::new(-6.,6.);
+            painter.text(badge,Align2::RIGHT_TOP,format!("×{count}"),FontId::proportional(14.),ACCENT);
+        }
+        let response=response.on_hover_text(format!("{} ×{count} · {:.2} kg",row.name,row.grams as f32/1000.));
         hits.push((row,response));
     }
     hits
@@ -148,6 +175,9 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
         if ui.add(egui::TextEdit::singleline(&mut p.inventory_query).hint_text(tr("Find in all carried items", "Поиск по всем вещам")).char_limit(96)).changed() {
             p.bag_page = 0; p.drag = None; p.drag_slot=None; p.trade_pending = None;
         }
+        if ui.checkbox(&mut p.group_items,tr("Group identical items","Группировать одинаковые предметы")).changed(){
+            p.bag_page=0;p.partner_page=0;p.drag=None;p.drag_slot=None;p.trade_pending=None;
+        }
         if !p.status.is_empty() { ui.label(RichText::new(&p.status).color(ACCENT)); }
         let query = p.inventory_query.to_lowercase();
         let visible = |r: &&Row| query.is_empty() || r.name.to_lowercase().contains(&query) || r.section.to_lowercase().contains(&query);
@@ -160,15 +190,17 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
         let indices = p.order.iter().enumerate().map(|(i,id)|(*id,i)).collect::<std::collections::BTreeMap<_,_>>();
         let mut bag = m.rows.iter().filter(visible).collect::<Vec<_>>();
         bag.sort_by_key(|r| indices.get(&r.id).copied().unwrap_or(usize::MAX));
+        let bag_count=bag.len();
+        let (bag,bag_counts)=group_rows(&bag,p.group_items,p.selected,m);
         egui::ScrollArea::vertical().id_source("interface_scroll").show(ui, |ui| {
             ui.columns(2, |cols| {
                 let left = &mut cols[0];
                 left.label(RichText::new(tr("Carried items", "Вещи игрока")).strong().color(ACCENT));
-                if m.total_rows > bag.len() { left.label(tr("Refine search to see additional items.", "Уточните поиск, чтобы увидеть остальные вещи.")); }
+                if m.total_rows > bag_count { left.label(tr("Refine search to see additional items.", "Уточните поиск, чтобы увидеть остальные вещи.")); }
                 let response = left.group(|ui| {
                     ui.set_min_height(70.);
                     let visible=page(ui,&bag,&mut p.bag_page);
-                    for (row,response) in item_grid(ui,visible,p.selected,skin,"bag",m) {
+                    for (row,response) in item_grid(ui,visible,p.selected,skin,"bag",m,&bag_counts) {
                         reorder_targets.push((row.id,response.rect.intersect(ui.clip_rect())));
                         if response.clicked() || response.drag_started() { p.selected=Some(row.id); p.trade_pending=None; }
                         if response.drag_started() { p.drag=Some(row.id);p.drag_slot=None; }
@@ -205,10 +237,11 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                     let query=p.partner_query.to_lowercase();
                     let list=o.rows.iter().filter(|r|query.is_empty()||r.name.to_lowercase().contains(&query)||r.section.to_lowercase().contains(&query)).collect::<Vec<_>>();
                     if o.total_rows>list.len(){right.label(tr("Refine search to see additional items.","Уточните поиск, чтобы увидеть остальные вещи."));}
+                    let (list,partner_counts)=group_rows(&list,p.group_items,p.partner_selected,m);
                     let response=right.group(|ui| {
                         ui.set_min_height(70.);
                         let visible=page(ui,&list,&mut p.partner_page);
-                        for (row,hit) in item_grid(ui,visible,p.partner_selected,skin,if o.trader{"trader"}else{"partner"},m) {
+                        for (row,hit) in item_grid(ui,visible,p.partner_selected,skin,if o.trader{"trader"}else{"partner"},m,&partner_counts) {
                             if hit.clicked()||hit.drag_started(){p.partner_selected=Some(row.id);p.trade_pending=None;}
                             if hit.drag_started(){p.drag=Some(row.id);p.drag_slot=None;}
                         }
@@ -253,7 +286,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                             }else{ui.label(tr("Empty","Пусто"));}
                             if equipped.is_some() && ui.button(tr("Remove","Снять")).clicked(){actions.push(Action::Unequip(slot));}
                             if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected&&r.slots.contains(&slot)) {
-                                if ui.button(tr("Equip","Экипировать")).clicked(){actions.push(Action::Equip(row.id,slot));}
+                                if ui.add_enabled(!m.equipped.contains(&(slot,row.id)),egui::Button::new(tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}
                             }
                         });
                     }).response;
@@ -268,7 +301,8 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                 if p.screen!=Screen::Inventory { return; }
                 let over=|r:Rect| r.contains(pos)&&ui.clip_rect().contains(pos);
                 if let Some((slot,_))=slot_targets.iter().find(|(_,r)|over(*r)) {
-                    if m.rows.iter().any(|r|r.id==id&&r.slots.contains(slot)){actions.push(Action::Equip(id,*slot));}
+                    if m.equipped.contains(&(*slot,id)){} // Already equipped: no mutation.
+                    else if m.rows.iter().any(|r|r.id==id&&r.slots.contains(slot)){actions.push(Action::Equip(id,*slot));}
                     else {p.status=tr("Item cannot occupy this slot","Предмет не подходит для слота").into();}
                 } else if other_rect.is_some_and(over) {
                     if let Some(o)=partner {stage(m,o,id,false,p,&mut actions);}

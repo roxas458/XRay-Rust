@@ -2,11 +2,12 @@
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Cell{pub id:u32,pub x:usize,pub y:usize,pub w:usize,pub h:usize}
 pub fn pack(items:&[(u32,usize,usize)],columns:usize)->Vec<Cell>{
-    let columns=columns.clamp(1,16);let mut used=vec![false;columns*1024];let mut out=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    let columns=columns.clamp(1,16);let rows=items.iter().take(200).map(|v|v.2.clamp(1,16)).sum::<usize>().clamp(1,1024);let mut used=vec![false;columns*rows];let mut out=Vec::new();let mut seen=std::collections::BTreeSet::new();
     for &(id,w,h) in items.iter().take(200){
         if !seen.insert(id){continue;}
         let w=w.clamp(1,columns);let h=h.clamp(1,16);
-        'search:for y in 0..=1024-h{for x in 0..=columns-w{
+        if h>rows{continue;}
+        'search:for y in 0..=rows-h{for x in 0..=columns-w{
             if (y..y+h).any(|yy|(x..x+w).any(|xx|used[yy*columns+xx])){continue;}
             for yy in y..y+h{for xx in x..x+w{used[yy*columns+xx]=true;}}
             out.push(Cell{id,x,y,w,h});break 'search;
@@ -47,5 +48,37 @@ mod responsive_tests{
         let cells=pack(&[(1,3,2),(2,1,1)],1);
         assert_eq!(cells[0].w,1);
         assert_eq!(cells[1].y,2);
+    }
+}
+
+/// Group only identities with equal presentation keys. None denotes a unique
+/// item, and input order determines group order and the default representative.
+pub fn display_groups<K:Ord>(items:impl IntoIterator<Item=(u32,Option<K>)>)->Vec<Vec<u32>>{
+    let mut groups:Vec<Vec<u32>>=Vec::new();
+    let mut by_key=std::collections::BTreeMap::<K,usize>::new();
+    let mut seen=std::collections::BTreeSet::new();
+    for (id,key) in items{
+        if !seen.insert(id){continue;}
+        if let Some(key)=key{
+            if let Some(&index)=by_key.get(&key){groups[index].push(id);continue;}
+            by_key.insert(key,groups.len());
+        }
+        groups.push(vec![id]);
+    }
+    groups
+}
+pub fn representative(group:&[u32],selected:Option<u32>)->Option<u32>{
+    selected.filter(|id|group.contains(id)).or_else(||group.first().copied())
+}
+#[cfg(test)]
+mod grouping_tests{
+    use super::*;
+    #[test]fn stable_groups_keep_unique_identities(){
+        assert_eq!(display_groups([(3,Some("a")),(2,None),(1,Some("a")),(3,Some("b")),(4,None)]),vec![vec![3,1],vec![2],vec![4]]);
+    }
+    #[test]fn selection_stays_within_stack(){
+        assert_eq!(representative(&[5,7],Some(7)),Some(7));
+        assert_eq!(representative(&[5,7],Some(9)),Some(5));
+        assert_eq!(representative(&[],None),None);
     }
 }

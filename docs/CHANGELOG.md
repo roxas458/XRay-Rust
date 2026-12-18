@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.83.0 — Advanced UI Runtime & Resource Compatibility
+
+- Optional visual grouping of matching non-equipment items, retaining per-item action IDs, individual prices and trade confirmation. Bound grid occupancy allocation by visible dimensions and cap tile height. Support edge-based XML rectangles and inherited visibility; preflight DDS decoded size before allocation and discard out-of-atlas font glyphs. Select task markers on the map, retain a current dialogue line when history is nonempty and prevent redundant equipment actions. Five new regression fixtures; no compilation or test execution. [Notes](ui-0830.md).
+
 ## 0.82.0 — Gameplay UI & Inventory Resource Integration
 
 - Route the independent gameplay UI through mounted resource helpers; render a responsive bounded multi-cell grid for the player's and partner's items, optional item icons, equipment drag-out, map-backed radar and compact vitals. Keep explicit trade confirmation and authoritative action validation. Prioritize gameplay textures within the existing memory budget and report icon/map readiness. Add two grid regression fixtures and extend the transition fixture. No compilation or tests performed; manual Windows validation pending. [Notes](ui-0820.md).
