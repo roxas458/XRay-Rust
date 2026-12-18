@@ -7,14 +7,14 @@ pub enum Action{Save(usize),SaveNamed(usize,String),ApplySettings,Load(usize),Lo
 pub struct Row{pub id:u32,pub section:String,pub name:String,pub grams:u32,pub profile:xray_game::inventory::profile::Profile,pub can_drop:bool,pub slots:Vec<u16>,pub description:String,pub buy:Option<u64>,pub sell:Option<u64>}
 pub struct Partner{pub id:u32,pub name:String,pub trader:bool,pub money:u64,pub weight:f32,pub capacity:f32,pub total_rows:usize,pub rows:Vec<Row>}
 pub struct Model{pub tasks:Vec<crate::pda::Task>,pub level:String,pub position:[f32;3],pub yaw:f32,pub time:f32,pub save_labels:Vec<Option<String>>,pub equipped:Vec<(u16,u32)>,pub health:f32,pub stamina:f32,pub radiation:f32,pub quick_counts:[usize;4],pub total_rows:usize,pub weight:f32,pub capacity:f32,pub money:u64,pub npcs:usize,pub rows:Vec<Row>,pub line:String,pub speaker:String,pub dialogue_history:Vec<String>,pub choices:Vec<(String,String)>,pub can_talk:bool,pub markers:Vec<[f32;3]>,pub hint:String,pub notices:Vec<String>,pub partners:Vec<Partner>}
-pub struct Panels{pub screen:Screen,pub inventory_query:String,pub partner_query:String,pub(crate) bag_page:usize,pub(crate) partner_page:usize,pub(crate) trade_pending:Option<crate::inventory_ui::Pending>,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub(crate) advanced_video:bool,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
-impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,inventory_query:String::new(),partner_query:String::new(),bag_page:0,partner_page:0,trade_pending:None,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,advanced_video:false,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:1,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
+pub struct Panels{pub screen:Screen,pub inventory_query:String,pub partner_query:String,pub(crate) bag_page:usize,pub(crate) partner_page:usize,pub(crate) trade_pending:Option<crate::inventory_ui::Pending>,pub settings:Settings,pub status:String,back:Screen,pub(crate) selected:Option<u32>,pub slot:usize,pub(crate) drag:Option<u32>,pub(crate) drag_slot:Option<u16>,pub(crate) order:Vec<u32>,pub partner:Option<u32>,pub(crate) partner_selected:Option<u32>,pub difficulty:u8,pub menu_focus:Option<usize>,pub menu_page:String,pub menu_sound:bool,pub quick:crate::hud::QuickSlots,pub graphics:crate::preferences::Graphics,pub options_tab:u8,pub(crate) advanced_video:bool,pub save_name:String,pub overwrite:Option<usize>,pub thumbnails:std::collections::BTreeMap<usize,egui::TextureHandle>,pub saved_settings:Option<(Settings,crate::preferences::Graphics)>,pub(crate) pda_tab:u8,pub(crate) map_view:crate::pda::MapView,pub(crate) global_map:bool,pub(crate) task_filter:u8,pub(crate) task_selected:Option<String>,pub loading:(f32,String)}
+impl Default for Panels{fn default()->Self{Self{screen:Screen::Main,inventory_query:String::new(),partner_query:String::new(),bag_page:0,partner_page:0,trade_pending:None,settings:Settings::default(),status:String::new(),back:Screen::Main,selected:None,slot:0,drag:None,drag_slot:None,order:vec![],partner:None,partner_selected:None,difficulty:1,menu_focus:None,menu_page:String::new(),menu_sound:false,quick:Default::default(),graphics:Default::default(),options_tab:0,advanced_video:false,save_name:String::new(),overwrite:None,thumbnails:Default::default(),saved_settings:None,pda_tab:1,map_view:Default::default(),global_map:false,task_filter:0,task_selected:None,loading:(0.,String::new())}}}
 impl Panels{
-    pub fn finish_transition(&mut self,previous:Screen){if previous==self.screen{return;}self.menu_focus=None;self.menu_page.clear();self.menu_sound=true;self.drag=None;self.trade_pending=None;if previous==Screen::Inventory||self.screen!=Screen::Inventory{self.partner=None;self.partner_selected=None;}if !matches!(self.screen,Screen::Save|Screen::Load){self.overwrite=None;}}
-    pub fn reset_session_ui(&mut self){self.reset_story_ui();self.drag=None;self.trade_pending=None;self.inventory_query.clear();self.partner_query.clear();self.bag_page=0;self.partner_page=0;self.partner=None;self.partner_selected=None;self.selected=None;self.order.clear();self.overwrite=None;self.quick=Default::default();self.status.clear();}
+    pub fn finish_transition(&mut self,previous:Screen){if previous==self.screen{return;}self.menu_focus=None;self.menu_page.clear();self.menu_sound=true;self.drag=None;self.drag_slot=None;self.trade_pending=None;if previous==Screen::Inventory||self.screen!=Screen::Inventory{self.partner=None;self.partner_selected=None;}if !matches!(self.screen,Screen::Save|Screen::Load){self.overwrite=None;}}
+    pub fn reset_session_ui(&mut self){self.reset_story_ui();self.drag=None;self.drag_slot=None;self.trade_pending=None;self.inventory_query.clear();self.partner_query.clear();self.bag_page=0;self.partner_page=0;self.partner=None;self.partner_selected=None;self.selected=None;self.order.clear();self.overwrite=None;self.quick=Default::default();self.status.clear();}
     pub fn reset_story_ui(&mut self){self.map_view=Default::default();self.global_map=false;self.pda_tab=1;self.task_filter=0;self.task_selected=None;}
     pub fn select_quick(&mut self,slot:usize,items:impl Iterator<Item=(u32,String)>){let items=items.collect::<Vec<_>>();if let Some(id)=self.quick.resolve(slot,items.iter().map(|(id,s)|(*id,s.as_str()))){self.selected=Some(id);self.screen=Screen::Inventory;}}
-    pub fn cancel_inventory_gesture(&mut self){self.drag=None;self.trade_pending=None;}
+    pub fn cancel_inventory_gesture(&mut self){self.drag=None;self.drag_slot=None;self.trade_pending=None;}
     pub fn paused(&self)->bool{self.screen!=Screen::Game}
     pub fn escape(&mut self){let previous=self.screen;if self.screen==Screen::Settings{self.cancel_settings();}else{self.overwrite=None;self.screen=match self.screen{Screen::Loading=>Screen::Loading,Screen::Main=>Screen::Main,Screen::Game=>Screen::Pause,Screen::Settings|Screen::Save|Screen::Load|Screen::Difficulty=>self.back,_=>Screen::Game};}self.finish_transition(previous);}
     pub fn open_save(&mut self,load:bool){self.save_name.clear();self.overwrite=None;self.back=self.screen;self.screen=if load{Screen::Load}else{Screen::Save};}
@@ -28,7 +28,7 @@ impl Panels{
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
-        if self.screen==Screen::Inventory{return crate::inventory_ui::inventory(ctx,self,m);}
+        if self.screen==Screen::Inventory{return crate::inventory_ui::inventory(ctx,self,m,retail);}
         if matches!(self.screen,Screen::Pda|Screen::Dialogue){if let Some(actions)=retail.and_then(|r|r.story_dialog(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
         if self.screen==Screen::Loading{
@@ -46,7 +46,7 @@ impl Panels{
             return a;
         }
         if self.screen==Screen::Game{
-            crate::inventory_ui::hud(ctx,m,&self.quick,lang);
+            crate::inventory_ui::hud(ctx,m,&self.quick,lang,retail);
             return a;
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgba_unmultiplied(17,21,19,238)).inner_margin(28.)).show(ctx,|ui|{
@@ -155,13 +155,13 @@ mod settings_051_tests{
 impl Panels{
     pub(crate) fn partner_controls(&mut self,ui:&mut egui::Ui,m:&Model,actions:&mut Vec<Action>){
         let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
-        if self.partner.is_some_and(|id|!m.partners.iter().any(|v|v.id==id)){self.partner=None;self.partner_selected=None;self.drag=None;}
+        if self.partner.is_some_and(|id|!m.partners.iter().any(|v|v.id==id)){self.partner=None;self.partner_selected=None;self.drag=None;self.drag_slot=None;}
         let old=self.partner;
         egui::ComboBox::from_id_source("nearby_inventory_holder").selected_text(self.partner.and_then(|id|m.partners.iter().find(|p|p.id==id)).map(|p|p.name.as_str()).unwrap_or(tr("Inventory only","Только инвентарь"))).show_ui(ui,|ui|{
             ui.selectable_value(&mut self.partner,None,tr("Inventory only","Только инвентарь"));
             for p in &m.partners{ui.selectable_value(&mut self.partner,Some(p.id),format!("{} · {}",if p.trader{tr("Trade","Торговля")}else{tr("Container","Контейнер")},p.name));}
         });
-        if old!=self.partner{self.partner_selected=None;self.drag=None;}
+        if old!=self.partner{self.partner_selected=None;self.drag=None;self.drag_slot=None;}
         if let Some(p)=m.partners.iter().find(|p|Some(p.id)==self.partner){
             ui.label(format!("{:.2}/{:.2} kg · {} RU",p.weight,p.capacity,p.money));
             if let Some(row)=m.rows.iter().find(|r|Some(r.id)==self.selected){
@@ -209,7 +209,7 @@ impl Panels{
 #[cfg(test)]
 mod integration_055_tests{
     use super::*;
-    #[test]fn inventory_exit_clears_transient_state(){let mut p=Panels::default();p.screen=Screen::Inventory;p.partner=Some(7);p.partner_selected=Some(8);p.drag=Some(9);p.escape();assert_eq!(p.screen,Screen::Game);assert_eq!((p.partner,p.partner_selected,p.drag),(None,None,None));}
+    #[test]fn inventory_exit_clears_transient_state(){let mut p=Panels::default();p.screen=Screen::Inventory;p.partner=Some(7);p.partner_selected=Some(8);p.drag=Some(9);p.drag_slot=Some(2);p.escape();assert_eq!(p.screen,Screen::Game);assert_eq!((p.partner,p.partner_selected,p.drag,p.drag_slot),(None,None,None,None));}
     #[test]fn loading_escape_cannot_enter_game(){let mut p=Panels::default();p.screen=Screen::Loading;p.escape();assert_eq!(p.screen,Screen::Loading);}
     #[test]fn reset_session_clears_item_selection(){let mut p=Panels::default();p.quick.assign(0,"bandage");p.selected=Some(42);p.order.push(42);p.reset_session_ui();assert!(p.quick.0[0].is_none()&&p.selected.is_none()&&p.order.is_empty());}
 }

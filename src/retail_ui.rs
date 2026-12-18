@@ -46,7 +46,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     if !menu_only{if let Ok(rows)=install.item_icon_cells(sections){
         for (section,[x,y,w,h]) in rows{
             use xray_rust::ui::retail::{Rect,Sprite};
-            catalog.sprites.insert(format!("item:{}",section.to_ascii_lowercase()),Sprite{texture:icon_path.into(),rect:Some(Rect{x:(x*50) as f32,y:(y*50) as f32,w:(w*50) as f32,h:(h*50) as f32})});
+            if w==0||h==0{continue;}
+            // Convert before multiplication: malformed grid metadata must not overflow.
+            catalog.sprites.insert(format!("item:{}",section.to_ascii_lowercase()),Sprite{texture:icon_path.into(),rect:Some(Rect{x:x as f32*50.,y:y as f32*50.,w:w as f32*50.,h:h as f32*50.})});
         }
     }}
     println!("XRAY_UI_STAGE: mounted_paths");
@@ -149,13 +151,18 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     for (key,sp) in &catalog.sprites{if xray_rust::ui::retail_draw::CONTROL_SPRITES.iter().any(|base|key==*base||key.starts_with(&format!("{base}_"))){essential.insert(sp.texture.clone());}}
     essential.extend(catalog.map.iter().map(|m|m.texture.clone()));essential.extend(catalog.global_map.iter().cloned());
     if !menu_only{essential.insert(icon_path.to_owned());essential.extend(catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")||l.source.contains("actor_menu")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)));}
+    // Prioritize locally mounted gameplay map/icon data ahead of optional fonts and menu art.
+    // The byte budget remains unchanged.
+    let mut gameplay=std::collections::BTreeSet::new();
+    if let Some(m)=&catalog.map{gameplay.insert(m.texture.clone());}
+    if !menu_only{gameplay.insert(icon_path.to_owned());}
     // Reserve ordering for core UI data before optional animated decoration.
     let mut critical=catalog.fonts.values().map(|f|f.texture.clone()).collect::<std::collections::BTreeSet<_>>();
     if let Some(s)=catalog.sprites.get("retail_cursor"){critical.insert(s.texture.clone());}
     if let Some(m)=&catalog.map{critical.insert(m.texture.clone());}
     if !menu_only{critical.insert(icon_path.to_owned());}
     let hud=catalog.layouts.values().filter(|l|l.source.contains("maingame")||l.source.contains("zone_map")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
-    wanted.sort_by_key(|p|xray_rust::ui::retail_draw::texture_priority(critical.contains(p),menu.contains(p)||hud.contains(p),essential.contains(p),false));
+    wanted.sort_by_key(|p|(!gameplay.contains(p),xray_rust::ui::retail_draw::texture_priority(critical.contains(p),menu.contains(p)||hud.contains(p),essential.contains(p),false)));
     let mut seq_frames=std::collections::BTreeSet::new();
     for path in wanted.clone().into_iter().take(128){
         let seq=format!("{}.seq",path.trim_end_matches(".dds"));
@@ -164,7 +171,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         match parsed{Ok(s)=>{if seq_frames.len()+s.frames.len()>128{continue;}seq_frames.extend(s.frames.iter().cloned());println!("XRAY_UI_SEQ: {path}; frames={}; fps={}",s.frames.len(),s.fps);catalog.sequences.insert(path,s);},Err(e)=>println!("XRAY_UI_SEQ_SKIP: {seq}: {e}")}
     }
     for frame in &seq_frames{if !wanted.contains(frame){wanted.push(frame.clone());}}
-    wanted.sort_by_key(|p|xray_rust::ui::retail_draw::texture_priority(critical.contains(p),menu.contains(p)||hud.contains(p),essential.contains(p),seq_frames.contains(p)));
+    wanted.sort_by_key(|p|(!gameplay.contains(p),xray_rust::ui::retail_draw::texture_priority(critical.contains(p),menu.contains(p)||hud.contains(p),essential.contains(p),seq_frames.contains(p))));
     for path in wanted.into_iter().take(128){
         let actual=index.exact(&path).or_else(||index.ui_texture(&path)).map(str::to_owned).or_else(||install.resolve_ui_texture(&path).ok());
         let Some(actual)=actual else{
@@ -191,6 +198,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     if catalog.menu_font.as_ref().is_some_and(|font|!images.contains_key(&font.texture)){catalog.menu_font=catalog.fonts.values().next().cloned();}
     if catalog.map.as_ref().is_some_and(|map|!images.contains_key(&map.texture)){println!("XRAY_UI_MAP_NOT_UPLOADED");catalog.map=None;}
     if catalog.global_map.as_ref().is_some_and(|map|!images.contains_key(map)){catalog.global_map=None;}
+    let items=catalog.sprites.iter().filter(|(k,_)|k.starts_with("item:")).count();
+    let icons=catalog.sprites.iter().filter(|(k,sp)|k.starts_with("item:")&&images.get(&sp.texture).is_some_and(|t|xray_rust::ui::retail::uv(sp.rect,t.width,t.height).is_some())).count();
+    println!("XRAY_UI_GAMEPLAY_RESOURCES: map={}; item_icons={icons}/{items}",catalog.map.is_some());
     println!("XRAY_UI_SEQ_READY: {}",catalog.sequences.len());
     println!("XRAY_RETAIL_UI: layouts={}; sprites={}; textures={}; rgba_bytes={bytes}; unresolved={failed}",catalog.layouts.len(),catalog.sprites.len(),images.len());
     println!("XRAY_UI_STAGE: menu_audio");

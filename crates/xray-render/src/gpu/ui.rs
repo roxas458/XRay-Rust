@@ -31,11 +31,14 @@ impl GameUi{
         let mut menu_audio=None;
         let retail=config.retail.take().map(|assets|{
             menu_audio=Some(MenuAudio{bank:assets.audio,music:assets.music,click:assets.click,effects:assets.catalog.action_sounds.clone()});
-            let images=assets.images.into_iter().filter(|(_,t)|t.validate().is_ok()&&t.width.max(t.height)<=device.limits().max_texture_dimension_2d).map(|(path,t)|{
+            let images:BTreeMap<_,_>=assets.images.into_iter().filter(|(_,t)|t.validate().is_ok()&&t.width.max(t.height)<=device.limits().max_texture_dimension_2d).map(|(path,t)|{
                 let size=[t.width as usize,t.height as usize];
                 let tex=context.load_texture(path.clone(),egui::ColorImage::from_rgba_unmultiplied(size,&t.rgba),egui::TextureOptions::LINEAR);
                 (path,(tex,t.width,t.height))
             }).collect();
+            let map_ready=assets.catalog.map.as_ref().is_some_and(|m|images.contains_key(&m.texture));
+            let icon_count=assets.catalog.sprites.iter().filter(|(k,sp)|k.starts_with("item:")&&images.get(&sp.texture).is_some_and(|(_,w,h)|xray_ui::retail::uv(sp.rect,*w,*h).is_some())).count();
+            println!("XRAY_UI_RUNTIME: gameplay_grid=true; map_ready={map_ready}; uploaded_item_icons={icon_count}");
             let videos=assets.videos.into_iter().filter_map(|(name,clip)|match xray_ui::retail_gui::Video::new(&context,clip){Ok(v)=>Some((name,v)),Err(e)=>{println!("XRAY_MENU_VIDEO_SKIP: {name}: {e}");None}}).collect();
             xray_ui::retail_gui::Skin{catalog:assets.catalog,images,videos,media_start:std::time::Instant::now()}
         });

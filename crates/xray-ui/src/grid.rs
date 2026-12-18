@@ -27,3 +27,25 @@ pub fn move_before(order:&mut Vec<u32>,id:u32,target:u32){
 }
 #[cfg(test)]
 mod reorder_tests{use super::*;#[test]fn stable_reorder(){let mut v=vec![1,2,3];move_before(&mut v,3,1);assert_eq!(v,vec![3,1,2]);move_before(&mut v,3,99);assert_eq!(v,vec![3,1,2]);}}
+
+ 
+/// Responsive inventory geometry, measured in egui logical points.
+pub fn columns_for_width(width:f32)->usize{
+    if !width.is_finite()||width<=0. {return 1;}
+    ((width/92.).floor() as usize).clamp(1,8)
+}
+#[cfg(test)]
+mod responsive_tests{
+    use super::*;
+    #[test]fn narrow_and_wide_grids_are_bounded(){
+        assert_eq!(columns_for_width(80.),1);
+        assert_eq!(columns_for_width(400.),4);
+        assert_eq!(columns_for_width(2000.),8);
+        assert_eq!(columns_for_width(f32::NAN),1);
+    }
+    #[test]fn multi_cell_items_fit_narrow_view(){
+        let cells=pack(&[(1,3,2),(2,1,1)],1);
+        assert_eq!(cells[0].w,1);
+        assert_eq!(cells[1].y,2);
+    }
+}

@@ -96,6 +96,7 @@ impl Skin{
         let Some(map)=&self.catalog.map else{return false;};let Some((tex,_,_))=self.images.get(&map.texture)else{return false;};
         let radius=65.;let offsets=[[-radius,-radius],[radius,-radius],[radius,radius],[-radius,radius]];
         let Some(coords)=offsets.iter().map(|&o|crate::retail::radar_uv(map,m.position,m.yaw,o)).collect::<Option<Vec<_>>>() else{return false;};
+        if coords.iter().flatten().any(|v|!v.is_finite()){return false;}
         let (rect,_)=ui.allocate_exact_size(Vec2::splat(size),Sense::hover());
         let points=[rect.left_top(),rect.right_top(),rect.right_bottom(),rect.left_bottom()];
         let mut mesh=egui::Mesh::with_texture(tex.id());
@@ -104,6 +105,20 @@ impl Skin{
         let painter=ui.painter_at(rect);
         painter.rect_stroke(rect,0.,egui::Stroke::new(2.,Color32::from_rgb(128,133,106)));
         painter.circle_stroke(rect.center(),size*0.36,egui::Stroke::new(1.,Color32::from_white_alpha(100)));
+        // Map and marker offsets share the same camera-relative world radius.
+        let center=rect.center();
+        for pos in m.markers.iter().take(32){
+            if let Some([x,y])=crate::hud::marker_offset(m.position,*pos,m.yaw,radius){
+                painter.circle_filled(center+Vec2::new(x,y)*(size*0.5-2.),3.,Color32::from_rgb(98,210,192));
+            }
+        }
+        for target in m.tasks.iter().filter(|t|t.state==crate::pda::TaskState::Active).filter_map(|t|t.target).take(16){
+            if let Some(([x,y],outside))=crate::hud::edge_marker(m.position,target,m.yaw,radius){
+                let point=center+Vec2::new(x,y)*(size*0.5-4.);
+                let color=Color32::from_rgb(239,193,96);
+                if outside{painter.circle_stroke(point,4.,egui::Stroke::new(1.5,color));}else{painter.circle_filled(point,4.,color);}
+            }
+        }
         painter.add(egui::Shape::convex_polygon(vec![rect.center()+Vec2::new(0.,-7.),rect.center()+Vec2::new(-5.,5.),rect.center()+Vec2::new(5.,5.)],Color32::from_rgb(235,220,150),egui::Stroke::NONE));
         true
     }

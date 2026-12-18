@@ -1,11 +1,11 @@
-//! Independent, text-first gameplay interface. No proprietary UI art is required.
+//! Independent gameplay UI; mounted item icons and map data are optional resources.
 use crate::{hud, panels::{Action, Model, Panels, Partner, Row, Screen}, Language};
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, Vec2};
 
 const PANEL: Color32 = Color32::from_rgb(25, 32, 39);
 const ACCENT: Color32 = Color32::from_rgb(98, 210, 192);
 const TEXT: Color32 = Color32::from_rgb(225, 233, 239);
-const PAGE: usize = 12;
+const PAGE: usize = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pending {
@@ -47,14 +47,59 @@ fn page<'a, 'r>(ui: &mut egui::Ui, rows: &'a [&'r Row], current: &mut usize) -> 
     &rows[start..(start + PAGE).min(rows.len())]
 }
 fn meter(ui: &mut egui::Ui, label: &str, value: f32, color: Color32) {
-    ui.horizontal(|ui| { ui.label(label); });
-    ui.add(egui::ProgressBar::new(hud::fraction(value)).fill(color).show_percentage());
+
+    let v=hud::fraction(value);
+    let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.),28.),Sense::hover());
+    let painter=ui.painter_at(rect);
+    painter.text(rect.left_top(),Align2::LEFT_TOP,label,FontId::proportional(11.),TEXT);
+    painter.text(rect.right_top(),Align2::RIGHT_TOP,format!("{:.0}%",v*100.),FontId::proportional(11.),TEXT);
+    let bar=Rect::from_min_max(rect.left_bottom()-Vec2::new(0.,8.),rect.right_bottom());
+    painter.rect_filled(bar,2.,Color32::from_rgb(55,66,74));
+    if v>0.{painter.rect_filled(Rect::from_min_size(bar.min,Vec2::new(bar.width()*v,bar.height())),2.,color);}
+
 }
-fn row_widget(ui: &mut egui::Ui, row: &Row, selected: bool, suffix: &str) -> egui::Response {
-    let color = if selected { ACCENT } else { TEXT };
-    ui.add_sized([ui.available_width().max(1.), 29.], egui::Label::new(
-        RichText::new(format!("{}  ·  {:.2} kg{}", row.name.chars().take(80).collect::<String>(), row.grams as f32 / 1000., suffix)).color(color)
-    ).sense(Sense::click_and_drag()))
+/// Pack item tiles in a bounded viewport. Interactions use item identity, not
+/// the displayed index, so filtering, paging and multi-cell items remain safe.
+fn item_grid<'a>(ui:&mut egui::Ui, rows:&[&'a Row], selected:Option<u32>,
+    skin:Option<&crate::retail_gui::Skin>, side:&str, m:&Model) -> Vec<(&'a Row,egui::Response)> {
+    if rows.is_empty(){return Vec::new();}
+    let width=ui.available_width().max(1.);
+    let columns=crate::grid::columns_for_width(width);
+    let pitch=width/columns as f32;
+    let items=rows.iter().map(|r|{
+        let (w,h)=skin.map_or((1,1),|s|s.item_size(&r.section));
+        (r.id,w.clamp(1,3),h.clamp(1,3))
+    }).collect::<Vec<_>>();
+    let cells=crate::grid::pack(&items,columns);
+    let height=cells.iter().map(|c|c.y+c.h).max().unwrap_or(1) as f32*pitch;
+    let (area,_)=ui.allocate_exact_size(Vec2::new(width,height),Sense::hover());
+    let mut hits=Vec::with_capacity(cells.len());
+    for cell in cells{
+        let Some(row)=rows.iter().copied().find(|r|r.id==cell.id)else{continue;};
+        let rect=Rect::from_min_size(area.min+Vec2::new(cell.x as f32*pitch,cell.y as f32*pitch),
+            Vec2::new(cell.w as f32*pitch,cell.h as f32*pitch)).shrink((pitch*0.025).min(3.));
+        let response=ui.interact(rect,ui.make_persistent_id((side,row.id)),Sense::click_and_drag());
+        let painter=ui.painter_at(rect);
+        let is_selected=selected==Some(row.id);
+        let equipped=m.equipped.iter().any(|&(_,id)|id==row.id);
+        painter.rect_filled(rect,4.,if is_selected{Color32::from_rgb(39,77,78)}else{Color32::from_rgb(34,43,51)});
+        painter.rect_stroke(rect,4.,Stroke::new(if is_selected{2.}else{1.},if is_selected{ACCENT}else{Color32::from_rgb(67,83,91)}));
+        let caption_height=(rect.height()*0.32).clamp(1.,34.);
+        let image_rect=Rect::from_min_max(rect.min+Vec2::splat(5.),egui::pos2(rect.right()-5.,rect.bottom()-caption_height));
+        let painted=(image_rect.width()>0.&&image_rect.height()>0.)&&skin.is_some_and(|s|s.paint_item(ui,&row.section,image_rect));
+        if !painted&&(image_rect.width()>0.&&image_rect.height()>0.){
+            let initial=row.name.chars().next().unwrap_or('?').to_uppercase().collect::<String>();
+            painter.text(image_rect.center(),Align2::CENTER_CENTER,initial,FontId::proportional((pitch*0.25).clamp(11.,26.)),ACCENT);
+        }
+        let name=row.name.chars().take(38).collect::<String>();
+        painter.text(rect.left_bottom()+Vec2::new(5.,-16.),Align2::LEFT_BOTTOM,name,FontId::proportional(11.),TEXT);
+        let weight=if side=="trader"{row.buy.map(|q|format!("{q} RU")).unwrap_or_else(||format!("{:.2} kg",row.grams as f32/1000.))}else{format!("{:.2} kg",row.grams as f32/1000.)};
+        painter.text(rect.left_bottom()+Vec2::new(5.,-3.),Align2::LEFT_BOTTOM,weight,FontId::proportional(10.),Color32::LIGHT_GRAY);
+        if equipped{painter.circle_filled(rect.right_top()+Vec2::new(-8.,8.),3.,ACCENT);}
+        let response=response.on_hover_text(format!("{} · {:.2} kg",row.name,row.grams as f32/1000.));
+        hits.push((row,response));
+    }
+    hits
 }
 fn detail(ui: &mut egui::Ui, row: &Row, lang: Language) {
     ui.label(RichText::new(&row.name).strong().size(19.).color(TEXT));
@@ -68,12 +113,12 @@ fn detail(ui: &mut egui::Ui, row: &Row, lang: Language) {
             lang.text("Health", "Здоровье"), e.health*100., lang.text("Stamina", "Выносливость"), e.stamina*100., lang.text("Radiation", "Радиация"), e.radiation*100.));
     }
 }
-pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<Action> {
+pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Option<&crate::retail_gui::Skin>) -> Vec<Action> {
     let lang = p.settings.language;
     let tr = |en,ru| lang.text(en,ru);
     let mut actions = Vec::new();
     if p.partner.is_some_and(|id| !m.partners.iter().any(|o| o.id == id)) {
-        p.partner = None; p.partner_selected = None; p.trade_pending = None; p.drag = None;
+        p.partner = None; p.partner_selected = None; p.trade_pending = None; p.drag = None; p.drag_slot=None;
     }
     if p.selected.is_some_and(|id| !m.rows.iter().any(|r| r.id == id)) { p.selected = None; }
     let old_partner = p.partner;
@@ -96,12 +141,12 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
             for o in &m.partners { ui.selectable_value(&mut p.partner, Some(o.id), &o.name); }
         });
         if old_partner != p.partner {
-            p.partner_selected = None; p.trade_pending = None; p.drag = None; p.partner_page = 0; p.partner_query.clear();
+            p.partner_selected = None; p.trade_pending = None; p.drag = None; p.drag_slot=None; p.partner_page = 0; p.partner_query.clear();
             return; // Prices and rows must be rebuilt for the newly selected holder.
         }
         let partner = p.partner.and_then(|id| m.partners.iter().find(|o| o.id == id));
         if ui.add(egui::TextEdit::singleline(&mut p.inventory_query).hint_text(tr("Find in all carried items", "Поиск по всем вещам")).char_limit(96)).changed() {
-            p.bag_page = 0; p.drag = None; p.trade_pending = None;
+            p.bag_page = 0; p.drag = None; p.drag_slot=None; p.trade_pending = None;
         }
         if !p.status.is_empty() { ui.label(RichText::new(&p.status).color(ACCENT)); }
         let query = p.inventory_query.to_lowercase();
@@ -122,12 +167,11 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
                 if m.total_rows > bag.len() { left.label(tr("Refine search to see additional items.", "Уточните поиск, чтобы увидеть остальные вещи.")); }
                 let response = left.group(|ui| {
                     ui.set_min_height(70.);
-                    for row in page(ui, &bag, &mut p.bag_page) {
-                        let suffix = if m.equipped.iter().any(|(_,id)| *id == row.id) { tr("  · equipped","  · экипировано") } else { "" };
-                        let response = row_widget(ui,row,p.selected==Some(row.id),suffix);
+                    let visible=page(ui,&bag,&mut p.bag_page);
+                    for (row,response) in item_grid(ui,visible,p.selected,skin,"bag",m) {
                         reorder_targets.push((row.id,response.rect.intersect(ui.clip_rect())));
                         if response.clicked() || response.drag_started() { p.selected=Some(row.id); p.trade_pending=None; }
-                        if response.drag_started() { p.drag=Some(row.id); }
+                        if response.drag_started() { p.drag=Some(row.id);p.drag_slot=None; }
                         if response.double_clicked() && row.profile.effect.is_some() && partner.is_none() { actions.push(Action::Use(row.id)); }
                     }
                     if bag.is_empty() { ui.label(tr("No matching items", "Нет подходящих вещей")); }
@@ -156,18 +200,17 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
                     right.label(RichText::new(&o.name).strong().color(ACCENT));
                     right.label(format!("{:.2}/{:.2} kg  ·  {} RU",o.weight,o.capacity,o.money));
                     if right.add(egui::TextEdit::singleline(&mut p.partner_query).hint_text(tr("Find partner items","Поиск по вещам партнёра")).char_limit(96)).changed(){
-                        p.partner_page=0;p.partner_selected=None;p.drag=None;p.trade_pending=None;
+                        p.partner_page=0;p.partner_selected=None;p.drag=None;p.drag_slot=None;p.trade_pending=None;
                     }
                     let query=p.partner_query.to_lowercase();
                     let list=o.rows.iter().filter(|r|query.is_empty()||r.name.to_lowercase().contains(&query)||r.section.to_lowercase().contains(&query)).collect::<Vec<_>>();
                     if o.total_rows>list.len(){right.label(tr("Refine search to see additional items.","Уточните поиск, чтобы увидеть остальные вещи."));}
                     let response=right.group(|ui| {
                         ui.set_min_height(70.);
-                        for row in page(ui,&list,&mut p.partner_page) {
-                            let suffix=if o.trader{format!(" · {} RU",row.buy.map_or("—".into(),|v|v.to_string()))}else{String::new()};
-                            let hit=row_widget(ui,row,p.partner_selected==Some(row.id),&suffix);
+                        let visible=page(ui,&list,&mut p.partner_page);
+                        for (row,hit) in item_grid(ui,visible,p.partner_selected,skin,if o.trader{"trader"}else{"partner"},m) {
                             if hit.clicked()||hit.drag_started(){p.partner_selected=Some(row.id);p.trade_pending=None;}
-                            if hit.drag_started(){p.drag=Some(row.id);}
+                            if hit.drag_started(){p.drag=Some(row.id);p.drag_slot=None;}
                         }
                         if list.is_empty(){ui.label(tr("Empty","Пусто"));}
                     }).response;
@@ -199,7 +242,15 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
                     let response=right.group(|ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("{} {slot}",tr("Slot","Слот")));
-                            ui.label(equipped.map(|r|r.name.as_str()).unwrap_or(tr("Empty","Пусто")));
+                            if let Some(row)=equipped{
+                                let (rect,hit)=ui.allocate_exact_size(Vec2::splat(52.),Sense::click_and_drag());
+                                if !skin.is_some_and(|s|s.paint_item(ui,&row.section,rect)){
+                                    ui.painter_at(rect).text(rect.center(),Align2::CENTER_CENTER,row.name.chars().next().unwrap_or('?'),FontId::proportional(23.),ACCENT);
+                                }
+                                if hit.clicked()||hit.drag_started(){p.selected=Some(row.id);}
+                                if hit.drag_started(){p.drag=Some(row.id);p.drag_slot=Some(slot);p.trade_pending=None;}
+                                ui.label(&row.name);
+                            }else{ui.label(tr("Empty","Пусто"));}
                             if equipped.is_some() && ui.button(tr("Remove","Снять")).clicked(){actions.push(Action::Unequip(slot));}
                             if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected&&r.slots.contains(&slot)) {
                                 if ui.button(tr("Equip","Экипировать")).clicked(){actions.push(Action::Equip(row.id,slot));}
@@ -211,7 +262,8 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
             });
         });
         // Resolve release exactly once, after all target rectangles are known.
-        if ui.input(|input| input.pointer.any_released()) {
+        if ui.input(|input| input.pointer.button_released(egui::PointerButton::Primary)) {
+            let origin_slot=p.drag_slot.take();
             if let (Some(id),Some(pos))=(p.drag.take(),ui.input(|input|input.pointer.interact_pos())) {
                 if p.screen!=Screen::Inventory { return; }
                 let over=|r:Rect| r.contains(pos)&&ui.clip_rect().contains(pos);
@@ -221,16 +273,18 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
                 } else if other_rect.is_some_and(over) {
                     if let Some(o)=partner {stage(m,o,id,false,p,&mut actions);}
                 } else if bag_rect.is_some_and(over) {
-                    if partner.is_some_and(|o|o.rows.iter().any(|r|r.id==id)) {
+                    if let Some(slot)=origin_slot{
+                        if m.equipped.contains(&(slot,id)){actions.push(Action::Unequip(slot));}
+                    } else if partner.is_some_and(|o|o.rows.iter().any(|r|r.id==id)) {
                         if let Some(o)=partner {stage(m,o,id,true,p,&mut actions);}
                     } else if let Some((target,_))=reorder_targets.iter().find(|(_,r)|over(*r)){
                         crate::grid::move_before(&mut p.order,id,*target);
                     }
                 }
             }
-        } else if p.drag.is_some() && !ui.input(|input|input.pointer.primary_down()) { p.drag=None; }
+        } else if p.drag.is_some() && !ui.input(|input|input.pointer.primary_down()) { p.drag=None;p.drag_slot=None; }
     });
-    if p.screen!=Screen::Inventory { actions.clear(); p.drag=None; p.trade_pending=None; }
+    if p.screen!=Screen::Inventory { actions.clear(); p.drag=None;p.drag_slot=None; p.trade_pending=None; }
     if let (Some(id),Some(pos))=(p.drag,ctx.pointer_hover_pos()){
         let row=m.rows.iter().chain(m.partners.iter().flat_map(|o|o.rows.iter())).find(|r|r.id==id);
         if let Some(row)=row{
@@ -241,7 +295,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model) -> Vec<A
     actions
 }
 
-pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Language){
+pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Language,skin:Option<&crate::retail_gui::Skin>){
     let tr=|en,ru|lang.text(en,ru);
     let screen=ctx.screen_rect();
     if screen.width()<160.||screen.height()<160.{return;}
@@ -257,6 +311,10 @@ pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Langua
         });
     });
     egui::Area::new(egui::Id::new("session_radar")).anchor(Align2::RIGHT_TOP,[-12.,12.]).interactable(false).show(ctx,|ui|{
+        if skin.is_some_and(|s|s.radar(ui,m,map_size)){
+            ui.label(format!("{} · {:02}:{:02}",hud::heading(m.yaw),(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
+            return;
+        }
         let (r,_)=ui.allocate_exact_size(Vec2::splat(map_size),Sense::hover());
         let painter=ui.painter_at(r);let c=r.center();let radius=map_size*0.43;
         painter.circle_filled(c,map_size*0.49,PANEL);
@@ -276,7 +334,7 @@ pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Langua
             }
         }
         painter.add(egui::Shape::convex_polygon(vec![c+Vec2::new(0.,-7.),c+Vec2::new(-5.,5.),c+Vec2::new(5.,5.)],TEXT,Stroke::NONE));
-        painter.text(r.center_bottom()-Vec2::new(0.,4.),Align2::CENTER_BOTTOM,"65 m",FontId::proportional(10.),TEXT);
+        painter.text(r.center_bottom()-Vec2::new(0.,4.),Align2::CENTER_BOTTOM,tr("Radar · no map","Радар · нет карты"),FontId::proportional(10.),TEXT);
         ui.label(format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60));
     });
     if screen.width()>=480.{
@@ -285,7 +343,11 @@ pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Langua
                 for (slot,section) in quick.0.iter().enumerate(){
                     if let Some(section)=section {
                         let name=m.rows.iter().find(|r|&r.section==section).map(|r|r.name.as_str()).unwrap_or(section.as_str());
-                        ui.label(format!("F{}  {} ×{}",slot+1,name.chars().take(24).collect::<String>(),m.quick_counts[slot]));
+                        ui.horizontal(|ui|{
+                            let (rect,_)=ui.allocate_exact_size(Vec2::splat(28.),Sense::hover());
+                            if !skin.is_some_and(|s|s.paint_item(ui,section,rect)){ui.painter_at(rect).text(rect.center(),Align2::CENTER_CENTER,format!("F{}",slot+1),FontId::proportional(12.),ACCENT);}
+                            ui.label(format!("F{}  {} ×{}",slot+1,name.chars().take(24).collect::<String>(),m.quick_counts[slot]));
+                        });
                     }
                 }
                 ui.label(tr("I · Inventory   P · Journal","I · Инвентарь   P · Журнал"));
