@@ -47,7 +47,7 @@ struct State {
     render_shader:wgpu::ShaderModule,render_request:Request,target_plan:TargetPlan,schedule:Schedule,forward_schedule:Schedule,draw_list:draw_list::DrawList,visibility_prep:visibility_prep::Scratch,parallel_visibility:bool,
     pipeline: Arc<wgpu::RenderPipeline>,scene_cache:SceneCache, transparent_pipeline:TransparentPipelines,hdr_transparent:Option<TransparentPipelines>,water_pipeline:Option<Arc<wgpu::RenderPipeline>>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,light_selection:crate::lighting::LightSelection,
     shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,hom:Vec<[[f32;3];3]>,hom_stats:(usize,usize,f64),portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,stream_scratch:streaming::Scratch,stream_limits:streaming::Limits,gpu_timer:Option<gpu_timer::Timer>,archive:Option<crate::archive::Client>,submitted:(usize,u64,u64),perf_cull:(u64,f64),tick_ms:f64,sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
-    skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
+    skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, third_person:bool, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{upload_aux(device,queue,t,wgpu::TextureFormat::Rgba8Unorm)}
 fn upload_normal_mips(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture,budget:usize)->(wgpu::Texture,usize){
@@ -320,7 +320,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),visibility_prep:Default::default(),parallel_visibility:visibility_prep::enabled(),pipeline,scene_cache,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,light_selection:Default::default(),shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),stream_limits,gpu_timer,archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),visibility_prep:Default::default(),parallel_visibility:visibility_prep::enabled(),pipeline,scene_cache,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,light_selection:Default::default(),shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),stream_limits,gpu_timer,archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,third_person:false,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn release_optional_gpu_resources(&mut self){
         let idle=self.grass.as_mut().map_or(0,|g|g.release_idle());
@@ -438,8 +438,9 @@ impl State {
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
         let aspect=self.config.width as f32/self.config.height as f32;
         let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
+        let view_eye=if self.third_person {self.player.as_ref().map_or(self.eye,|p|camera_basis::chase_eye(self.eye,self.forward(),|a,b|p.world.interaction_clear(a.to_array(),b.to_array())))}else{self.eye};
         let vp=if self.free {
-            camera_basis::perspective(self.eye,self.eye+self.forward(),70f32.to_radians(),aspect,if self.player.is_some(){0.06}else{0.2},(self.radius*8.).max(2000.))
+            camera_basis::perspective(view_eye,view_eye+self.forward(),70f32.to_radians(),aspect,if self.player.is_some(){0.06}else{0.2},(self.radius*8.).max(2000.))
         }else{
             camera_basis::perspective(eye,self.center,50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
         };
@@ -451,7 +452,7 @@ impl State {
         let sky_forward=self.forward();
         let atmospheric=std::env::var("XRAY_ATMOSPHERE").as_deref()==Ok("1");
         let mut clear=if self.free{wgpu::Color{r:0.30,g:0.39,b:0.47,a:1.}}else{wgpu::Color{r:0.025,g:0.035,b:0.045,a:1.}};
-        let camera_pos=if self.free{self.eye}else{eye};
+        let camera_pos=if self.free{view_eye}else{eye};
         let mut env=[[0.30,0.39,0.47,0.55],[350.,2300.,0.,0.],[-0.4,-1.,-0.25,0.],[0.5,0.5,0.5,0.],[0.5,0.5,0.5,0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         if let Some(e)=self.environment.as_mut(){
             e.set_observer(camera_pos.to_array());let s=e.sample();sky_tint=s.sky;sky_blend=s.blend;hemi_color=s.hemi;sun_shafts=s.sun_shafts;
@@ -764,6 +765,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                 if !event.repeat{if let Some(slot)=match k{KeyCode::F1=>Some(0),KeyCode::F2=>Some(1),KeyCode::F3=>Some(2),KeyCode::F4=>Some(3),_=>None}{if let (Some(u),Some(i),Some(p))=(state.ui.as_mut(),state.inventory.as_mut(),state.player.as_mut()){if u.quick_action(slot,p,i){i.refresh(&mut state.meshes,&state.queue);}state.held.clear();state.looking=false;state.jump=false;return;}}}
                                 let fresh=state.held.insert(k);
                                 if fresh && state.player.is_some(){
+                                    if k==KeyCode::F6{state.third_person=!state.third_person;}
                                     if k==KeyCode::Space{state.jump=true;}
                                     if k==KeyCode::KeyE{state.interact();}
                                     if let Some(e)=state.environment.as_mut(){
