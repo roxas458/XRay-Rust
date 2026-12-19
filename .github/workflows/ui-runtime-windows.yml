@@ -1,10 +1,6 @@
 name: Windows x64 UI Runtime validation
 on:
   workflow_dispatch:
-  # One-time validation request, removed once the run is queued.
-  push:
-    branches: [main]
-    paths: ['docs/ui-0930-build-request.md']
 permissions:
   contents: read
 jobs:
