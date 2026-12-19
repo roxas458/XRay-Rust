@@ -53,6 +53,7 @@ impl Save{
         !self.radiation.is_finite()||!(0.0..=1.).contains(&self.radiation)||
         !self.time.is_finite()||!(0.0..86400.).contains(&self.time)||self.npc_nodes.len()>128{return Err("unsupported or invalid save".into());}
         if !self.campaign_timers.elapsed.is_finite()||!(0.0..0.25).contains(&self.campaign_timers.elapsed)||self.campaign_timers.states.len()>128||self.campaign_timers.states.iter().any(|(id,state,age)|id.is_empty()||state.is_empty()||id.len()>256||state.len()>256||!age.is_finite()||*age<0.||*age>1.0e9){return Err("invalid campaign timer data".into());}
+        self.inventory.validate_metadata()?;
         // Reject corrupt story payloads before advertising a slot as loadable.
         xray_script::Story::default().restore(&self.story)?;
         let mut campaign_ids=std::collections::BTreeSet::new();
@@ -101,8 +102,15 @@ impl Save{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn legacy_inventory_metadata_defaults_and_empty_fields_are_omitted(){
+        let old=r#"{"items":[],"equipped":[],"money":0,"balances":[]}"#;
+        let save:InventorySave=serde_json::from_str(old).unwrap();
+        assert!(save.equipment_states.is_empty()&&save.remaining_uses.is_empty());
+        let serialized=serde_json::to_string(&save).unwrap();
+        assert!(!serialized.contains("equipment_states")&&!serialized.contains("remaining_uses"));
+    }
     fn sample()->Save{Save{format:FORMAT,level:"zaton".into(),cycle:"clear".into(),feet:[0.;3],yaw:0.,pitch:0.,health:1.,stamina:1.,radiation:0.,time:0.,
-        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_game_timers:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
+        inventory:InventorySave{items:vec![],equipped:vec![],money:0,balances:vec![],equipment_states:vec![],remaining_uses:vec![]},story:StorySave{info:vec![],tasks:vec![]},campaign_timers:Default::default(),npc_nodes:vec![],npc_logic:vec![],npc_game_timers:vec![],npc_animations:vec![],npc_graph_cycles:vec![],npc_exits:vec![],npc_channels:vec![],npc_motion:vec![],settings:Settings::default(),crouched:false,doors:vec![]}}
     #[test]fn duplicate_or_unknown_npc_records_rejected(){
         let mut s=sample();s.npc_nodes=vec![(7,0,0.),(7,1,0.)];assert!(s.validate().is_err());
         s.npc_nodes.pop();s.npc_logic=vec![(8,"job".into(),"state".into(),0.)];assert!(s.validate().is_err());

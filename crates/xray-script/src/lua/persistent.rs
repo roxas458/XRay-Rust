@@ -170,9 +170,10 @@ impl UserData for AlifeView{
         });
     }
 }
+type ItemStatus=(Option<xray_game::inventory::maintenance::EquipmentState>,Option<u16>);
 pub struct SessionVm{
     lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,modules:Rc<RefCell<modules::Modules>>,failed:bool,
-    binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,inventory_owners:Rc<RefCell<(Option<u32>,BTreeMap<u64,xray_game::inventory::Owner>)>>,
+    binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,inventory_owners:Rc<RefCell<(Option<u32>,BTreeMap<u64,xray_game::inventory::Owner>)>>,inventory_status:Rc<RefCell<BTreeMap<u64,ItemStatus>>>,
 }
 impl SessionVm{
     pub fn new()->Result<Self,String>{
@@ -186,6 +187,7 @@ impl SessionVm{
         let api=lua.create_table().map_err(err)?;
         let inventory_counts=Rc::new(RefCell::new(BTreeMap::<String,u32>::new()));
         let inventory_owners=Rc::new(RefCell::new((None,BTreeMap::<u64,xray_game::inventory::Owner>::new())));
+        let inventory_status=Rc::new(RefCell::new(BTreeMap::<u64,ItemStatus>::new()));
         let counts=inventory_counts.clone();api.set("inventory_count",lua.create_function(move |_,section:String|Ok(counts.borrow().get(&section).copied().unwrap_or(0))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("has_info",lua.create_function(move |_,key:String|Ok(c.borrow().story.has(&key))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("info_declared",lua.create_function(move |_,key:String|Ok(c.borrow().declared_info.contains(&key))).map_err(err)?).map_err(err)?;
@@ -223,6 +225,7 @@ impl SessionVm{
         let c=context.clone();api.set("object_id_for_packet",lua.create_function(move |_,id:u16|Ok(c.borrow().catalog.packet(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
         let c=context.clone();api.set("object_id_for_story",lua.create_function(move |_,id:u32|Ok(c.borrow().catalog.story(id).map(|v|v.encoded()))).map_err(err)?).map_err(err)?;
         let owners=inventory_owners.clone();
+        let status=inventory_status.clone();
         let c=context.clone();api.set("object_record",lua.create_function(move |lua,id:u64|{
             use xray_game::objects::{ObjectId,Parent};
             let c=c.borrow();let Some(r)=ObjectId::decode(id).and_then(|id|c.catalog.record(id))else{return Ok(None);};
@@ -239,6 +242,10 @@ impl SessionVm{
                     Ok(Parent::Attached(p))=>{t.set("runtime_parent_status","attached")?;t.set("runtime_parent",p.encoded())?;},
                     _=>t.set("runtime_parent_status","unresolved")?,
                 }
+            }
+            if let Some((equipment,uses))=status.borrow().get(&id).copied(){
+                if let Some(state)=equipment{t.set("condition",state.fraction())?;t.set("reinforcement",u32::from(state.reinforcement))?;}
+                if let Some(n)=uses{t.set("remaining_uses",u32::from(n))?;}
             }
             Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
@@ -271,7 +278,7 @@ impl SessionVm{
         lua.globals().set("db",db).map_err(err)?;
         let c=context.clone();lua.globals().set("alife",lua.create_function(move |lua,()|lua.create_userdata(AlifeView(c.clone()))).map_err(err)?).map_err(err)?;
         lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
-        Ok(Self{lua,context,steps,modules:Default::default(),failed:false,binders:Default::default(),inventory_counts,inventory_owners})
+        Ok(Self{lua,context,steps,modules:Default::default(),failed:false,binders:Default::default(),inventory_counts,inventory_owners,inventory_status})
     }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
         if self.failed{return Err("Lua session disabled after callback failure".into());}
@@ -334,8 +341,12 @@ impl SessionVm{
     pub fn set_inventory_snapshot(&self,inventory:&xray_game::inventory::Inventory){
         let mut counts=self.inventory_counts.borrow_mut();counts.clear();
         let mut owners=self.inventory_owners.borrow_mut();owners.0=inventory.actor_object();owners.1.clear();
+        let mut status=self.inventory_status.borrow_mut();status.clear();
         for item in inventory.items(){
-            owners.1.insert(xray_game::objects::Catalog::inventory_id(item.id).encoded(),item.owner);
+            let id=xray_game::objects::Catalog::inventory_id(item.id).encoded();
+            owners.1.insert(id,item.owner);
+            let state=inventory.equipment_state(item.id);let uses=inventory.remaining_uses(item.id);
+            if state.is_some()||uses.is_some(){status.insert(id,(state,uses));}
             if item.owner==xray_game::inventory::Owner::Player{*counts.entry(item.section.clone()).or_default()+=1;}
         }
     }
@@ -527,6 +538,25 @@ mod integration_tests{
         assert!(!v.predicate("intro.allowed",&s,&r,&[],[0.;3]).unwrap());
         inventory.drop_item(id,[0.;3]).unwrap();v.set_inventory_snapshot(&inventory);
         assert!(v.predicate("intro.allowed",&s,&r,&[],[0.;3]).unwrap());
+    }
+    #[test]fn object_record_exposes_current_equipment_and_consumable_state(){
+        use xray_game::{objects::{Catalog,SpawnRow,Class},inventory::{Inventory,ItemDef,Owner,Vitals,maintenance::MaintenanceProfile,profile::{Profile,UseEffect}}};
+        let mut catalog=Catalog::from_rows([SpawnRow{index:9,packet_id:42,spawn_id:7,parent_packet:None,story_id:None,section:"actor".into(),name:"player".into(),class:Class::Actor}]).unwrap();
+        let mut inventory=Inventory::new(1000,0).unwrap();inventory.set_actor_object(9);
+        inventory.define(ItemDef{section:"gear".into(),name:"gear".into(),grams:1,price:None,slots:vec![1],visual:None}).unwrap();
+        inventory.set_maintenance("gear",MaintenanceProfile::default()).unwrap();
+        inventory.define(ItemDef{section:"supply".into(),name:"supply".into(),grams:1,price:None,slots:vec![],visual:None}).unwrap();
+        inventory.set_profile("supply",Profile{effect:Some(UseEffect{health:0.1,..Default::default()}),..Default::default()});
+        inventory.set_consumable_portions("supply",2).unwrap();
+        let gear=inventory.insert_supply("gear",Owner::Player,[0.;3]).unwrap();let supply=inventory.insert_supply("supply",Owner::Player,[0.;3]).unwrap();catalog.register_supplies(&inventory).unwrap();
+        let gear_key=Catalog::inventory_id(gear).encoded();let supply_key=Catalog::inventory_id(supply).encoded();
+        let source=format!("function start() end; function allowed() local g=xray.object_record({gear_key}); local s=xray.object_record({supply_key}); return g.condition==0.5 and g.reinforcement==0 and s.remaining_uses==1 end");
+        let p=Program{modules:vec![Source{name:"intro".into(),bytes:source.into_bytes()}],entry:"intro.start".into()};
+        let mut r=Runtime::default();r.objects=std::sync::Arc::new(catalog);let story=Story::default();
+        let mut vm=SessionVm::new().unwrap();vm.set_inventory_snapshot(&inventory);vm.load_program(&p,&story,&r,&[],[0.;3]).unwrap();
+        assert!(!vm.predicate("intro.allowed",&story,&r,&[],[0.;3]).unwrap());
+        inventory.apply_wear(gear,5000).unwrap();let mut v=Vitals::default();v.set_health(0.2).unwrap();inventory.use_item(supply,&mut v).unwrap();vm.set_inventory_snapshot(&inventory);
+        assert!(vm.predicate("intro.allowed",&story,&r,&[],[0.;3]).unwrap());
     }
     #[test]fn actor_handle_uses_authored_packet_and_canonical_id(){
         use xray_game::objects::{Catalog,SpawnRow,Class};

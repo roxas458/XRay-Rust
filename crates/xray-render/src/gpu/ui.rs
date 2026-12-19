@@ -181,7 +181,7 @@ impl GameUi{
         let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,radiation:0.,total_rows:0,quick_counts:[0;4],weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),speaker:String::new(),dialogue_history:vec![],choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
-        let row=|v:&xray_game::inventory::Item,partner:Option<u32>|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),profile:i.inventory.profile(&v.section),can_drop:i.can_drop(v.id),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:match partner{Some(id)=>i.inventory.quote_for(v.id,id,true),None=>i.inventory.quote(v.id,true)},sell:match partner{Some(id)=>i.inventory.quote_for(v.id,id,false),None=>i.inventory.quote(v.id,false)}})};
+        let row=|v:&xray_game::inventory::Item,partner:Option<u32>|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),profile:i.inventory.profile(&v.section),can_drop:i.can_drop(v.id),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:match partner{Some(id)=>i.inventory.quote_for(v.id,id,true),None=>i.inventory.quote(v.id,true)},sell:match partner{Some(id)=>i.inventory.quote_for(v.id,id,false),None=>i.inventory.quote(v.id,false)},equipment_state:i.inventory.equipment_state(v.id),remaining_uses:i.inventory.remaining_uses(v.id),repair:partner.and_then(|id|i.inventory.service_quote(v.id,id,xray_game::inventory::maintenance::ServiceKind::Repair)),reinforce:partner.and_then(|id|i.inventory.service_quote(v.id,id,xray_game::inventory::maintenance::ServiceKind::Reinforce))})};
         let mut quick_counts=[0usize;4];
         let mut total_rows=0;
         let mut rows=Vec::new();
@@ -307,8 +307,18 @@ impl GameUi{
                         _=>Err("trade changed or holder unavailable".into())
                     }
                 },
+                Action::Service(quote)=>{
+                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(quote.trader)).and_then(|h|reachable_holder(s,h));
+                    match (s.player.as_ref(),s.inventory.as_mut(),pos){
+                        (Some(p),Some(i),Some(pos)) if i.inventory.service_quote(quote.item,quote.trader,quote.kind)==Some(quote)=>{
+                            i.inventory.update_holder_position(quote.trader,pos).and_then(|_|i.inventory.perform_service(quote,p.player.feet))
+                        },
+                        _=>Err("service quote changed or provider unavailable".into())
+                    }
+                },
                 Action::Exchange{item,holder,incoming}=>{
-                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|reachable_holder(s,h));
+                    // Only containers can bypass the explicit trade quote.
+                    let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).filter(|h|h.kind==xray_game::inventory::HolderKind::Container).and_then(|h|reachable_holder(s,h));
                     match (s.player.as_ref(),s.inventory.as_mut(),pos){
                         (Some(p),Some(i),Some(pos))=>{let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.exchange(item,holder,incoming,p.player.feet));i.refresh(&mut s.meshes,&s.queue);r.map(|_|())},
                         _=>Err("holder unavailable or offline".into())

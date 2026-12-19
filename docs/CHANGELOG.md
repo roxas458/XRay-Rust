@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.84.0 — Advanced Inventory, Equipment & Trade Simulation
+
+- Add bounded per-instance condition and reinforcement, active-time equipment wear, transactional repair/reinforcement services with stale quote and reachability checks, condition/portion-sensitive prices and merchant condition limits. Import optional LTX condition and portion settings. Preserve item identity during partial use, expose state through the existing Lua object record, and extend format-2 saves with optional validated metadata. Eleven regression fixtures added. No automatic build or test execution; generic services are not a full retail upgrade system. [Notes](inventory-0840.md).
+
 ## 0.83.0 — Advanced UI Runtime & Resource Compatibility
 
 - Optional visual grouping of matching non-equipment items, retaining per-item action IDs, individual prices and trade confirmation. Bound grid occupancy allocation by visible dimensions and cap tile height. Support edge-based XML rectangles and inherited visibility; preflight DDS decoded size before allocation and discard out-of-atlas font glyphs. Select task markers on the map, retain a current dialogue line when history is nonempty and prevent redundant equipment actions. Five new regression fixtures; no compilation or test execution. [Notes](ui-0830.md).

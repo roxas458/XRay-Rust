@@ -28,7 +28,7 @@ impl Profile {
     /// Unknown or malformed fields are not replaced with invented stats.
     pub fn from_config(mut read: impl FnMut(&str) -> Option<String>) -> Self {
         let mut number = |key: &str, max: f32| {
-            read(key)?.split(';').next()?.split(',').next()?.trim().parse::<f32>()
+            read(key)?.split(';').next()?.split(',').next()?.trim().trim_matches('"').parse::<f32>()
                 .ok().filter(|v| v.is_finite() && v.abs() <= max)
         };
         let effect = UseEffect {

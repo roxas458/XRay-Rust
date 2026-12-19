@@ -6,6 +6,16 @@ use xrf_spawn::AlifeClass;
 use xrf_ltx_project::{LtxProject,LtxProjectOptions};
 
 pub struct InventoryReport{pub inventory:Inventory,pub skipped:usize,pub unresolved:usize,pub actor_position:Option<[f32;3]>}
+fn install_item_state(inventory:&mut Inventory,section:&str,mut get:impl FnMut(&str)->Option<String>)->Result<(),String>{
+    use xray_game::inventory::maintenance::{MaintenanceProfile,portions_from_config};
+    let consumable=inventory.profile(section).effect.is_some();
+    let equippable=inventory.definition(section).is_some_and(|d|!d.slots.is_empty());
+    if let Some(profile)=MaintenanceProfile::from_config(&mut get,equippable,consumable){inventory.set_maintenance(section,profile)?;}
+    if consumable{
+        if let Some(n)=get("eat_portions_num").as_deref().and_then(portions_from_config){inventory.set_consumable_portions(section,n)?;}
+    }
+    Ok(())
+}
 fn grams(value:&str)->Option<u32>{
     let kg=value.trim().parse::<f64>().ok()?;
     if !kg.is_finite()||!(0.0..=1000.0).contains(&kg){return None;}Some((kg*1000.).round() as u32)
@@ -64,6 +74,7 @@ impl Installation{
                 if inventory.define(d).is_err(){unresolved+=1;continue;}
                 if let Some(desc)=get(&h.section,"description"){inventory.set_description(&h.section,desc);}
                 inventory.set_profile(&h.section,xray_game::inventory::profile::Profile::from_config(|key|get(&h.section,key).map(str::to_owned)));
+                install_item_state(&mut inventory,&h.section,|key|get(&h.section,key).map(str::to_owned))?;
             }
             let position=[h.position.x,h.position.y,h.position.z];
             if inventory.insert(Item{id:i as u32,section:h.section.clone(),owner,position}).is_err(){unresolved+=1;}
@@ -92,6 +103,9 @@ impl Installation{
             if o.inherited.get_trader().is_some()&&get("device_pda","inv_weight").is_some(){wanted.entry("device_pda".into()).or_insert(1);}
             if let Owner::Trader(id)=owner{
                 let section=get(&h.section,"trade_section").unwrap_or("trade").trim().trim_matches('"');
+                use xray_game::inventory::maintenance::{ServicePolicy,condition_from_config};
+                inventory.install_service_policy(id,ServicePolicy::from_config(|key|get(&h.section,key).or_else(||get(section,key)).map(str::to_owned)))?;
+                if let Some(min)=get(section,"buy_item_condition_factor").and_then(condition_from_config){inventory.set_trade_min_condition(id,min)?;}
                 let factors=|side:&str|{
                     let hostile=get(section,&format!("{side}_price_factor_hostile"))?.trim().parse::<f64>().ok()?;
                     let friendly=get(section,&format!("{side}_price_factor_friendly"))?.trim().parse::<f64>().ok()?;
@@ -118,6 +132,7 @@ impl Installation{
                     if inventory.define(d).is_err(){unsupported+=1;continue;}
                     if let Some(desc)=get(&section,"description"){inventory.set_description(&section,desc);}
                     inventory.set_profile(&section,xray_game::inventory::profile::Profile::from_config(|key|get(&section,key).map(str::to_owned)));
+                    install_item_state(&mut inventory,&section,|key|get(&section,key).map(str::to_owned))?;
                 }
                 for _ in existing..count{match inventory.insert_supply(&section,owner,pos){Ok(_)=>supplied+=1,Err(_)=>{unsupported+=1;break;}}}
             }
