@@ -75,6 +75,12 @@ impl Installation {
 
 #[derive(Debug,Clone)]
 pub struct RgbaTexture { pub width: u32, pub height: u32, pub pixels: Vec<u8> }
+/// Bound the decoded extent before handing a mip index to the format reader.
+fn dds_mip_extent(width:u32,height:u32,levels:u32,mip:u32)->Result<(u32,u32),String>{
+    let max=width.max(height);
+    if width==0||height==0||levels==0||levels>u32::BITS-max.leading_zeros()||mip>=levels{return Err("invalid DDS mip hierarchy".into());}
+    Ok(((width>>mip).max(1),(height>>mip).max(1)))
+}
 pub fn decode_texture(bytes: &[u8], mip: u32) -> Result<RgbaTexture, String> {
     if bytes.len() > MAX_RESOURCE { return Err("DDS too large".into()); }
     let metadata = xrf_dds::DdsFile::read_metadata_from_bytes(bytes).map_err(err)?;
@@ -82,15 +88,21 @@ pub fn decode_texture(bytes: &[u8], mip: u32) -> Result<RgbaTexture, String> {
         u64::from(metadata.width) * u64::from(metadata.height) > (MAX_RESOURCE / 4) as u64 {
         return Err("DDS dimensions exceed decode budget".into());
     }
-    if mip >= metadata.mipmap_levels { return Err("mip level out of range".into()); }
+    let expected=dds_mip_extent(metadata.width,metadata.height,metadata.mipmap_levels,mip)?;
     let file = xrf_dds::DdsFile::read_from_bytes(bytes).map_err(err)?;
     let image = file.decode_rgba(mip).map_err(err)?;
     let (width, height) = image.dimensions();
     let pixels = image.into_raw();
-    if pixels.len() > MAX_RESOURCE { return Err("decoded DDS too large".into()); }
+    if (width,height)!=expected||pixels.len()>MAX_RESOURCE||pixels.len() as u64!=u64::from(width)*u64::from(height)*4 { return Err("invalid decoded DDS extent or payload".into()); }
     Ok(RgbaTexture { width, height, pixels })
 }
 
+#[cfg(test)]
+mod dds_extent_tests{
+    use super::dds_mip_extent;
+    #[test]fn odd_and_single_axis_mips(){assert_eq!(dds_mip_extent(9,5,4,1).unwrap(),(4,2));assert_eq!(dds_mip_extent(1,8,4,3).unwrap(),(1,1));}
+    #[test]fn rejects_invalid_declared_mips(){assert!(dds_mip_extent(4,4,32,1).is_err());assert!(dds_mip_extent(0,8,4,0).is_err());assert!(dds_mip_extent(4,4,3,3).is_err());assert!(dds_mip_extent(4,4,0,0).is_err());}
+}
 pub fn read_ogf(bytes: Vec<u8>) -> Result<xrf_ogf::OgfFile, String> {
     if bytes.len() > MAX_RESOURCE { return Err("OGF too large".into()); }
     xrf_ogf::OgfFile::read_from_bytes(bytes).map_err(err)

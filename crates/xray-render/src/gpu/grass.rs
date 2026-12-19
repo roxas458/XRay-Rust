@@ -66,10 +66,10 @@ impl GrassStream{
             let view=texture.create_view(&Default::default());
             let mut values=mode.params(true);values[3]=1.;
             let params=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass parameters"),contents:bytemuck::cast_slice(&[values,[0.0_f32;4],[0.0,1.0,0.0,0.0]]),usage:wgpu::BufferUsages::UNIFORM});
-            let material=device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[
+            let material=Arc::new(device.create_bind_group(&wgpu::BindGroupDescriptor{label:None,layout,entries:&[
                 wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&view)},
                 wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(sampler)},
-                wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&normal_view)}]});
+                wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&normal_view)}]}));
             let center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
             let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage:wgpu::BufferUsages::VERTEX});
             let mut index_data=m.indices;
@@ -77,7 +77,7 @@ impl GrassStream{
             let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
             triangles+=index_data.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
-            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:mode.transparent(),blend_class:mode.blend_class(),shadowless:false,center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None,facet_cache:std::cell::Cell::new(None)});
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:mode.transparent(),material_plan:crate::material_runtime::MaterialPlan::new(mode,false),center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None,facet_cache:std::cell::Cell::new(None)});
         }
         meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
         self.textures.retain(|_,v|Arc::strong_count(&v.texture)>1);

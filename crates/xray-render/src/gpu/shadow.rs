@@ -121,7 +121,7 @@ impl Shadow{
         let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("light depth"),color_attachments:&[],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view,depth_ops:Some(wgpu::Operations{load:wgpu::LoadOp::Clear(1.),store:wgpu::StoreOp::Store}),stencil_ops:None}),occlusion_query_set:None,timestamp_writes:None});
         let frustum=super::visibility::Frustum::new(vp);
         let mut candidates=self.candidates.borrow_mut();candidates.clear();
-        candidates.extend(meshes.iter().enumerate().filter(|(_,m)|!m.hidden&&!m.transparent&&!m.shadowless&&(m.dynamic||frustum.visible(m.bounds))).map(|(i,m)|(m.center.distance_squared(eye),i)));
+        candidates.extend(meshes.iter().enumerate().filter(|(_,m)|!m.hidden&&m.material_plan.participates(crate::material_runtime::MaterialPass::ShadowDepth)&&(m.dynamic||frustum.visible(m.bounds))).map(|(i,m)|(m.center.distance_squared(eye),i)));
         candidates.sort_unstable_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,group,&[]);
         let mut triangles=0u64;

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.88.0 — Advanced Shader Runtime & GPU Resource Management
+
+- Route camera/shadow material passes through a typed plan, cache validated per-device scene variants by target format, distinguish mip policies and normal-atlas usage, prepare archive and RAM diffuse promotions on a bounded worker, upload complete rows under a per-frame cap before changing the binding, restore coarse bindings on eviction, validate DDS mip extents, resolve explicit bump sampler pairs, and reuse visibility decisions across streaming and camera draw preparation with optional parallel CPU evaluation. Add 15 net regression fixtures. No compilation, test execution or automatic builds; arbitrary legacy material passes, global VRAM accounting and performance remain unverified. [Architecture and manual validation](render-0880.md).
+
 ## 0.87.0 — Advanced Materials, Lighting & Atmospheric Rendering
 
 - Preserve resolved additive/multiply material families in independent ordered blend pipelines, reduce duplicate local lighting work and stabilize eight-light ranking, choose shadow texture resolution with a separate allocation estimate and optional four-tap PCF, integrate bounded exponential height fog, add sky horizon haze, correct water sampling at odd resolutions, refine SSR and reject snapshot depth discontinuities in SSR/SSGI, cache the CPU BRDF LUT and use fixed-size probe selection, bound vegetation base texture and geometry payload. Add eleven regression fixtures and expand existing tests. No compilation, test execution or automatic builds; authored shader factors, actual performance and visual compatibility remain unverified. [Architecture and manual validation](render-0870.md).

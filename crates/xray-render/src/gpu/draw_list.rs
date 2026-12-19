@@ -1,22 +1,22 @@
 //! Reusable camera draw packets. Culling/LOD happens before pass recording.
 use super::{GpuMesh,Vec3,TransparentPipelines,visibility::Frustum};
-use crate::BlendClass;
+use crate::material_runtime::{Variant,MaterialPass};
 use std::ops::Range;
 struct Packet{mesh:usize,ranges:Range<usize>,distance:f32}
 #[derive(Default)]
 pub(super) struct DrawList{ranges:Vec<Range<u32>>,opaque:Vec<Packet>,transparent:Vec<Packet>,pub merged:usize}
 impl DrawList{
-    pub fn rebuild(&mut self,meshes:&[GpuMesh],frustum:&Frustum,eye:Vec3,visible:impl Fn(&GpuMesh)->bool){
+    pub fn rebuild(&mut self,meshes:&[GpuMesh],frustum:&Frustum,eye:Vec3,visible:&[super::visibility_prep::Decision]){
         self.ranges.clear();self.opaque.clear();self.transparent.clear();self.merged=0;
         for (mesh,m) in meshes.iter().enumerate(){
-            if !visible(m){continue;}
+            if !visible.get(mesh).is_some_and(|d|d.camera){continue;}
             let start=self.ranges.len();
             for range in m.ranges(frustum,Some(eye)){
                 if crate::framegraph::append_range(&mut self.ranges,start,range){self.merged+=1;}
             }
             if self.ranges.len()==start{continue;}
             let p=Packet{mesh,ranges:start..self.ranges.len(),distance:m.center.distance_squared(eye)};
-            if m.transparent{self.transparent.push(p);}else{self.opaque.push(p);}
+            if m.material_plan.participates(MaterialPass::ForwardTransparent){self.transparent.push(p);}else{self.opaque.push(p);}
         }
         self.transparent.sort_unstable_by(|a,b|b.distance.total_cmp(&a.distance).then(a.mesh.cmp(&b.mesh)));
     }
@@ -38,9 +38,9 @@ impl DrawList{
         let mut result=(0,0);let mut current=None;
         for p in &self.transparent{
             let m=&meshes[p.mesh];
-            let class=if m.blend_class==BlendClass::Water&&water.is_none(){BlendClass::Alpha}else{m.blend_class};
+            let class=m.material_plan.variant(water.is_some());
             if current!=Some(class){
-                if let Some((pipeline,group))=water.filter(|_|class==BlendClass::Water){
+                if let Some((pipeline,group))=water.filter(|_|class==Variant::WaterSnapshot){
                     pass.set_pipeline(pipeline);pass.set_bind_group(3,group,&[]);
                 }else{pass.set_pipeline(pipelines.pipeline(class));}
                 pass.set_bind_group(0,camera,&[]);pass.set_bind_group(2,shadow,&[]);

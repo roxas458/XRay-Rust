@@ -150,6 +150,8 @@ mod tests {
 pub mod world;
 pub mod portal;
 pub mod archive;
+pub mod texture_prepare;
+pub mod material_runtime;
 pub mod impostor;
 pub mod normal;
 pub mod pbr;

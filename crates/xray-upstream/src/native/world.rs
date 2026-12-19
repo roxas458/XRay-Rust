@@ -19,7 +19,7 @@ pub struct WorldStats {
 #[derive(Clone,Debug)]
 pub struct Surface {
     pub name:String, pub shader_name:String,pub blend_approximation:bool,pub base:Option<String>, pub mask:Option<String>, pub layers:[Option<String>;4],
-    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub terrain_scale:f32, pub bump:Option<(String,String)>,pub parallax:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
+    pub terrain:bool, pub foliage:bool, pub lightmap:Option<String>, pub terrain_scale:f32, pub bump:Option<(String,String)>,pub parallax:bool,pub bump_from_sampler:bool,pub detail:Option<(String,f32)>,pub clamped:bool,pub shadowless:bool,pub emission:u8, pub mode:u8, pub cutoff:u8,
 }
 pub struct WorldMesh { pub visual_id:u32,pub sectors:Vec<u16>,pub far_indices:Option<Vec<u32>>,pub mesh:PreviewMesh, pub surface:usize, pub light_uv:Vec<Option<[f32;2]>>, pub vertex_light:Vec<(u8,Option<u8>)> }
 pub struct RetailLight{pub position:[f32;3],pub color:[f32;3],pub range:f32,pub direction:[f32;3],pub cone:Option<[f32;2]>,pub attenuation:[f32;3]}
@@ -146,8 +146,15 @@ impl Installation {
                 let lightmap=if terrain{desc.find_sampler("normal","s_lmap").and_then(locate).or_else(||key.1.get(1).filter(|s|is_lmap(s)).and_then(|s|locate(s)))}else{hemi_map};
                 let mask=desc.terrain.as_ref().and_then(|t|locate(&t.mask)).or_else(||if terrain{desc.find_sampler("normal","s_mask").and_then(locate).or_else(||key.1.first().and_then(|name|locate(&format!("{}_mask",name.trim_end_matches(".dds")))))}else{None});
                 let layers=std::array::from_fn(|i|desc.terrain.as_ref().and_then(|t|locate(&t.layers[i].reference)).or_else(||if terrain{desc.find_sampler("normal",["s_dt_r","s_dt_g","s_dt_b","s_dt_a"][i]).and_then(locate)}else{None}));
-                let parallax=desc.bump.as_ref().is_some_and(|b|matches!(b.mode,xrf_material::XrayBumpMode::Parallax));
-                let bump=desc.bump.as_ref().and_then(|b|Some((locate(&b.bump.reference)?,locate(&b.companion.reference)?)));
+                let metadata_bump=desc.bump.as_ref().and_then(|b|distinct_pair(locate(&b.bump.reference)?,locate(&b.companion.reference)?));
+                let has_metadata=metadata_bump.is_some();
+                let parallax=has_metadata&&desc.bump.as_ref().is_some_and(|b|matches!(b.mode,xrf_material::XrayBumpMode::Parallax));
+                let bump=metadata_bump.or_else(||{
+                    let a=desc.find_sampler("normal","s_bump").filter(|s|!s.starts_with('$')).and_then(locate)?;
+                    let b=desc.find_sampler("normal","s_bumpX").filter(|s|!s.starts_with('$')).and_then(locate)?;
+                    distinct_pair(a,b)
+                });
+                let bump_from_sampler=bump.is_some()&&!has_metadata;
                 let detail=desc.detail.as_ref().and_then(|d|{if !d.scale.is_finite()||!(0.1..=128.).contains(&d.scale){return None;}Some((locate(&d.reference)?,d.scale))});
                 let terrain_scale=detail.as_ref().map(|(_,scale)|*scale).or_else(||{
                     if !terrain{return None;}
@@ -159,7 +166,7 @@ impl Installation {
                 let id=surfaces.len();
                 let foliage=mode==1&&foliage_shader(&key.0)&&!desc.is_object_lod;
                 let emission=desc.emission.map_or(0,|e|if e.get_light()>1.{2}else{1});
-                surfaces.push(Surface{name,shader_name:key.0.clone(),blend_approximation,base,mask,layers,terrain,foliage,lightmap,terrain_scale,bump,parallax,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
+                surfaces.push(Surface{name,shader_name:key.0.clone(),blend_approximation,base,mask,layers,terrain,foliage,lightmap,terrain_scale,bump,parallax,bump_from_sampler,detail,mode,cutoff,clamped:desc.is_texture_clamped,shadowless:desc.is_shadowless,emission});
                 cache.insert(key,id);id
             };
             if surfaces[surface].mode==3{stats.invisible+=1;continue;}
@@ -265,6 +272,7 @@ impl Installation {
             let entry=shader_counts.entry(s.shader_name.as_str()).or_default();
             entry.0+=1;entry.1+=usize::from(s.blend_approximation);
         }
+        println!("XRAY_BUMP_BINDINGS: resolved={}; sampler_fallback={}",surfaces.iter().filter(|s|s.bump.is_some()).count(),surfaces.iter().filter(|s|s.bump_from_sampler).count());
         println!("XRAY_SHADER_AUDIT: distinct={}; surfaces={}; approximate_blends={}",shader_counts.len(),surfaces.len(),surfaces.iter().filter(|s|s.blend_approximation).count());
         for (name,(count,approximate)) in shader_counts.into_iter().take(128){
             println!("XRAY_SHADER_FAMILY: name={name:?}; surfaces={count}; approximate_blends={approximate}");
@@ -346,6 +354,15 @@ impl Installation {
     }
 }
 
+fn distinct_pair(a:String,b:String)->Option<(String,String)>{
+    (!a.is_empty()&&!b.is_empty()&&!a.starts_with('$')&&!b.starts_with('$')&&!a.replace('\\',"/").eq_ignore_ascii_case(&b.replace('\\',"/"))).then_some((a,b))
+}
+#[cfg(test)]
+#[test]fn bump_pair_requires_two_distinct_real_bindings(){
+    assert!(distinct_pair("textures\\a.dds".into(),"TEXTURES/a.dds".into()).is_none());
+    assert!(distinct_pair("textures/a.dds".into(),"$rt".into()).is_none());
+    assert!(distinct_pair("textures/a.dds".into(),"textures/b.dds".into()).is_some());
+}
 fn foliage_shader(name:&str)->bool{
     let s=name.replace('\\',"/").to_ascii_lowercase();
     s.split('/').any(|p|p.starts_with("tree")||p.starts_with("flora")||p.starts_with("foliage")||p.starts_with("leaf"))
@@ -363,6 +380,6 @@ impl Installation{
         let scope=XrayTextureScope::shared();
         let desc=xrf_material::XrayMaterialResolver::describe_texture(&self.search,&scope,name);
         let (a,b)=desc.declared_bump_pair()?;
-        Some((scope.locate_texture(&self.search,a)?,scope.locate_texture(&self.search,b)?))
+        distinct_pair(scope.locate_texture(&self.search,a)?,scope.locate_texture(&self.search,b)?)
     }
 }
