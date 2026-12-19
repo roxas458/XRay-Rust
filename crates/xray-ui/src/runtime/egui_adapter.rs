@@ -1,7 +1,7 @@
 //! Optional paint-only adapter for the independent widget runtime.
 //! Feed pointer/keyboard events to Runtime::input in the application, then
 //! paint the current snapshot. This adapter does not read or consume events.
-use super::{Action,Input,Kind,Runtime,Value,assets::gui::Resources};
+use super::{Action,Input,Kind,Runtime,Value,EditCommand,assets::gui::Resources};
 use crate::retail::Rect;
 use egui::{Align2,Color32,FontId,Pos2,Stroke,Vec2};
 
@@ -39,26 +39,30 @@ pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resou
         let clip=egui_rect(d.geometry.clip).intersect(ui.clip_rect());
         if clip.width()<=0.||clip.height()<=0.{continue;}
         let painter=ui.painter().with_clip_rect(clip);
-        let text=if d.geometry.enabled{theme.text}else{theme.disabled};
-        let fill=if d.pressed{theme.active}else{theme.control};
-        let accent=if d.geometry.enabled{theme.accent}else{theme.disabled};
+        let alpha=|c:Color32|{
+            let [r,g,b,a]=c.to_array().map(|v|(v as f32*d.opacity).round() as u8);
+            Color32::from_rgba_premultiplied(r,g,b,a)
+        };
+        let text=alpha(if d.geometry.enabled{theme.text}else{theme.disabled});
+        let fill=alpha(if d.pressed{theme.active}else{theme.control});
+        let accent=alpha(if d.geometry.enabled{theme.accent}else{theme.disabled});
         let family=resources.as_deref().map(|a|a.font(w.font.as_deref())).unwrap_or(egui::FontFamily::Proportional);
         let scale=r.height()/w.rect.h;
         let sizing=|fallback:f32|w.font_size.map_or(fallback,|v|v*scale).clamp(1.,256.);
         let font=FontId::new(sizing((r.height()*0.43).clamp(10.,24.)),family.clone());
         match w.kind{
-            Kind::Panel|Kind::Scroll{..}=>{painter.rect_filled(r,6.,theme.panel);}
+            Kind::Panel|Kind::Scroll{..}=>{painter.rect_filled(r,6.,alpha(theme.panel));}
             Kind::Label=>{painter.text(r.left_center()+Vec2::new(4.,0.),Align2::LEFT_CENTER,&w.caption,font,text);}
             Kind::Button=>{
                 painter.rect_filled(r,5.,fill);
-                painter.rect_stroke(r,5.,Stroke::new(1.,theme.outline));
+                painter.rect_stroke(r,5.,Stroke::new(1.,alpha(theme.outline)));
                 painter.text(r.center(),Align2::CENTER_CENTER,&w.caption,font,text);
             }
             Kind::Checkbox=>{
                 painter.rect_filled(r,5.,fill);
                 let dim=(r.height()*0.55).min(r.width()*0.35);
                 let box_rect=egui::Rect::from_center_size(Pos2::new(r.left()+dim*0.75,r.center().y),Vec2::splat(dim));
-                painter.rect_stroke(box_rect,3.,Stroke::new(1.5,theme.outline));
+                painter.rect_stroke(box_rect,3.,Stroke::new(1.5,alpha(theme.outline)));
                 if w.value==Value::Checked(true){painter.rect_filled(box_rect.shrink(dim*0.2),2.,accent);}
                 painter.text(Pos2::new(r.left()+dim*1.6,r.center().y),Align2::LEFT_CENTER,&w.caption,font,text);
             }
@@ -66,7 +70,7 @@ pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resou
                 let Value::Number(v)=w.value else{continue;};
                 let fraction=((v-min)/(max-min)).clamp(0.,1.);
                 let track=egui::Rect::from_center_size(r.center(),Vec2::new(r.width(),r.height()*0.18));
-                painter.rect_filled(track,3.,theme.outline);
+                painter.rect_filled(track,3.,alpha(theme.outline));
                 fill_fraction(&painter,track,fraction,accent);
                 let x=r.left()+r.width()*fraction;
                 painter.circle_filled(Pos2::new(x,r.center().y),r.height().min(r.width())*0.22,accent);
@@ -76,19 +80,49 @@ pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resou
                 painter.rect_filled(r,4.,fill);
                 for row in runtime.visible_choices(w.id){
                     let row_rect=egui_rect(row.rect);
-                    if row.selected{painter.rect_filled(row_rect,3.,theme.active);}
+                    if row.selected{painter.rect_filled(row_rect,3.,alpha(theme.active));}
                     let row_font=FontId::new(sizing((row_rect.height()*0.48).clamp(10.,24.)),family.clone());
                     let row_clip=row_rect.intersect(clip);
                     if row_clip.width()>0.&&row_clip.height()>0.{
                         painter.with_clip_rect(row_clip).text(row_rect.left_center()+Vec2::new(5.,0.),Align2::LEFT_CENTER,row.label,row_font,text);
                     }
-                    if matches!(w.kind,Kind::Tabs){painter.rect_stroke(row_rect,3.,Stroke::new(1.,theme.outline));}
+                    if matches!(w.kind,Kind::Tabs){painter.rect_stroke(row_rect,3.,Stroke::new(1.,alpha(theme.outline)));}
+                }
+            }
+            Kind::TextField{..}=>{
+                let Some(edit)=w.edit.as_ref()else{continue;};
+                painter.rect_filled(r,5.,fill);
+                painter.rect_stroke(r,5.,Stroke::new(1.,alpha(theme.outline)));
+                let inner=r.shrink(5.);
+                if inner.width()<=0.||inner.height()<=0.{continue;}
+                let painter=painter.with_clip_rect(inner.intersect(clip));
+                let font=FontId::new(sizing((inner.height()*0.72).clamp(10.,24.)),family.clone());
+                let content=edit.text();
+                if content.is_empty()&&!d.focused{
+                    painter.text(inner.left_center(),Align2::LEFT_CENTER,&w.caption,font,alpha(theme.disabled));
+                }else{
+                    let galley=painter.layout_no_wrap(content.to_owned(),font.clone(),text);
+                    let prefix_width=|byte:usize|painter.layout_no_wrap(content[..byte].to_owned(),font.clone(),text).size().x;
+                    let caret=if d.focused{prefix_width(edit.cursor())}else{0.};
+                    let offset=(caret-inner.width()+2.).max(0.);
+                    let start=Pos2::new(inner.left()-offset,inner.center().y-galley.size().y*0.5);
+                    let selected=edit.selection();
+                    if d.focused&&!selected.is_empty(){
+                        let a=start.x+prefix_width(selected.start);let b=start.x+prefix_width(selected.end);
+                        let selection=egui::Rect::from_min_max(Pos2::new(a.min(b),inner.top()),Pos2::new(a.max(b),inner.bottom()));
+                        painter.rect_filled(selection,0.,alpha(theme.active));
+                    }
+                    painter.galley(start,galley,text);
+                    if d.focused{
+                        let x=start.x+caret;
+                        painter.line_segment([Pos2::new(x,inner.top()),Pos2::new(x,inner.bottom())],Stroke::new(1.,accent));
+                    }
                 }
             }
             Kind::Image=>{
                 if let Some((tex,dst,uv))=w.sprite.as_deref().and_then(|id|resources.as_deref_mut()?.sprite(id,d.geometry.rect)){
-                    painter.image(tex,egui_rect(dst),egui::Rect::from_min_max(Pos2::new(uv[0],uv[1]),Pos2::new(uv[2],uv[3])),Color32::WHITE);
-                }else{painter.rect_stroke(r,3.,Stroke::new(1.,theme.outline));}
+                    painter.image(tex,egui_rect(dst),egui::Rect::from_min_max(Pos2::new(uv[0],uv[1]),Pos2::new(uv[2],uv[3])),alpha(Color32::WHITE));
+                }else{painter.rect_stroke(r,3.,Stroke::new(1.,alpha(theme.outline)));}
             }
             Kind::Progress=>{
                 let Value::Number(v)=w.value else{continue;};
@@ -97,7 +131,7 @@ pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resou
                 if !w.caption.is_empty(){painter.text(r.center(),Align2::CENTER_CENTER,&w.caption,font,text);}
             }
         }
-        if d.focused{painter.rect_stroke(r,4.,Stroke::new(2.,theme.accent));}
+        if d.focused{painter.rect_stroke(r,4.,Stroke::new(2.,alpha(theme.accent)));}
     }
 }
 
@@ -106,6 +140,23 @@ pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resou
 /// The host must stop forwarding keyboard events when its UI loses focus.
 pub fn dispatch(runtime:&mut Runtime,event:&egui::Event)->Option<Action>{
     use egui::{Event,Key,PointerButton};
+    let editing=runtime.focus().and_then(|id|runtime.widget(id)).is_some_and(|w|matches!(w.kind,Kind::TextField{..}));
+    if editing{
+        match event{
+            Event::Text(text)|Event::Paste(text)=>return runtime.insert_text(text),
+            Event::Key{key,pressed:true,modifiers,..}=>{
+                let extend=modifiers.shift;
+                let command=match key{
+                    Key::ArrowLeft=>Some(EditCommand::Left{extend}),Key::ArrowRight=>Some(EditCommand::Right{extend}),
+                    Key::Home=>Some(EditCommand::Home{extend}),Key::End=>Some(EditCommand::End{extend}),
+                    Key::Backspace=>Some(EditCommand::Backspace),Key::Delete=>Some(EditCommand::Delete),
+                    Key::A if modifiers.command=>Some(EditCommand::SelectAll),_=>None,
+                };
+                if let Some(command)=command{return runtime.edit_command(command);}
+            }
+            _=>{}
+        }
+    }
     let input=match event{
         Event::PointerMoved(p)=>Input::Move([p.x,p.y]),
         Event::PointerButton{pos,button:PointerButton::Primary,pressed,..}=>{

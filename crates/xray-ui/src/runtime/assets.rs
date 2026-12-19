@@ -41,22 +41,36 @@ impl TextureInfo{
     }
 }
 struct Entry<T>{value:T,info:TextureInfo,bytes:usize,last_use:u64}
-pub struct Cache<T>{entries:BTreeMap<String,Entry<T>>,budget:usize,limit:usize,used:usize,clock:u64}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct CacheStats{pub hits:u64,pub misses:u64,pub evictions:u64,pub inserts:u64,pub bytes:usize,pub entries:usize}
+pub struct Cache<T>{entries:BTreeMap<String,Entry<T>>,budget:usize,limit:usize,used:usize,clock:u64,stats:CacheStats}
 impl<T> Cache<T>{
     pub fn new(byte_budget:usize,entry_limit:usize)->Self{
-        Self{entries:BTreeMap::new(),budget:byte_budget,limit:entry_limit.min(4096),used:0,clock:0}
+        Self{entries:BTreeMap::new(),budget:byte_budget,limit:entry_limit.min(4096),used:0,clock:0,stats:CacheStats::default()}
     }
     pub fn used_bytes(&self)->usize{self.used}
+    pub fn stats(&self)->CacheStats{CacheStats{bytes:self.used,entries:self.entries.len(),..self.stats}}
+    pub fn clear(&mut self){self.entries.clear();self.used=0;}
     pub fn len(&self)->usize{self.entries.len()}
     pub fn is_empty(&self)->bool{self.entries.is_empty()}
     pub fn info(&self,key:&str)->Option<TextureInfo>{self.entries.get(key).map(|e|e.info)}
     pub fn get(&mut self,key:&str)->Option<(&T,TextureInfo)>{
-        let e=self.entries.get_mut(key)?;
+        let Some(e)=self.entries.get_mut(key)else{self.stats.misses=self.stats.misses.saturating_add(1);return None;};
+        self.stats.hits=self.stats.hits.saturating_add(1);
         self.clock=self.clock.saturating_add(1);e.last_use=self.clock;
         Some((&e.value,e.info))
     }
     pub fn remove(&mut self,key:&str)->bool{
         if let Some(e)=self.entries.remove(key){self.used-=e.bytes;true}else{false}
+    }
+    fn evict_one(&mut self)->bool{
+        let Some(victim)=self.entries.iter().min_by_key(|(_,e)|e.last_use).map(|(k,_)|k.clone())else{return false;};
+        self.remove(&victim);
+        self.stats.evictions=self.stats.evictions.saturating_add(1);true
+    }
+    pub fn set_limits(&mut self,byte_budget:usize,entry_limit:usize){
+        self.budget=byte_budget;self.limit=entry_limit.min(4096);
+        while self.used>self.budget||self.entries.len()>self.limit{if !self.evict_one(){break;}}
     }
     /// Validate and evict before creating the new texture. A failed
     /// size validation never disturbs existing entries.
@@ -65,14 +79,18 @@ impl<T> Cache<T>{
         if !valid_id(key)||bytes>self.budget||self.limit==0{return false;}
         self.remove(key);
         while self.used>self.budget-bytes||self.entries.len()>=self.limit{
-            let Some(victim)=self.entries.iter().min_by_key(|(_,e)|e.last_use).map(|(k,_)|k.clone())else{return false;};
-            self.remove(&victim);
+            if !self.evict_one(){return false;}
         }
         true
     }
     pub fn insert(&mut self,key:&str,info:TextureInfo,value:T)->bool{
         if !self.prepare(key,info){return false;}
+        self.store_prepared(key,info,value)
+    }
+    fn store_prepared(&mut self,key:&str,info:TextureInfo,value:T)->bool{
         let Some(bytes)=info.bytes()else{return false;};
+        if self.entries.contains_key(key)||self.entries.len()>=self.limit||bytes>self.budget.saturating_sub(self.used){return false;}
+        self.stats.inserts=self.stats.inserts.saturating_add(1);
         self.clock=self.clock.saturating_add(1);self.used+=bytes;
         self.entries.insert(key.to_owned(),Entry{value,info,bytes,last_use:self.clock});true
     }
@@ -85,17 +103,25 @@ pub mod gui{
     pub struct Resources{
         pub atlas:Atlas,
         textures:Cache<TextureHandle>,
-        fonts:BTreeMap<String,FontFamily>,
+        fonts:BTreeMap<String,FontFamily>,max_side:u32,
     }
     impl Resources{
         pub fn new(byte_budget:usize,entry_limit:usize)->Self{
             let mut fonts=BTreeMap::new();
             fonts.insert("proportional".into(),FontFamily::Proportional);
             fonts.insert("monospace".into(),FontFamily::Monospace);
-            Self{atlas:Atlas::default(),textures:Cache::new(byte_budget,entry_limit),fonts}
+            Self{atlas:Atlas::default(),textures:Cache::new(byte_budget,entry_limit),fonts,max_side:8192}
         }
         pub fn used_bytes(&self)->usize{self.textures.used_bytes()}
         pub fn texture_count(&self)->usize{self.textures.len()}
+        pub fn stats(&self)->CacheStats{self.textures.stats()}
+        pub fn set_budget(&mut self,bytes:usize,entries:usize){self.textures.set_limits(bytes,entries);}
+        pub fn clear_textures(&mut self){self.textures.clear();}
+        pub fn set_device_limit(&mut self,max_side:u32){
+            self.max_side=max_side.min(8192);
+            let too_large=self.textures.entries.iter().filter(|(_,e)|e.info.size.iter().any(|v|*v>self.max_side)).map(|(k,_)|k.clone()).collect::<Vec<_>>();
+            for k in too_large{self.textures.remove(&k);}
+        }
         /// Name a family already registered with the egui context. Font
         /// installation remains a host operation to avoid rebuilding atlases.
         pub fn font_alias(&mut self,id:&str,family:FontFamily)->bool{
@@ -108,13 +134,13 @@ pub mod gui{
         /// Revision belongs to the caller. Reusing the same revision and size
         /// intentionally reuses the upload. A changed image requires a new revision.
         pub fn upload(&mut self,ctx:&Context,key:&str,info:TextureInfo,rgba:&[u8])->bool{
-            if info.bytes()!=Some(rgba.len()){return false;}
+            if info.size.iter().any(|v|*v>self.max_side)||info.bytes()!=Some(rgba.len()){return false;}
             if self.textures.info(key)==Some(info){self.textures.get(key);return true;}
             if !self.textures.prepare(key,info){return false;}
             let [w,h]=info.size;
             let image=ColorImage::from_rgba_unmultiplied([w as usize,h as usize],rgba);
             let tex=ctx.load_texture(key,image,TextureOptions::LINEAR);
-            self.textures.insert(key,info,tex)
+            self.textures.store_prepared(key,info,tex)
         }
         pub fn sprite(&mut self,id:&str,rect:Rect)->Option<(TextureId,Rect,[f32;4])>{
             let sprite=self.atlas.get(id)?;
@@ -155,5 +181,18 @@ mod tests{
     #[test]fn invalid_dimensions(){
         assert_eq!(TextureInfo{size:[0,1],revision:0}.bytes(),None);
         assert_eq!(TextureInfo{size:[u32::MAX,1],revision:0}.bytes(),None);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests{
+    use super::*;
+    #[test]fn resizing_budget_evicts_lru_and_preserves_counters(){
+        let mut c=Cache::new(48,3);let i=TextureInfo{size:[2,2],revision:0};
+        c.insert("a",i,());c.insert("b",i,());c.insert("c",i,());
+        c.get("a");assert!(c.get("missing").is_none());
+        c.set_limits(16,3);assert_eq!(c.len(),1);assert!(c.info("a").is_some());
+        assert_eq!(c.stats(),CacheStats{hits:1,misses:1,evictions:2,inserts:3,bytes:16,entries:1});
+        c.clear();assert_eq!(c.stats().bytes,0);assert_eq!(c.stats().evictions,2);
     }
 }

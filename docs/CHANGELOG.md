@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.91.0 — Advanced UI Integration & Runtime Stability
+
+- Extend independent UI runtime with time-driven opacity/translation and inherited alpha, bounded UTF-8 single-line text editing, stable keyed list selection, press/release identity validation, typed text/key Lua events and bounded FIFO dispatch, dynamic texture budget/device limits and cache diagnostics. Connect an opt-in, read-only generic inspector to the renderer frame loop using live viewport and frame interval plus a cached RGBA8 image estimate. Add 13 regression tests and update the asset-free example. Existing game screens are unchanged; no build or test execution. [Architecture and manual validation](ui-0910.md).
+
 ## 0.90.0 — UI Runtime Integration & Rendering Optimization
 
 - Add virtualized lists, tab strips, nested clipped scroll containers and independent sprite widgets. Bind tab panels and checked, numeric and language settings to the existing validated settings model. Add a bounded typed Lua UI event handler, reusable layout scratch buffers, constant-time modal subtree membership, named font aliases and an RGBA8-budgeted LRU texture cache. Update the asset-free integration example and add 14 regression tests. Existing game screens have not migrated; no build or test execution. [Architecture and manual validation](ui-0900.md).

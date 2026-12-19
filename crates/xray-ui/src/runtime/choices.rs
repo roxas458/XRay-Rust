@@ -8,7 +8,7 @@ pub(super) fn valid_items(kind:Kind,items:&[String])->bool{
         items.iter().map(|s|s.len()).sum::<usize>()<=MAX_CHOICE_BYTES
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub struct ChoiceRow<'a>{pub index:usize,pub label:&'a str,pub rect:Rect,pub selected:bool}
+pub struct ChoiceRow<'a>{pub index:usize,pub key:Option<u64>,pub label:&'a str,pub rect:Rect,pub selected:bool}
 
 impl Runtime{
     /// Replace the data as one transaction. When identities are unavailable,
@@ -16,7 +16,7 @@ impl Runtime{
     pub fn set_items(&mut self,id:WidgetId,items:Vec<String>)->bool{
         let Some(w)=self.widget(id)else{return false;};
         if !valid_items(w.kind,&items){return false;}
-        if w.items==items{return true;}
+        if w.items==items&&w.keys.is_none(){return true;}
         let other_bytes=self.layout.widgets.iter().filter(|w|w.id!=id)
             .flat_map(|w|w.items.iter()).map(|s|s.len()).sum::<usize>();
         let other_count=self.layout.widgets.iter().filter(|w|w.id!=id).map(|w|w.items.len()).sum::<usize>();
@@ -24,9 +24,30 @@ impl Runtime{
             other_count.saturating_add(items.len())>16384{return false;}
         let w=&mut self.layout.widgets[id.0];
         w.value=Value::Index(if w.kind==Kind::Tabs&&!items.is_empty(){Some(0)}else{None});
-        w.items=items;w.scroll=0.;
-        if self.capture==Some(id){self.capture=None;}
+        w.items=items;w.keys=None;w.scroll=0.;
+        if self.capture==Some(id){self.cancel_capture();}
         true
+    }
+    /// Replace list data while retaining the selected item by stable host ID.
+    /// No row key is interpreted as a game object or script command.
+    pub fn set_keyed_items(&mut self,id:WidgetId,items:Vec<(u64,String)>)->bool{
+        let Some(w)=self.widget(id)else{return false;};
+        if !matches!(w.kind,Kind::List{..})||items.len()>MAX_CHOICES{return false;}
+        let mut seen=std::collections::BTreeSet::new();
+        if items.iter().any(|(key,_)|!seen.insert(*key)){return false;}
+        let (keys,labels):(Vec<_>,Vec<_>)=items.into_iter().unzip();
+        if w.keys.as_ref()==Some(&keys)&&w.items==labels{return true;}
+        let selected=self.selected_key(id);
+        if !self.set_items(id,labels){return false;}
+        let index=selected.and_then(|key|keys.iter().position(|v|*v==key));
+        self.layout.widgets[id.0].keys=Some(keys);
+        self.layout.widgets[id.0].scroll=0.;
+        if self.capture==Some(id){self.cancel_capture();}
+        self.set_value(id,Value::Index(index))
+    }
+    pub fn selected_key(&self,id:WidgetId)->Option<u64>{
+        let w=self.widget(id)?;let Value::Index(Some(index))=w.value else{return None;};
+        w.keys.as_ref()?.get(index).copied()
     }
     fn max_scroll(&self,id:WidgetId)->Option<f32>{
         let w=self.widget(id)?;
@@ -52,14 +73,14 @@ impl Runtime{
         if !delta.is_finite()||delta==0.||!position.iter().all(|v|v.is_finite()){return;}
         // Bubble from the deepest visible scrolling widget to its ancestors.
         let candidate=self.layout.widgets.iter().rev().find(|w|
-            self.in_modal(w.id)&&self.geometry(w.id).is_some_and(|g|contains(g.clip,position)));
+            self.in_modal(w.id)&&self.effective_opacity(w.id)>0.001&&self.geometry(w.id).is_some_and(|g|contains(g.clip,position)));
         let mut at=candidate.map(|w|w.id);
         while let Some(id)=at{
             let Some(w)=self.widget(id)else{break;};
             at=w.parent;
             if !self.in_modal(id){break;}
             let Some(g)=self.geometry(id)else{continue;};
-            if !g.enabled{continue;}
+            if !g.enabled||self.effective_opacity(id)<=0.001{continue;}
             if let Some(max)=self.max_scroll(id){
                 let next=(w.scroll-delta/(g.rect.h/w.rect.h)).clamp(0.,max);
                 if next!=w.scroll{self.set_scroll(id,next);break;}
@@ -90,7 +111,7 @@ impl Runtime{
             _=>return None,
         };
         intersect(rect,g.clip)?;
-        Some(ChoiceRow{index,label,rect,selected:w.value==Value::Index(Some(index))})
+        Some(ChoiceRow{index,key:w.keys.as_ref().and_then(|keys|keys.get(index).copied()),label,rect,selected:w.value==Value::Index(Some(index))})
     }
     /// Iterate only rows intersecting the clipped viewport. No row vector or
     /// per-row widget tree is allocated.
@@ -182,5 +203,37 @@ mod tests{
         let p=r.id("p").unwrap();let l=r.id("l").unwrap();
         let rev=r.geometry_revision();r.set_caption(l,"new");r.set_visible(p,true);assert_eq!(r.geometry_revision(),rev);
         assert!(r.set_visibility(&[(p,false),(l,false)]));assert_eq!(r.geometry_revision(),rev+1);
+    }
+}
+
+#[cfg(test)]
+mod keyed_tests{
+    use super::*;
+    use crate::runtime::{Layout,ScaleMode};
+    #[test]fn stable_selection_follows_key_and_duplicate_update_is_atomic(){
+        let mut r=Runtime::new(Layout::parse(r#"<ui width="100" height="100"><list id="l" width="100" height="100"/></ui>"#).unwrap(),Rect{x:0.,y:0.,w:100.,h:100.},ScaleMode::Fit);
+        let id=r.id("l").unwrap();
+        assert!(r.set_keyed_items(id,vec![(11,"first".into()),(22,"second".into())]));
+        r.set_value(id,Value::Index(Some(1)));assert_eq!(r.selected_key(id),Some(22));
+        assert!(r.set_keyed_items(id,vec![(22,"renamed".into()),(11,"first".into())]));
+        assert_eq!(r.widget(id).unwrap().value,Value::Index(Some(0)));
+        assert_eq!(r.visible_choices(id).next().unwrap().key,Some(22));
+        assert!(!r.set_keyed_items(id,vec![(22,"bad".into()),(22,"duplicate".into())]));
+        assert_eq!(r.selected_key(id),Some(22));
+        assert!(r.set_keyed_items(id,vec![(11,"first".into())]));assert_eq!(r.selected_key(id),None);
+    }
+}
+
+#[cfg(test)]
+mod capture_tests{
+    use super::*;
+    use crate::runtime::{Input,Layout,ScaleMode};
+    #[test]fn scrolling_between_press_and_release_does_not_select_another_row(){
+        let mut r=Runtime::new(Layout::parse(r#"<ui width="100" height="100"><list id="l" width="100" height="20" row_height="10"><item text="A"/><item text="B"/><item text="C"/></list></ui>"#).unwrap(),Rect{x:0.,y:0.,w:100.,h:100.},ScaleMode::Fit);
+        let id=r.id("l").unwrap();
+        r.input(Input::Press([5.,5.]));
+        r.input(Input::Scroll{position:[5.,5.],delta:-10.});
+        assert_eq!(r.input(Input::Release([5.,5.])),None);
+        assert_eq!(r.widget(id).unwrap().value,Value::Index(None));
     }
 }

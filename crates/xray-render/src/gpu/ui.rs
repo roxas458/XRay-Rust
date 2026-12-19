@@ -13,6 +13,8 @@ pub struct UiConfig{
 pub(super) struct GameUi{
     pub panels:Panels,config:UiConfig,context:egui::Context,input:egui_winit::State,renderer:egui_wgpu::Renderer,
     retail:Option<xray_ui::retail_gui::Skin>,bg:Option<egui::TextureHandle>,current:Option<String>,active_dialog:Option<Dialog>,speaker:Option<u32>,dialogue_history:Vec<String>,finished:bool,pub quit:bool,save_labels:Vec<Option<String>>,menu_audio:Option<MenuAudio>,startup:Option<StartRequest>,menu_output:Option<xray_audio::playback::Audio>,menu_audio_attempted:bool,pub(super) capture_slot:Option<usize>,notices:std::collections::VecDeque<(std::time::Instant,String)>,task_states:BTreeMap<String,xray_script::TaskState>,last_screen:xray_ui::panels::Screen,
+    diagnostics:Option<xray_ui::runtime::diagnostics::Inspector>,
+    diagnostic_image_stats:(usize,u64),
 }
 pub(super) struct StartRequest{pub slot:Option<usize>,pub difficulty:u8}
 struct MenuAudio{bank:xray_audio::Bank,music:Option<String>,click:Option<String>,effects:BTreeMap<String,String>}
@@ -47,7 +49,17 @@ impl GameUi{
         let mut panels=Panels::default();panels.graphics=xray_ui::preferences::Graphics::from_environment();
         match xray_ui::preferences::read(&config.path){Ok(p)=>{panels.settings=p.settings;panels.graphics=p.graphics;},Err(e)=>{if xray_ui::preferences::path(&config.path).exists(){eprintln!("XRAY_UI_PREFS: {e}");panels.status=format!("Settings profile unavailable: {e}");}}}
         for slot in 0..xray_ui::slots::SLOTS{if save_labels[slot].is_some(){if let Some(b)=xray_ui::slots::thumbnail(&config.path,slot){panels.thumbnails.insert(slot,context.load_texture(format!("save thumbnail {slot}"),egui::ColorImage::from_rgba_unmultiplied([128,128],&b),egui::TextureOptions::LINEAR));}}}
-        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default(),task_states:BTreeMap::new(),last_screen:xray_ui::panels::Screen::Main}
+        let diagnostics=if std::env::var("XRAY_UI_DIAGNOSTICS").as_deref()==Ok("1"){
+            match xray_ui::runtime::diagnostics::Inspector::new(){
+                Ok(inspector)=>Some(inspector),Err(e)=>{eprintln!("XRAY_UI_DIAGNOSTICS: {e}");None}
+            }
+        }else{None};
+        let diagnostic_image_stats=if diagnostics.is_some(){
+            retail.as_ref().map_or((0,0u64),|skin|{
+                (skin.images.len(),skin.images.values().fold(0u64,|sum,(_,w,h)|sum.saturating_add(u64::from(*w).saturating_mul(u64::from(*h)).saturating_mul(4))))
+            })
+        }else{(0,0)};
+        Self{panels,config,context,input,renderer:egui_wgpu::Renderer::new(device,format,None,1),retail,bg,current:None,active_dialog:None,speaker:None,dialogue_history:vec![],finished:false,quit:false,save_labels,menu_audio,startup:None,menu_output:None,menu_audio_attempted:false,capture_slot:None,notices:Default::default(),task_states:BTreeMap::new(),last_screen:xray_ui::panels::Screen::Main,diagnostics,diagnostic_image_stats}
     }
     pub(super) fn has_preferences(&self)->bool{xray_ui::preferences::read(&self.config.path).is_ok()}
     pub(super) fn wants_keyboard(&self)->bool{self.context.wants_keyboard_input()}
@@ -243,9 +255,18 @@ impl GameUi{
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let before=self.panels.screen;
         if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause|xray_ui::panels::Screen::Difficulty|xray_ui::panels::Screen::Settings|xray_ui::panels::Screen::Load|xray_ui::panels::Screen::Save){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
+        let diagnostics_metrics=self.diagnostics.as_ref().map(|_|{
+            let size=window.inner_size();
+            let (texture_count,rgba_payload_bytes)=self.diagnostic_image_stats;
+            xray_ui::runtime::diagnostics::Metrics{viewport:[size.width,size.height],texture_count,rgba_payload_bytes}
+        });
         let out=self.context.run(raw,|ctx|{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
             if self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Inventory{if let Some(skin)=&self.retail{skin.cursor(ctx);}}
+            if let (Some(inspector),Some(metrics))=(&mut self.diagnostics,diagnostics_metrics){
+                let dt=ctx.input(|i|i.stable_dt);
+                inspector.show(ctx,metrics,dt);
+            }
         });
         self.panels.finish_transition(before);
         if s.player.is_none()&&self.panels.screen==xray_ui::panels::Screen::Game{

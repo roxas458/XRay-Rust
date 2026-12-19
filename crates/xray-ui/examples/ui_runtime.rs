@@ -1,6 +1,6 @@
 //! Asset-independent settings and tab integration example.
 use xray_ui::{Settings,retail::Rect,runtime::{Action,Input,Layout,Runtime,ScaleMode,Value,bindings::{SettingsBinding,TabGroup,script_event}}};
-use xray_script::ui_events::Handler;
+use xray_script::ui_events::{Handler,EventQueue};
 fn main()->Result<(),String>{
     let layout=Layout::parse(r#"<ui width="640" height="360">
         <tabs id="tabs" x="80" y="12" width="480" height="36"><item text="Preferences"/><item text="Diagnostics"/></tabs>
@@ -12,7 +12,8 @@ fn main()->Result<(),String>{
             <button id="apply" x="300" y="236" width="140" height="40" text="Apply"/>
         </panel>
         <panel id="diagnostics" x="80" y="48" width="480" height="300">
-            <list id="events" x="24" y="12" width="430" height="260" row_height="24"/>
+            <text_field id="note" x="24" y="12" width="430" height="32" max_chars="64" text="Diagnostic note"/>
+            <list id="events" x="24" y="54" width="430" height="218" row_height="24"/>
         </panel>
     </ui>"#)?;
     let mut runtime=Runtime::new(layout,Rect{x:0.,y:0.,w:1280.,h:720.},ScaleMode::Fit);
@@ -21,7 +22,7 @@ fn main()->Result<(),String>{
     let tabs=TabGroup::new(&runtime,tab,vec![prefs,diagnostics])?;
     let binding=SettingsBinding::new(&runtime)?;
     let mut settings=Settings::default();binding.refresh(&mut runtime,&settings)?;
-    assert!(runtime.set_items(events,(0..1000).map(|i|format!("Diagnostic event {i}")).collect()));
+    assert!(runtime.set_keyed_items(events,(0..1000).map(|i|(i,format!("Diagnostic event {i}"))).collect()));
     assert!(tabs.sync(&mut runtime));
     let handler=Handler::new("local event=...; return event.kind=='activated' and event.id=='apply'")?;
     assert!(runtime.set_value(volume,Value::Number(0.5)));
@@ -35,7 +36,13 @@ fn main()->Result<(),String>{
     runtime.input(Input::Press([900.,50.]));
     let action=runtime.input(Input::Release([900.,50.])).ok_or("missing tab action")?;
     assert!(tabs.handle(&mut runtime,action));
-    runtime.input(Input::Scroll{position:[300.,200.],delta:-80.});
+    runtime.input(Input::Press([300.,150.]));runtime.input(Input::Release([300.,150.]));
+    let action=runtime.insert_text("GPU").ok_or("missing text action")?;
+    let mut queue=EventQueue::new(8);
+    queue.push(script_event(&runtime,action).ok_or("missing text event")?)?;
+    let text_handler=Handler::new("local e=...; return e.value_type=='text' and e.value=='GPU'")?;
+    assert_eq!(queue.dispatch(&text_handler,1)[0].1,Ok(true));
+    runtime.input(Input::Scroll{position:[300.,260.],delta:-80.});
     println!("Applied volume: {}; visible diagnostic rows: {}",settings.volume,runtime.visible_choices(events).count());
     Ok(())
 }

@@ -6,14 +6,15 @@ use xray_script::ui_events::{UiEvent,UiValue};
 
 /// Convert an action to an owned, typed event for optional script handlers.
 pub fn script_event(runtime:&Runtime,action:Action)->Option<UiEvent>{
-    let id=match action{Action::Activated(id)|Action::Changed(id,_)=>id};
+    let id=match action{Action::Activated(id)|Action::Changed(id,_)|Action::TextChanged(id)=>id};
     let name=runtime.widget(id)?.name.clone();
     Some(match action{
         Action::Activated(_)=>UiEvent::Activated{name},
+        Action::TextChanged(id)=>UiEvent::Changed{name,value:UiValue::Text(runtime.text(id)?.to_owned())},
         Action::Changed(_,value)=>UiEvent::Changed{name,value:match value{
             Value::None=>UiValue::None,Value::Checked(v)=>UiValue::Bool(v),
             Value::Number(v)=>UiValue::Number(v),
-            Value::Index(v)=>UiValue::Index(v.and_then(|i|u32::try_from(i).ok())),
+            Value::Index(v)=>runtime.selected_key(id).map(UiValue::Key).unwrap_or_else(||UiValue::Index(v.and_then(|i|u32::try_from(i).ok()))),
         }},
     })
 }
@@ -106,5 +107,19 @@ mod tests{
         assert!(binding.handle(&r,Action::Changed(volume,Value::Number(0.5))).unwrap().is_none());
         assert_eq!(original.volume,0.65);
         assert_eq!(binding.handle(&r,Action::Activated(apply)).unwrap().unwrap().volume,0.5);
+    }
+}
+
+#[cfg(test)]
+mod event_snapshot_tests{
+    use super::*;
+    use crate::{retail::Rect,runtime::{Input,Layout,ScaleMode}};
+    #[test]fn queued_text_event_owns_snapshot(){
+        let mut r=Runtime::new(Layout::parse(r#"<ui width="100" height="100"><text_field id="note" width="100" height="24"/></ui>"#).unwrap(),Rect{x:0.,y:0.,w:100.,h:100.},ScaleMode::Fit);
+        let id=r.id("note").unwrap();
+        r.input(Input::Press([5.,5.]));let action=r.insert_text("first").unwrap();
+        let event=script_event(&r,action).unwrap();
+        r.set_text(id,"second");
+        assert_eq!(event,UiEvent::Changed{name:"note".into(),value:UiValue::Text("first".into())});
     }
 }
