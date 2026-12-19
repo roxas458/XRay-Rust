@@ -102,7 +102,9 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     println!("XRAY_UI_STAGE: video_discovery");
     let mut videos=BTreeMap::new();
     // Match video by the same texture reference in an authored menu picture.
-    let candidates=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|{
+    let candidates=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_"))
+        .flat_map(|l|l.pictures.iter().map(move |p|(!l.source.contains("ui_mm_main"),p)))
+        .filter_map(|(secondary,p)|{
         let mut path=catalog.sprite(&p.reference,p.crop).map(|s|s.texture).unwrap_or_else(||{
             let path=norm(&p.reference);
             if path.starts_with("textures\\"){path}else{format!("textures\\{path}")}
@@ -110,12 +112,14 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
         if path.ends_with(".dds"){path.truncate(path.len()-4);}
         if !path.ends_with(".ogm"){path.push_str(".ogm");}
         let actual=index.exact(&path)?;
-        Some((p.reference.clone(),actual.to_owned()))
+        Some(((secondary,p.reference.clone()),actual.to_owned()))
     }).collect::<BTreeMap<_,_>>();
     let disabled=std::env::var("XRAY_DISABLE_MENU_VIDEO").as_deref()==Ok("1");
     if disabled{println!("XRAY_MENU_VIDEO: disabled by XRAY_DISABLE_MENU_VIDEO");}
     let mut video_bytes=0usize;
-    for (picture,path) in candidates.into_iter().filter(|_|!disabled).take(4){
+    for ((_,picture),path) in candidates.into_iter().filter(|_|!disabled){
+        if videos.len()>=4{break;}
+        if videos.contains_key(&picture){continue;}
         println!("XRAY_UI_STAGE: video_open; {path}");
         let Ok(bytes)=install.read(&path,32*1024*1024)else{continue;};
         if video_bytes.saturating_add(bytes.len())>32*1024*1024{continue;}

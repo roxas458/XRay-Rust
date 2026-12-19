@@ -1,5 +1,5 @@
 use crate::{Language,Settings};
-use egui::{Color32,RichText};
+use egui::Color32;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Screen{Main,Game,Pause,Inventory,Dialogue,Settings,Pda,Save,Load,Difficulty,Loading}
 #[derive(Clone,Debug)]
@@ -31,9 +31,40 @@ impl Panels{
     pub fn show(&mut self,ctx:&egui::Context,m:&Model,background:Option<&egui::TextureHandle>,retail:Option<&crate::retail_gui::Skin>,strings:&std::collections::BTreeMap<String,String>)->Vec<Action>{
         if matches!(self.screen,Screen::Main|Screen::Pause|Screen::Difficulty){if let Some(actions)=retail.and_then(|r|r.menu(ctx,self,m,strings)){return actions;}}
         if matches!(self.screen,Screen::Settings|Screen::Save|Screen::Load){if let Some(actions)=retail.and_then(|r|r.dialog(ctx,self,m,strings)){return actions;}}
-        if self.screen==Screen::Inventory{return crate::inventory_ui::inventory(ctx,self,m,retail);}
+        if self.screen==Screen::Inventory{
+            if self.partner.is_none() && self.trade_pending.is_none() && self.script_pending.is_none()
+                && self.inventory_query.is_empty() && m.total_rows<=m.rows.len() {
+                if let Some(actions)=retail.and_then(|r|r.inventory_dialog(ctx,self,m,strings)){return actions;}
+            }
+            return crate::inventory_ui::inventory(ctx,self,m,retail);
+        }
         if matches!(self.screen,Screen::Pda|Screen::Dialogue){if let Some(actions)=retail.and_then(|r|r.story_dialog(ctx,self,m,strings)){return actions;}}
         let mut a=Vec::new();let lang=self.settings.language;let tr=|en,ru|lang.text(en,ru);
+        if self.screen==Screen::Main{
+            // The six rows are measured in the supplied 1920x1080 capture.
+            // Keep the game navigable even if a mod omits the menu page.
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
+                let screen=ui.max_rect();
+                let scale=(screen.width()/1920.).min(screen.height()/1080.);
+                let origin=screen.center()-egui::vec2(960.,540.)*scale;
+                let rect=|x,y,w,h|egui::Rect::from_min_size(origin+egui::vec2(x,y)*scale,egui::vec2(w,h)*scale);
+                if let Some(bg)=background{
+                    ui.painter().image(bg.id(),rect(0.,0.,1920.,1080.),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::WHITE);
+                }
+                if let Some(skin)=retail{skin.backgrounds(ui,"ui_mm_main",screen);}
+                ui.painter().rect_filled(rect(275.,399.,390.,583.),0.,Color32::from_black_alpha(148));
+                for (i,label) in [tr("New game","Новая игра"),tr("Load game","Загрузить игру"),tr("Multiplayer","Сетевая игра"),tr("Options","Опции"),tr("Credits","Титры"),tr("Exit to Windows","Выйти в Windows")].into_iter().enumerate(){
+                    let r=rect(275.,460.+52.*i as f32,390.,44.);
+                    let enabled=matches!(i,0|3|5)||i==1&&m.save_labels.iter().any(Option::is_some);
+                    let hit=ui.interact(r,ui.id().with(("main_row",i)),egui::Sense::click());
+                    if enabled&&(hit.hovered()||hit.has_focus()){ui.painter().rect_filled(r,0.,Color32::from_white_alpha(48));}
+                    ui.painter().text(r.center(),egui::Align2::CENTER_CENTER,label,egui::FontId::proportional((26.*scale).max(10.)),if enabled{Color32::WHITE}else{Color32::GRAY});
+                    if enabled&&hit.clicked(){match i{0=>self.open_difficulty(),1=>self.open_save(true),3=>self.open_settings(),5=>a.push(Action::Quit),_=>{}}}
+                }
+                if !self.status.is_empty(){ui.painter().text(screen.left_bottom(),egui::Align2::LEFT_BOTTOM,&self.status,egui::FontId::proportional(14.),Color32::WHITE);}
+            });
+            return a;
+        }
         if self.screen==Screen::Loading{
             egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
                 if let Some(skin)=retail{
@@ -53,14 +84,7 @@ impl Panels{
             return a;
         }
         egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgba_unmultiplied(17,21,19,238)).inner_margin(28.)).show(ctx,|ui|{
-            if self.screen==Screen::Main{if let Some(bg)=background{
-                ui.painter().image(bg.id(),ui.max_rect(),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),Color32::from_white_alpha(90));
-            }}
             if let Some(skin)=retail{skin.panel_art(ui,self.screen,ui.max_rect());}
-            ui.add_space(12.);
-            ui.label(RichText::new("X R A Y  /  R U S T").size(36.).strong().color(Color32::from_rgb(204,208,174)));
-            ui.label(RichText::new(format!("{}  •  {}",tr("ENGINE PREVIEW","ПРОТОТИП ДВИЖКА"),env!("CARGO_PKG_VERSION"))).color(Color32::GRAY));
-            ui.separator();ui.add_space(16.);
             match self.screen{
                 Screen::Main|Screen::Pause=>{
                     let main=self.screen==Screen::Main;
@@ -68,11 +92,11 @@ impl Panels{
                     ui.set_max_width(320.);
                     ui.spacing_mut().button_padding=egui::vec2(18.,9.);
                     ui.spacing_mut().item_spacing.y=7.;
-                    if ui.add_sized([240.,36.],egui::Button::new(if main{tr("New game (preview)","Новая игра (прототип)")}else{tr("Resume","Продолжить")})).clicked(){if main{self.open_difficulty();}else{self.screen=Screen::Game;}}
+                    if ui.add_sized([240.,36.],egui::Button::new(if main{tr("New game","Новая игра")}else{tr("Resume","Продолжить")})).clicked(){if main{self.open_difficulty();}else{self.screen=Screen::Game;}}
                     if !main&&ui.button(tr("Save game","Сохранить игру")).clicked(){self.open_save(false);}
                     if ui.button(tr("Load save","Загрузить сохранение")).clicked(){self.open_save(true);}
                     if !main&&ui.button(tr("Inventory","Инвентарь")).clicked(){self.screen=Screen::Inventory;}
-                    if !main&&ui.add_enabled(m.can_talk,egui::Button::new(tr("Dialogue preview","Диалог (прототип)"))).clicked(){self.screen=Screen::Dialogue;a.push(Action::StartDialogue);}
+                    if !main&&ui.add_enabled(m.can_talk,egui::Button::new(tr("Dialogue","Диалог"))).clicked(){self.screen=Screen::Dialogue;a.push(Action::StartDialogue);}
                     if ui.button(tr("Settings","Настройки")).clicked(){self.open_settings();}
                     if ui.button(tr("Exit","Выход")).clicked(){a.push(Action::Quit);}
                 },

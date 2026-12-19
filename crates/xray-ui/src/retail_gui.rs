@@ -378,7 +378,7 @@ impl Skin{
         let (page,entries)=layout.page(main,difficulty,has_save,m.health<=0.)?;
         let controls=entries.iter().map(|e|(e,if difficulty{difficulty_kind(&e.name)}else{kind(&e.name)})).collect::<Vec<_>>();
         let has_art=layout.pictures.iter().any(|p|!layout.moving_art(p)&&self.picture(p).is_some());
-        if controls.is_empty()||!has_art{return None;}
+        if !has_art||!controls.iter().any(|(_,k)|matches!(k,Some("new"|"resume"|"novice"|"load"|"quit"|"back"))){return None;}
         let enabled=|k:Option<&str>|match k{
             Some("resume"|"save")=>!main&&!difficulty,
             Some("new")=>main,
@@ -422,7 +422,9 @@ impl Skin{
                 let rect=responses[i].0;
                 let anchor=layout.pictures.iter().find(|pic|pic.name.eq_ignore_ascii_case("magnifire")||pic.name.eq_ignore_ascii_case("magnifier")).or_else(||layout.pictures.iter().find(|pic|layout.moving_art(pic)));
                 if let Some(anchor)=anchor{
-                    let target=rect.center().y-place(canvas,anchor.rect).center().y;
+                    let base=place(canvas,anchor.rect);
+                    let target=layout.selector_offset.map(|dy|rect.top()-base.top()+dy*canvas.height()/768.)
+                        .unwrap_or_else(||rect.center().y-base.center().y);
                     let dy=ctx.animate_value_with_time(egui::Id::new(("retail_selector",page)),target,0.16);
                     for pic in layout.pictures.iter().filter(|pic|layout.moving_art(pic)){
                         if let Some((tex,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){
@@ -434,7 +436,7 @@ impl Skin{
             for (index,((entry,k),(rect,response))) in controls.iter().zip(responses).enumerate(){
                 let k=k.unwrap_or("");
                 let fallback=match k{
-                    "novice"=>tr("Novice","Новичок"),"stalker"=>tr("Stalker","Сталкер"),"veteran"=>tr("Veteran","Ветеран"),"master"=>tr("Master","Мастер"),"back"=>tr("Back","Назад"),"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"lastsave"=>tr("Last save","Последнее сохранение"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit","Выход"),"credits"=>tr("Credits","Авторы"),"network"=>tr("Multiplayer","Сетевая игра"),"disconnect"=>tr("Exit to menu","Выйти в меню"),"logout"=>tr("Log out","Выйти"),"inventory"=>tr("Inventory","Инвентарь"),"dialogue"=>tr("Dialogue","Диалог"),_=>entry.caption.as_str(),
+                    "novice"=>tr("Novice","Новичок"),"stalker"=>tr("Stalker","Сталкер"),"veteran"=>tr("Veteran","Ветеран"),"master"=>tr("Master","Мастер"),"back"=>tr("Back","Назад"),"new"=>tr("New game","Новая игра"),"resume"=>tr("Return to game","Вернуться в игру"),"load"=>tr("Load game","Загрузить игру"),"lastsave"=>tr("Last save","Последнее сохранение"),"save"=>tr("Save game","Сохранить игру"),"settings"=>tr("Options","Опции"),"quit"=>tr("Exit to Windows","Выйти в Windows"),"credits"=>tr("Credits","Титры"),"network"=>tr("Multiplayer","Сетевая игра"),"disconnect"=>tr("Exit to menu","Выйти в меню"),"logout"=>tr("Log out","Выйти"),"inventory"=>tr("Inventory","Инвентарь"),"dialogue"=>tr("Dialogue","Диалог"),_=>entry.caption.as_str(),
                 };
                 let caption=strings.get(&entry.caption).map(String::as_str).filter(|s|!s.trim().is_empty()).unwrap_or(fallback);
                 let active=enabled(controls[index].1);
@@ -463,7 +465,7 @@ impl Skin{
         let size=(rect.height()*0.72).clamp(10.,28.);
         let style=crate::retail_draw::TextStyle{font:Some(font.to_owned()),color:None,align:crate::retail_draw::TextAlign::Center,caption:None};self.text_box(painter,rect,text,Some(&style),color,crate::retail_draw::TextAlign::Center,size);
     }
-    fn hud_radar(&self,painter:&egui::Painter,rect:egui::Rect,m:&Model,language:crate::Language)->bool{
+    fn hud_radar(&self,painter:&egui::Painter,rect:egui::Rect,m:&Model,_language:crate::Language)->bool{
         let Some(map)=&self.catalog.map else{return false;};
         let Some((tex,_,_))=self.images.get(&map.texture)else{return false;};
         if map.position(m.position).is_none(){return false;}
@@ -486,26 +488,33 @@ impl Skin{
                 painter.circle_filled(c+Vec2::new(x*half.x,y*half.y),3.,Color32::from_rgb(219,201,125));
             }
         }
-        painter.add(egui::Shape::convex_polygon(vec![c+Vec2::new(0.,-7.),c+Vec2::new(-5.,5.),c+Vec2::new(5.,5.)],Color32::from_rgb(235,220,150),egui::Stroke::NONE));
-        for (dx,dz,label) in [(0.,1.,language.text("N","С")),(1.,0.,language.text("E","В")),(0.,-1.,language.text("S","Ю")),(-1.,0.,language.text("W","З"))]{
-            let target=[m.position[0]+dx*radius*0.82,m.position[1],m.position[2]+dz*radius*0.82];
-            if let Some([x,y])=crate::hud::marker_offset(m.position,target,m.yaw,radius){
-                painter.text(c+Vec2::new(x*half.x,y*half.y),Align2::CENTER_CENTER,label,FontId::proportional(11.),Color32::LIGHT_GRAY);
+        for target in m.tasks.iter().filter(|t|t.state==crate::pda::TaskState::Active).filter_map(|t|t.target).take(16){
+            if let Some(([x,y],outside))=crate::hud::edge_marker(m.position,target,m.yaw,radius){
+                let point=c+Vec2::new(x*half.x,y*half.y);
+                let tint=Color32::from_rgb(239,193,96);
+                if outside{painter.circle_stroke(point,4.,egui::Stroke::new(2.,tint));}
+                else{painter.circle_filled(point,4.,tint);}
             }
         }
+        painter.circle_filled(c,2.,Color32::WHITE);
         true
     }
     pub fn hud(&self,ctx:&egui::Context,m:&Model,quick:&crate::hud::QuickSlots,language:crate::Language)->bool{
+        self.hud_layers(ctx,m,quick,language,false)
+    }
+    fn hud_layers(&self,ctx:&egui::Context,m:&Model,quick:&crate::hud::QuickSlots,language:crate::Language,inventory:bool)->bool{
         let canvas=ctx.screen_rect();let Some(layout)=self.layout("maingame",canvas)else{return false;};
         let canvas=fitted_canvas(canvas,layout);
         let find=|names:&[&str]|layout.hud_anchor(names);
         let hn=&["progress_bar_health","health_bar","progress_health","health"][..];
         let sn=&["progress_bar_stamina","progress_bar_power","stamina","power_bar","progress_power","power"][..];
+
+        let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Background,egui::Id::new("retail_hud")));
+        if !inventory{
         let Some(health)=find(hn)else{return false;};
         let Some(stamina)=find(sn)else{return false;};
-        let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Background,egui::Id::new("retail_hud")));
         // Only known decorative elements. Do not display unimplemented warning states.
-        for pic in layout.pictures.iter().filter(|p|layout.within(p,"hud_states")&&matches!(p.name.as_str(),"back"|"back_v"|"back_over_arrow"|"static_health"|"auto_static")){
+        for pic in layout.pictures.iter().filter(|p|layout.within(p,"hud_states")&&matches!(p.name.as_str(),"back"|"back_v"|"back_over_arrow"|"static_health"|"static_weapon"|"static_armor"|"auto_static")){
             if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
         }
         for (names,r,value,color) in [(hn,health,m.health,Color32::from_rgb(148,68,51)),(sn,stamina,m.stamina,Color32::from_rgb(131,148,83))]{
@@ -517,6 +526,7 @@ impl Skin{
                 else{painter.rect_filled(filled,1.,color);}
             }
         }
+        }
         let zone=self.layout("zone_map",ctx.screen_rect());
         let zone_canvas=zone.map(|z|fitted_canvas(ctx.screen_rect(),z)).unwrap_or(canvas);
         let radar_rect=zone.and_then(|z|z.scoped_anchor("minimap","level_frame").or_else(||z.anchor("level_frame"))).filter(|r|r.w>=16.&&r.h>=16.).map(|r|place(zone_canvas,r))
@@ -527,7 +537,18 @@ impl Skin{
         // actual map cannot disappear underneath its background.
         if let Some(z)=zone{if let Some(pic)=z.scoped_picture("minimap","background").or_else(||z.hud_picture(&["background"])){if let Some((t,uv))=self.picture(pic){painter.image(t.id(),place(zone_canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}}}
         let radar_ready=self.hud_radar(&painter,radar_rect,m,language);
-        if radar_ready{
+        if !radar_ready{
+            let c=radar_rect.center();
+            let radius=radar_rect.width().min(radar_rect.height())*0.49;
+            painter.circle_filled(c,radius,Color32::from_black_alpha(140));
+            for &pos in &m.markers{
+                if let Some([x,y])=crate::hud::marker_offset(m.position,pos,m.yaw,65.){
+                    painter.circle_filled(c+Vec2::new(x,y)*radius,3.,Color32::from_rgb(219,201,125));
+                }
+            }
+            painter.circle_filled(c,2.,Color32::WHITE);
+        }
+        {
             if let Some(z)=zone{
                 if let Some(pic)=z.scoped_picture("minimap","compass").or_else(||z.hud_picture(&["compass"])).filter(|p|p.rect.w>=8.&&p.rect.h>=8.){
                     if let Some((t,uv))=self.picture(pic){
@@ -546,6 +567,7 @@ impl Skin{
                 if let Some(r)=z.scoped_anchor("minimap","clock_wnd").or_else(||z.anchor("clock_wnd")){self.hud_text(&painter,place(zone_canvas,r),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");}
             }else if let Some((t,uv))=layout.hud_picture(&["map_frame","minimap_frame"]).and_then(|p|self.picture(p)){painter.image(t.id(),radar_rect,uv,Color32::WHITE);}
         }
+        if !inventory{
         for (names,value) in [(&["clock","time","clock_value","static_clock"][..],format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60)),(&["weight","weight_value","weight_text"][..],format!("{:.1}/{:.1}",m.weight,m.capacity))]{
             if let Some(r)=find(names){self.hud_text(&painter,place(canvas,r),&value,Color32::LIGHT_GRAY,"letterica16");}
         }
@@ -557,6 +579,7 @@ impl Skin{
             let r=find(&["fatigue_static","fatigue"]).unwrap_or(Rect{x:830.,y:565.,w:160.,h:24.});
             self.hud_text(&painter,place(canvas,r),language.text("Low stamina","Мало выносливости"),Color32::from_rgb(225,172,90),"letterica16");
         }
+        }
         for slot in 0..crate::hud::QUICK_SLOTS{
             let name=format!("quick_slot{slot}");
             let Some(r)=layout.hud_anchor(&[&name])else{continue;};
@@ -564,14 +587,15 @@ impl Skin{
             if let Some((t,uv))=layout.hud_picture(&[&name]).and_then(|p|self.picture(p)){painter.image(t.id(),rect,uv,Color32::WHITE);}
             else if let Some(pic)=layout.pictures.iter().find(|pic|layout.within(pic,&name)&&pic.name!="counter").and_then(|pic|self.picture(pic)){painter.image(pic.0.id(),rect,pic.1,Color32::WHITE);}
             if let Some(section)=quick.0[slot].as_deref(){
-                let count=m.rows.iter().filter(|r|r.section==section).count();
+                let count=m.quick_counts[slot];
                 if count>0{if let Some(sprite)=self.catalog.sprites.get(&format!("item:{}",section.to_ascii_lowercase())){if let Some((t,w,h))=self.images.get(&sprite.texture){if let Some(u)=uv(sprite.rect,*w,*h){painter.image(t.id(),rect.shrink(2.),egui::Rect::from_min_max(Pos2::new(u[0],u[1]),Pos2::new(u[2],u[3])),Color32::WHITE);}}}}
-                painter.text(rect.right_bottom(),Align2::RIGHT_BOTTOM,count.to_string(),FontId::proportional(12.),Color32::WHITE);
+                painter.text(rect.left_top(),Align2::LEFT_TOP,format!("×{count}"),FontId::proportional(12.),Color32::WHITE);
             }
             let label=format!("F{}",slot+1);let label_name=format!("quick_slot{slot}_text");
             if let Some(r)=find(&[&label_name]){self.hud_text(&painter,place(canvas,r),&label,Color32::LIGHT_GRAY,"letterica16");}
             else{painter.text(rect.left_top(),Align2::LEFT_TOP,label,FontId::proportional(11.),Color32::LIGHT_GRAY);}
         }
+        if inventory{return true;}
         if !m.hint.is_empty(){let r=find(&["quick_info","pick_up_item"]).unwrap_or(Rect{x:250.,y:430.,w:524.,h:32.});self.hud_text(&painter,place(canvas,r),&m.hint,Color32::LIGHT_GRAY,"graffiti22");}
         let notice=find(&["messages","messages_wnd","message_log"]).unwrap_or(Rect{x:18.,y:195.,w:360.,h:24.});
         for (i,n) in m.notices.iter().enumerate(){let r=Rect{y:notice.y+24.*i as f32,h:24.,..notice};self.hud_text(&painter,place(canvas,r),n,Color32::from_rgb(216,210,177),"letterica16");}
@@ -608,7 +632,7 @@ fn difficulty_kind(name:&str)->Option<&'static str>{
 mod difficulty_tests{use super::*;#[test]fn known_buttons(){assert_eq!(difficulty_kind("btn_game_3"),Some("master"));assert_eq!(difficulty_kind("unknown"),None);assert_eq!(difficulty_kind("btn_new_back"),Some("back"));}}
 
 impl Skin{
-    fn inventory_cells(&self,ui:&mut egui::Ui,area:egui::Rect,spec:crate::retail::GridSpec,rows:&[crate::panels::Row],order:&[u32],selected:&mut Option<u32>,drag:&mut Option<u32>,side:&str)->bool{
+    fn inventory_cells(&self,ui:&mut egui::Ui,area:egui::Rect,spec:crate::retail::GridSpec,rows:&[crate::panels::Row],order:&[u32],selected:&mut Option<u32>,drag:&mut Option<u32>,side:&str,counts:&BTreeMap<u32,usize>,actions:&mut Vec<Action>)->bool{
         let Some(clip)=crate::core::dialog_region(logical_rect(ui.clip_rect()),logical_rect(area))else{return false;};
         let area=screen_rect(clip);
         let released=ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|p|area.contains(p)));
@@ -640,6 +664,10 @@ impl Skin{
                     if *selected==Some(row.id)||response.hovered(){if !self.draw_sprite(ui.painter(),"ui_grid_selected",rect){ui.painter().rect_filled(rect,1.,Color32::from_rgb(58,62,47));}}
                     if !self.paint_item(ui,&row.section,rect){ui.painter().text(rect.center(),Align2::CENTER_CENTER,"?",FontId::proportional(14.),Color32::LIGHT_GRAY);}
                     if *selected==Some(row.id)||response.hovered(){ui.painter().rect_stroke(rect,1.,egui::Stroke::new(2.,Color32::from_rgb(203,185,120)));}
+                    if let Some(count)=counts.get(&row.id).filter(|&&n|n>1){
+                        ui.painter().text(rect.left_top(),Align2::LEFT_TOP,format!("×{count}"),FontId::proportional(14.),Color32::WHITE);
+                    }
+                    if response.double_clicked() && row.profile.effect.is_some(){actions.push(Action::Use(row.id));}
                     if response.clicked()||response.drag_started(){*selected=Some(row.id);}
                     if response.drag_started(){*drag=Some(row.id);}
                     if released&&ui.input(|i|i.pointer.interact_pos().is_some_and(|v|hit_rect.contains(v))){*selected=Some(row.id);}
@@ -648,75 +676,115 @@ impl Skin{
             });
         });released
     }
+    fn inventory_ready(&self,l:&Layout,bag:crate::retail::GridSpec,canvas:egui::Rect)->bool{
+        let r=place(canvas,bag.rect).intersect(canvas);
+        r.width()>=bag.cols as f32*4. && r.height()>=4. &&
+            l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&l.inventory_art_visible(pic,false,false)&&self.picture(pic).is_some())
+    }
     pub fn inventory_dialog(&self,ctx:&egui::Context,p:&mut Panels,m:&Model,strings:&BTreeMap<String,String>)->Option<Vec<Action>>{
         let screen=ctx.screen_rect();let l=self.layout("actor_menu",screen).or_else(||self.layout("ui_inventory",screen))?;
         let bag=l.inventory_grid(&["dragdrop_bag","dragdrop_actor_bag","bag_list"])?;
         let canvas=fitted_canvas(screen,l);
-        if !l.pictures.iter().any(|pic|pic.rect.w>200.&&pic.rect.h>100.&&self.picture(pic).is_some()){return None;}
+        if p.partner.is_some() || !self.inventory_ready(l,bag,canvas){return None;}
         let lang=p.settings.language;let tr=|en,ru|lang.text(en,ru);
         let mut actions=Vec::new();
-        p.order.retain(|id|m.rows.iter().any(|r|r.id==*id));for r in &m.rows{if !p.order.contains(&r.id){p.order.push(r.id);}}
-        if p.partner.is_some_and(|id|!m.partners.iter().any(|v|v.id==id)){p.partner=None;p.partner_selected=None;p.drag=None;}
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(22,25,20))).show(ctx,|ui|{
-            let partner=m.partners.iter().find(|v|Some(v.id)==p.partner);
-            let trade=partner.is_some_and(|v|v.trader);let container=partner.is_some_and(|v|!v.trader);
-            for pic in l.pictures.iter().filter(|pic|pic.rect.w>=220.&&pic.rect.h>=100.&&l.inventory_art_visible(pic,trade,container)){
+        let by_id=m.rows.iter().map(|r|(r.id,r)).collect::<BTreeMap<_,_>>();
+        if p.selected.is_some_and(|id|!by_id.contains_key(&id)){p.selected=None;}
+        let mut missing=by_id.keys().copied().collect::<std::collections::BTreeSet<_>>();
+        p.order.retain(|id|missing.remove(id));
+        p.order.extend(m.rows.iter().map(|r|r.id).filter(|id|missing.contains(id)));
+        let worn=m.equipped.iter().map(|&(_,id)|id).collect::<std::collections::BTreeSet<_>>();
+        let rows=p.order.iter().filter(|id|!worn.contains(*id)).filter_map(|id|by_id.get(id).copied()).collect::<Vec<_>>();
+        let (groups,counts)=crate::inventory_ui::group_rows(&rows,p.group_items,p.selected,m);
+        let order=groups.iter().map(|r|r.id).collect::<Vec<_>>();
+        let mut equip=l.equipment.clone();
+        for (slot,name) in [(1,"dragdrop_knife"),(2,"dragdrop_pistol"),(3,"dragdrop_automatic"),(7,"dragdrop_outfit"),(9,"dragdrop_detector"),(12,"dragdrop_helmet")]{
+            if let Some(rect)=l.anchor(name){equip.entry(slot).or_insert(rect);}
+        }
+        // Never hide equipment when a mod doesn't supply its slot geometry.
+        if m.equipped.iter().any(|(slot,_)|!equip.contains_key(slot)){return None;}
+        self.hud_layers(ctx,m,&p.quick,lang,true);
+        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx,|ui|{
+            for pic in l.pictures.iter().filter(|pic|pic.rect.w>200.&&pic.rect.h>100.&&l.inventory_art_visible(pic,false,false)){
                 if let Some((t,uv))=self.picture(pic){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
             }
-            let top=place(canvas,Rect{x:12.,y:18.,w:312.,h:98.});
-            ui.allocate_ui_at_rect(top,|ui|{ui.set_clip_rect(top);p.partner_controls(ui,m,&mut actions);});
-            let player_spec=if partner.is_some_and(|v|v.trader){l.inventory_grid(&["dragdrop_actor_trade_bag"]).unwrap_or(bag)}else{bag};
-            let player_area=place(canvas,player_spec.rect);
-            let released_player=self.inventory_cells(ui,player_area,player_spec,&m.rows,&p.order,&mut p.selected,&mut p.drag,"player");
-            if let Some(other)=partner{
-                let spec=l.inventory_grid(if other.trader{&["dragdrop_partner_bag","dragdrop_deadbody_bag"]}else{&["dragdrop_deadbody_bag","dragdrop_partner_bag"]}).unwrap_or(crate::retail::GridSpec{rect:Rect{x:12.,y:140.,w:310.,h:560.},cols:7,rows:14,cell:None});
-                let ids=other.rows.iter().map(|r|r.id).collect::<Vec<_>>();
-                let released_partner=self.inventory_cells(ui,place(canvas,spec.rect),spec,&other.rows,&ids,&mut p.partner_selected,&mut p.drag,"partner");
-                if released_player{if let Some(id)=p.drag.filter(|id|other.rows.iter().any(|r|r.id==*id)){p.partner_selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:true});}}}
-                if released_partner{if let Some(id)=p.drag.filter(|id|m.rows.iter().any(|r|r.id==*id)){p.selected=Some(id);p.drag=None;if !other.trader{actions.push(Action::Exchange{item:id,holder:other.id,incoming:false});}}}
-            }
-            let mut equip=l.equipment.clone();
-            // The common original named slot anchors are used only when a matching
-            // logical slot exists in the parsed item definitions.
-            for (slot,name) in [(2,"dragdrop_pistol"),(3,"dragdrop_automatic"),(7,"dragdrop_outfit"),(9,"dragdrop_detector"),(12,"dragdrop_helmet")]{
-                if let Some(rect)=l.anchor(name){equip.entry(slot).or_insert(rect);}
-            }
-            if partner.is_none(){for (slot,r) in equip{
-                if !m.rows.iter().any(|r|r.slots.contains(&slot))&&!m.equipped.iter().any(|v|v.0==slot){continue;}
-                let rect=place(canvas,r);let hit=ui.interact(rect,ui.id().with(("equipment",slot)),Sense::click());
-                ui.painter().rect_stroke(rect,1.,egui::Stroke::new(1.,Color32::from_gray(110)));
-                if let Some(row)=m.equipped.iter().find(|v|v.0==slot).and_then(|v|m.rows.iter().find(|r|r.id==v.1)){self.paint_item(ui,&row.section,rect.shrink(2.));if hit.double_clicked(){actions.push(Action::Unequip(slot));}}
-                if ui.input(|i|i.pointer.any_released()&&i.pointer.interact_pos().is_some_and(|v|rect.contains(v))){if let Some(id)=p.drag.take().filter(|id|m.rows.iter().any(|r|r.id==*id&&r.slots.contains(&slot))){actions.push(Action::Equip(id,slot));}}
-            }}
-            let details=if partner.is_none(){Rect{x:14.,y:140.,w:300.,h:560.}}else{Rect{x:340.,y:140.,w:340.,h:560.}};
-            let details=place(canvas,details);
-            ui.allocate_ui_at_rect(details,|ui|{
-                ui.set_clip_rect(details);egui::ScrollArea::vertical().id_source("inventory_details").max_height(details.height()).show(ui,|ui|{
-                    ui.set_width((details.width()-15.).max(1.));
-                    ui.label(format!("{:.2}/{:.2} kg · {} RU",m.weight,m.capacity,m.money));
-                    if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected){
-                        ui.heading(&row.name);self.item_icon(ui,&row.section);ui.label(format!("{:.2} kg",row.grams as f32/1000.));ui.label(&row.description);
-                        if let Some(price)=row.buy{ui.label(format!("{} RU",price));}
-                        if let Some(other)=partner{let caption=if other.trader{format!("{} · {} RU",tr("Sell","Продать"),row.sell.map_or("—".into(),|v|v.to_string()))}else{tr("Store","Переложить").into()};if ui.add_enabled(!other.trader||row.sell.is_some_and(|v|v<=other.money),egui::Button::new(caption)).clicked(){actions.push(Action::Exchange{item:row.id,holder:other.id,incoming:false});}}
-                        if ui.button(tr("Drop","Выбросить")).clicked(){actions.push(Action::Drop(row.id));}
-                        for &slot in &row.slots{if ui.button(format!("{} {slot}",tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}}
-                        for &(slot,id) in &m.equipped{if id==row.id&&ui.button(tr("Unequip","Снять")).clicked(){actions.push(Action::Unequip(slot));}}
-                        ui.horizontal_wrapped(|ui|{for slot in 0..crate::hud::QUICK_SLOTS{let active=p.quick.0[slot].as_deref()==Some(row.section.as_str());if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{p.quick.clear(slot);}else{p.quick.assign(slot,&row.section);}}}});
+            let money=l.anchor("actor_money_static").unwrap_or(Rect{x:742.,y:72.,w:65.,h:24.});
+            self.hud_text(ui.painter(),place(canvas,money),&format!("{} RU",m.money),Color32::WHITE,"graffiti22");
+            let weight=l.anchor("actor_weight").unwrap_or(Rect{x:664.,y:731.,w:242.,h:24.});
+            self.hud_text(ui.painter(),place(canvas,weight),&format!("{} {:.1} / {:.1} {}",tr("Weight","Общий вес"),m.weight,m.capacity,tr("kg","кг")),Color32::LIGHT_GRAY,"letterica16");
+            let released=self.inventory_cells(ui,place(canvas,bag.rect),bag,&m.rows,&order,&mut p.selected,&mut p.drag,"player",&counts,&mut actions);
+            let dropped=ui.input(|i|i.pointer.any_released().then(||i.pointer.interact_pos()).flatten());
+            for (slot,r) in equip{
+                let rect=place(canvas,r);
+                let hit=ui.interact(rect,ui.id().with(("equipment",slot)),Sense::click_and_drag());
+                if let Some(row)=m.equipped.iter().find(|v|v.0==slot).and_then(|v|by_id.get(&v.1).copied()){
+                    if !self.paint_item(ui,&row.section,rect.shrink(2.)){
+                        self.hud_text(ui.painter(),rect,&row.name,Color32::WHITE,"letterica16");
                     }
-                    if let Some(other)=partner{if let Some(row)=other.rows.iter().find(|r|Some(r.id)==p.partner_selected){
-                        ui.separator();ui.heading(&row.name);self.item_icon(ui,&row.section);ui.label(&row.description);ui.label(format!("{:.2} kg",row.grams as f32/1000.));
-                        let caption=if other.trader{format!("{} · {} RU",tr("Buy","Купить"),row.buy.map_or("—".into(),|v|v.to_string()))}else{tr("Take","Забрать").into()};
-                        if ui.add_enabled(!other.trader||row.buy.is_some_and(|v|v<=m.money),egui::Button::new(caption)).clicked(){actions.push(Action::Exchange{item:row.id,holder:other.id,incoming:true});}
-                    }}
-                    ui.label(&p.status);
+                    if hit.clicked()||hit.drag_started(){p.selected=Some(row.id);}
+                    if hit.drag_started(){p.drag=Some(row.id);p.drag_slot=Some(slot);}
+                    if hit.double_clicked(){actions.push(Action::Unequip(slot));}
+                }
+                if dropped.is_some_and(|pos|rect.contains(pos)){
+                    if let Some(id)=p.drag.take().filter(|id|by_id.get(id).is_some_and(|row|row.slots.contains(&slot))&&!m.equipped.contains(&(slot,*id))){
+                        actions.push(Action::Equip(id,slot));
+                    }
+                }
+            }
+            if let Some(r)=l.anchor("dragdrop_quick_slots"){
+                for slot in 0..crate::hud::QUICK_SLOTS{
+                    let w=r.w/crate::hud::QUICK_SLOTS as f32;
+                    let rect=place(canvas,Rect{x:r.x+w*slot as f32,w,..r});
+                    if let Some(section)=p.quick.0[slot].as_deref(){self.paint_item(ui,section,rect.shrink(4.));}
+                    ui.painter().text(rect.left_bottom(),Align2::LEFT_BOTTOM,format!("F{}",slot+1),FontId::proportional(14.),Color32::WHITE);
+                    if dropped.is_some_and(|pos|rect.contains(pos)){
+                        if let Some(row)=p.drag.take().and_then(|id|by_id.get(&id)).filter(|r|r.profile.effect.is_some()){
+                            p.quick.assign(slot,&row.section);
+                        }
+                    }
+                }
+            }
+            if released{
+                if let Some(id)=p.drag.take(){
+                    if let Some(slot)=p.drag_slot.take().filter(|slot|m.equipped.contains(&(*slot,id))){
+                        actions.push(Action::Unequip(slot));
+                    }else if let Some(target)=p.selected.filter(|t|*t!=id){crate::grid::move_before(&mut p.order,id,target);}
+                }
+            }
+            if !ui.input(|i|i.pointer.primary_down()){p.drag=None;p.drag_slot=None;}
+            if !m.partners.is_empty(){
+                let top=place(canvas,Rect{x:12.,y:228.,w:310.,h:48.});
+                ui.allocate_ui_at_rect(top,|ui|{p.partner_controls(ui,m,&mut actions);});
+            }
+            if let Some(row)=p.selected.and_then(|id|by_id.get(&id).copied()){
+                let details=place(canvas,Rect{x:14.,y:282.,w:300.,h:398.});
+                ui.allocate_ui_at_rect(details,|ui|{
+                    ui.set_clip_rect(details);
+                    egui::Frame::none().fill(Color32::from_black_alpha(192)).inner_margin(8.).show(ui,|ui|{
+                        egui::ScrollArea::vertical().max_height((details.height()-16.).max(1.)).show(ui,|ui|{
+                            ui.heading(&row.name);
+                            if row.profile.effect.is_some() && ui.button(tr("Use","Использовать")).clicked(){actions.push(Action::Use(row.id));}
+                            if row.can_drop && ui.button(tr("Drop","Выбросить")).clicked(){actions.push(Action::Drop(row.id));}
+                            for &slot in &row.slots{
+                                if !m.equipped.contains(&(slot,row.id)) && ui.button(format!("{} {slot}",tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}
+                            }
+                            for &(slot,id) in &m.equipped{if id==row.id&&ui.button(tr("Unequip","Снять")).clicked(){actions.push(Action::Unequip(slot));}}
+                            if row.profile.effect.is_some(){
+                                ui.horizontal_wrapped(|ui|{for slot in 0..crate::hud::QUICK_SLOTS{
+                                    let active=p.quick.0[slot].as_deref()==Some(row.section.as_str());
+                                    if ui.selectable_label(active,format!("F{}",slot+1)).clicked(){if active{p.quick.clear(slot);}else{p.quick.assign(slot,&row.section);}}
+                                }});
+                            }
+                            ui.label(&row.description);ui.label(&p.status);
+                        });
+                    });
                 });
-            });
-            if released_player{if let Some(id)=p.drag.take(){if m.rows.iter().any(|r|r.id==id){if let Some(target)=p.selected{crate::grid::move_before(&mut p.order,id,target);}}}}
-            if ui.input(|i|i.pointer.any_released()){p.drag=None;}
-            let exit=place(canvas,l.anchor("exit_button").unwrap_or(Rect{x:430.,y:720.,w:160.,h:40.}));
+            }
+            let exit=place(canvas,l.anchor("exit_button").unwrap_or(Rect{x:384.,y:736.,w:256.,h:24.}));
             let caption=strings.get("ui_inv_exit").map(String::as_str).unwrap_or(tr("Exit","Выход"));
-            if self.dialog_button(ui,l,"exit_button",exit,caption,true,false){p.screen=Screen::Game;p.partner=None;p.drag=None;}
+            if self.dialog_button(ui,l,"exit_button",exit,caption,true,false){p.screen=Screen::Game;p.partner=None;p.drag=None;p.drag_slot=None;actions.clear();}
         });
+        self.cursor(ctx);
         Some(actions)
     }
 }
@@ -805,10 +873,15 @@ impl Skin{
                 if self.dialog_button(ui,l,"button_exit",place(canvas,r),&loc("ui_inv_exit",tr("Exit","Выход")),true,false){p.screen=Screen::Game;}
             });
         }else{
-            let task_layout=self.layout("pda_tasks",screen).or_else(||self.layout("pda_map",screen));
-            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(19,24,19))).show(ctx,|ui|{
+            let task_layout=["pda_map","pda_tasks","map_wnd"].into_iter()
+                .filter_map(|name|self.layout(name,screen))
+                .max_by_key(|t|if t.map_viewport().is_some(){2}else if t.anchor("level_frame").is_some(){1}else{0});
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx,|ui|{
                 for pic in l.pictures.iter().filter(|pic|matches!(pic.name.as_str(),"background_static"|"noice_static"|"caption_static"|"anim_static")){
                     if let Some((t,uv))=self.picture_at(pic,self.media_start.elapsed().as_secs_f64()){ui.painter().image(t.id(),place(canvas,pic.rect),uv,Color32::from_white_alpha(pic.opacity));}
+                }
+                if let Some(clock)=l.anchor("clock_wnd").or_else(||l.anchor("time_static")){
+                    self.hud_text(ui.painter(),place(canvas,clock),&format!("{:02}:{:02}",(m.time/3600.) as u32%24,(m.time/60.) as u32%60),Color32::LIGHT_GRAY,"letterica16");
                 }
                 let task_tab=l.scoped_anchor("tab","eptTasks").or_else(||l.anchor("eptTasks"));
                 let map_tab=l.scoped_anchor("tab","eptMap").or_else(||l.anchor("eptMap"));

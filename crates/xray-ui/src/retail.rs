@@ -19,7 +19,7 @@ pub struct MenuStyle{pub height:Option<f32>,pub font:Option<String>,pub color:Op
 #[derive(Clone,Debug)]
 pub struct Layout{
     pub source:String,pub nodes:Vec<Widget>,pub pictures:Vec<Picture>,pub anchors:BTreeMap<String,Rect>,
-    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub states:BTreeMap<String,BTreeMap<String,String>>,pub text_styles:BTreeMap<String,crate::retail_draw::TextStyle>,pub text_colors:BTreeMap<String,BTreeMap<String,[u8;4]>>,pub font:Option<String>,pub menu:Rect,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
+    pub equipment:BTreeMap<u16,Rect>,pub grids:BTreeMap<String,GridSpec>,pub states:BTreeMap<String,BTreeMap<String,String>>,pub text_styles:BTreeMap<String,crate::retail_draw::TextStyle>,pub text_colors:BTreeMap<String,BTreeMap<String,[u8;4]>>,pub font:Option<String>,pub menu:Rect,pub selector_offset:Option<f32>,pub row_height:f32,pub row_gap:f32,pub pages:BTreeMap<String,Vec<MenuEntry>>,pub page_styles:BTreeMap<String,MenuStyle>,
 }
 #[derive(Default)]
 pub struct Catalog{pub layouts:BTreeMap<String,Layout>,pub sprites:BTreeMap<String,Sprite>,pub menu_font:Option<BitmapFont>,pub map:Option<MapImage>,pub global_map:Option<String>,pub menu_sounds:Vec<String>,pub action_sounds:BTreeMap<String,String>,pub click_sound:Option<String>,pub sequences:BTreeMap<String,Sequence>,pub fonts:BTreeMap<String,BitmapFont>}
@@ -145,7 +145,15 @@ pub fn parse_layout(source:&str,text:&str)->Result<Layout,String>{parse_layout_w
 pub fn parse_layout_with_colors(source:&str,text:&str,colors:&BTreeMap<String,[u8;4]>)->Result<Layout,String>{
     let color=|n:Node<'_,'_>|xml_color(n).or_else(||n.attribute("color").and_then(|k|colors.get(k)).copied());
     let wrapped=wrapped(text)?;let doc=Document::parse(&wrapped).map_err(|e|e.to_string())?;
-    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),text_styles:BTreeMap::new(),text_colors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
+    let mut l=Layout{source:source.into(),nodes:vec![],pictures:vec![],anchors:BTreeMap::new(),equipment:BTreeMap::new(),grids:BTreeMap::new(),states:BTreeMap::new(),text_styles:BTreeMap::new(),text_colors:BTreeMap::new(),font:None,menu:Rect{x:40.,y:320.,w:270.,h:380.},selector_offset:None,row_height:25.,row_gap:0.,pages:BTreeMap::new(),page_styles:BTreeMap::new()};
+    let button_height=doc.descendants().find(|n|n.has_tag_name("button")&&n.attribute("h").is_some())
+        .and_then(|n|attr(n,"h")).filter(|v|(10.0..=100.0).contains(v));
+    for n in doc.descendants().filter(|n|n.has_tag_name("y_offset")){
+        if n.parent().is_some_and(|p|p.has_tag_name("magnifire")||p.has_tag_name("magnifier")){
+            l.selector_offset=n.text().and_then(|s|s.trim().parse::<f32>().ok()).filter(|v|v.is_finite()&&v.abs()<=768.);
+            break;
+        }
+    }
     let mut ids=BTreeMap::new();
     for (count,n) in doc.descendants().filter(Node::is_element).enumerate(){
         if count>=20000{return Err("UI widget limit".into());}
@@ -200,7 +208,7 @@ pub fn parse_layout_with_colors(source:&str,text:&str,colors:&BTreeMap<String,[u
             let entries=n.children().filter(|c|c.has_tag_name("btn")).filter_map(|b|{
                 Some(MenuEntry{name:b.attribute("name").or_else(||b.attribute("id"))?.to_owned(),caption:b.attribute("caption").or_else(||b.attribute("text")).or_else(||b.children().find(|n|n.has_tag_name("text")).and_then(|n|n.text()))?.to_owned()})
             }).take(40).collect::<Vec<_>>();
-            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h)),font:n.attribute("font").map(str::to_owned),color:color(n),font_height:attr(n,"font_size").or_else(||attr(n,"text_height")).filter(|v|(8.0..=64.).contains(v)),spacing:attr(n,"vert_interval").filter(|v|(0.0..=40.).contains(v))});}
+            if !entries.is_empty(){l.pages.insert(tag.to_owned(),entries);l.page_styles.insert(tag.to_owned(),MenuStyle{height:button_height.or_else(||attr(n,"btn_height").filter(|h|(10.0..=100.0).contains(h))),font:n.attribute("font").map(str::to_owned),color:color(n),font_height:attr(n,"font_size").or_else(||attr(n,"text_height")).filter(|v|(8.0..=64.).contains(v)),spacing:attr(n,"vert_interval").filter(|v|(0.0..=40.).contains(v))});}
         }
     }
     Ok(l)
@@ -529,6 +537,16 @@ mod menu_050_tests{
 #[cfg(test)]
 mod menu_layout_regression{
     use super::*;
+    #[test]fn selector_and_global_row_height(){
+        let l=parse_layout("ui_mm_main","<shniaga><magnifire><y_offset> -3 </y_offset></magnifire></shniaga><menu_main btn_height='22'><btn name='a' caption='A'/></menu_main><button h='36'/>").unwrap();
+        assert_eq!(l.selector_offset,Some(-3.));
+        assert_eq!(l.menu_rows("menu_main",1)[0].h,36.);
+    }
+    #[test]fn invalid_offset_and_zero_height_fall_back(){
+        let l=parse_layout("ui_mm_main","<magnifire><y_offset>NaN</y_offset></magnifire><button h='0'/><menu_main btn_height='24'><btn name='a' caption='A'/></menu_main>").unwrap();
+        assert_eq!(l.selector_offset,None);
+        assert_eq!(l.menu_rows("menu_main",1)[0].h,24.);
+    }
     #[test]fn wide_layout_and_fallback(){
         let mut c=Catalog::default();
         c.layouts.insert("ui_mm_main".into(),parse_layout("standard","<background width='1024' height='768'/>").unwrap());

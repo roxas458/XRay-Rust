@@ -242,7 +242,7 @@ impl GameUi{
         let mut actions=Vec::new();
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let before=self.panels.screen;
-        if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause|xray_ui::panels::Screen::Difficulty){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
+        if matches!(before,xray_ui::panels::Screen::Main|xray_ui::panels::Screen::Pause|xray_ui::panels::Screen::Difficulty|xray_ui::panels::Screen::Settings|xray_ui::panels::Screen::Load|xray_ui::panels::Screen::Save){if let Some(skin)=self.retail.as_mut(){skin.advance_video();}}
         let out=self.context.run(raw,|ctx|{
             actions=self.panels.show(ctx,&model,self.bg.as_ref(),self.retail.as_ref(),table);
             if self.panels.paused()&&self.panels.screen!=xray_ui::panels::Screen::Inventory{if let Some(skin)=&self.retail{skin.cursor(ctx);}}

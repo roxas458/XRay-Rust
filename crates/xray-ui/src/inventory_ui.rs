@@ -61,7 +61,7 @@ fn meter(ui: &mut egui::Ui, label: &str, value: f32, color: Color32) {
 }
 /// Keep equipment and different quotes/weights separate. The grouping only
 /// changes presentation; actions still target one authoritative item ID.
-fn group_rows<'a>(rows:&[&'a Row],enabled:bool,selected:Option<u32>,m:&Model)
+pub(crate) fn group_rows<'a>(rows:&[&'a Row],enabled:bool,selected:Option<u32>,m:&Model)
     ->(Vec<&'a Row>,std::collections::BTreeMap<u32,usize>){
     if !enabled{return (rows.to_vec(),std::collections::BTreeMap::new());}
     let equipped=m.equipped.iter().map(|&(_,id)|id).collect::<std::collections::BTreeSet<_>>();
@@ -394,6 +394,15 @@ pub(crate) fn hud(ctx:&egui::Context,m:&Model,quick:&hud::QuickSlots,lang:Langua
     let tr=|en,ru|lang.text(en,ru);
     let screen=ctx.screen_rect();
     if screen.width()<160.||screen.height()<160.{return;}
+    if skin.is_some_and(|s|s.hud(ctx,m,quick,lang)){
+        let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("retail_crosshair")));
+        let center=screen.center();
+        let scale=screen.height()/1080.;
+        for axis in [Vec2::X,Vec2::Y,-Vec2::X,-Vec2::Y]{
+            painter.line_segment([center+axis*(43.*scale),center+axis*(72.*scale)],Stroke::new(1.,Color32::from_white_alpha(150)));
+        }
+        return;
+    }
     let width=(screen.width()*0.32).clamp(128.,245.);
     let map_size=(screen.width()*0.23).min(screen.height()*0.29).clamp(72.,164.);
     egui::Area::new(egui::Id::new("session_vitals")).anchor(Align2::LEFT_BOTTOM,[12.,-12.]).interactable(false).show(ctx,|ui|{
