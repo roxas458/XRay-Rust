@@ -102,7 +102,7 @@ impl GrassStream{
             let indices=self.pool.take(device,queue,bytemuck::cast_slice(&index_data),wgpu::BufferUsages::INDEX);
             triangles+=index_data.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
-            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:mode.transparent(),material_plan:crate::material_runtime::MaterialPlan::new(mode,false),center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None,facet_cache:std::cell::Cell::new(None)});
+            next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,actor_shadow_only:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:mode.transparent(),material_plan:crate::material_runtime::MaterialPlan::new(mode,false),center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None,facet_cache:std::cell::Cell::new(None)});
         }
         for old in meshes.drain(self.first..){self.pool.recycle(old.vertices);self.pool.recycle(old.indices);}
         meshes.extend(next);self.last=Some(feet);

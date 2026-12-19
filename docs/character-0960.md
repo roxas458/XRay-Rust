@@ -11,3 +11,6 @@ Resolve the root actor section visual from mounted system LTX, load OGF and orig
 
 ## Player GPU deformation
 Player body now participates in the existing GPU skinning allocator before NPC slots, sharing the 32 MiB cap. CPU fallback remains. Added finite palette validation, bounded animation clock and teleport/invalid-time locomotion regression test. Equipment, crouch/jump clips, IK and first-person shadow-only rendering remain pending. No build or test run.
+
+## First-person actor shadows
+Separate actor shadow-only visibility from normal mesh visibility. Continue updating the actor pose in first person, and admit its mesh into the existing shadow candidate path while excluding it from ordinary color draws. No changes to NPC visibility. Other GpuMesh constructors must initialize the new flag. No compilation or retail validation yet.

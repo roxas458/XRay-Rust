@@ -28,7 +28,7 @@ mod visibility_prep;
 use crate::framegraph::{self,Pass,TargetPlan,Schedule,Request,Layout};
 
 struct GpuMesh {
-    base_vertices:Vec<Vertex>, hidden:bool,
+    base_vertices:Vec<Vertex>, hidden:bool, actor_shadow_only:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
     material: Arc<wgpu::BindGroup>, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,material_plan:MaterialPlan, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,impostor:Option<crate::impostor::Group>,facet_cache:std::cell::Cell<Option<u32>>,
 }
@@ -284,7 +284,7 @@ impl State {
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
             let sectors=scene.mesh_sectors.remove(&meshes.len()).unwrap_or_default();
             let stream=source.map(|source|streaming::Entry::new(source,archive_path,texture.clone(),material.clone(),properties.clamped));
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,material_plan:MaterialPlan::new(m.material.mode,properties.shadowless),center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor,facet_cache:std::cell::Cell::new(None)});
+            meshes.push(GpuMesh{base_vertices,hidden:false,actor_shadow_only:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,material_plan:MaterialPlan::new(m.material.mode,properties.shadowless),center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor,facet_cache:std::cell::Cell::new(None)});
         }
         println!("XRAY_SPATIAL: enabled={spatial_enabled}; partitioned_meshes={}; chunks={}",meshes.iter().filter(|m|!m.spatial.is_empty()).count(),meshes.iter().map(|m|m.spatial.len()).sum::<usize>());
         println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());

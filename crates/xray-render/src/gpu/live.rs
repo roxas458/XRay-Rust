@@ -395,8 +395,10 @@ impl PlayerVisual{
         let(s,c)=yaw.sin_cos();
         for(j,rest)in self.model.rest.iter().enumerate(){
             let Some(mesh)=meshes.get_mut(self.first+j)else{continue;};
-            mesh.hidden=!visible||mesh.base_vertices.len()!=rest.len();
-            if mesh.hidden{continue;}
+            let valid=mesh.base_vertices.len()==rest.len();
+            mesh.hidden=!visible||!valid;
+            mesh.actor_shadow_only=!visible&&valid;
+            if !valid{continue;}
             if let Some(gpu)=skinning.filter(|g|g.supports_part(self.first+j,packed.len())){
                 let enc=encoder.get_or_insert_with(||device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("actor skinning")}));
                 if gpu.encode(self.first+j,&packed,feet,s,c,queue,enc){mesh.center=Vec3::from_array(feet);dispatched=true;continue;}
