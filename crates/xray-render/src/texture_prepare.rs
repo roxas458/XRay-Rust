@@ -46,6 +46,8 @@ impl PreparedTexture{
     }
     pub fn key(&self)->TextureKey{self.key}
     pub fn bytes(&self)->usize{self.bytes}
+    pub fn base_bytes(&self)->usize{self.base.rgba.len()}
+    pub fn shares_base(&self,source:&Arc<Texture>)->bool{Arc::ptr_eq(&self.base,source)}
     pub fn level_count(&self)->u32{1+self.mips.len() as u32}
     pub fn level(&self,index:u32)->Option<&Texture>{if index==0{Some(&self.base)}else{self.mips.get(index as usize-1)}}
 }
@@ -85,6 +87,7 @@ mod tests{
         assert_eq!(p.bytes(),212);assert_eq!(p.level_count(),2);assert!(std::ptr::eq(p.level(0).unwrap(),t.as_ref()));
         assert!(PreparedTexture::new(t,MipPolicy::Color,179).is_err());
     }
+    #[test]fn shared_base_identity_is_not_pixel_equality(){let a=image(4,4);let b=image(4,4);let p=PreparedTexture::new(a.clone(),MipPolicy::Color,1024).unwrap();assert!(p.shares_base(&a));assert!(!p.shares_base(&b));assert_eq!(p.base_bytes(),64);}
     #[test]fn rows_cover_every_mip_under_a_small_cap(){
         let p=PreparedTexture::new(image(5,9),MipPolicy::Color,1024).unwrap();
         let mut cursor=UploadCursor::default();let mut sum=0;let mut slices=0;

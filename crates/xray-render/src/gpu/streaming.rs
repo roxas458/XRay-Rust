@@ -25,6 +25,9 @@ impl Limits{
     pub resident:usize,pub bytes:usize,pub uploaded:usize,pub evicted:usize,pub archive_loaded:usize,pub archive_failed:usize,pub pressure_evicted:usize,pub staged_bytes:usize,pub promotions:usize,
     pub reserved_bytes:usize,pub prepared_bytes:usize,pub pending_jobs:usize,pub upload_slices:usize,pub abandoned:usize,pub worker_failed:usize,
 }
+impl Stats{
+    pub fn memory(&self)->crate::diagnostics::StreamingMemory{crate::diagnostics::StreamingMemory{retained_cpu:self.staged_bytes,prepared_cpu:self.prepared_bytes,resident_gpu:self.bytes,pending_gpu:self.reserved_bytes}}
+}
 #[derive(Default)]pub(super) struct Scratch{
     candidates:Vec<(f32,usize)>,victims:Vec<(Instant,usize,usize)>,
     requested:Option<(usize,u64)>,upload:Option<PendingUpload>,
@@ -151,7 +154,7 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
                 entry.high=true;entry.last_needed=now;stats.resident+=1;stats.bytes=stats.bytes.saturating_add(entry.cost());stats.promotions+=1;
                 if pending.archive{stats.archive_loaded+=1;}m.stream=Some(entry);
             }else{
-                stats.reserved_bytes=pending.prepared.bytes();stats.prepared_bytes=pending.prepared.bytes();*upload=Some(pending);
+                stats.reserved_bytes=pending.prepared.bytes();stats.prepared_bytes=pending.prepared.bytes().saturating_sub(meshes[i].stream.as_ref().and_then(|e|e.source.as_ref()).filter(|source|pending.prepared.shares_base(source)).map_or(0,|_|pending.prepared.base_bytes()));*upload=Some(pending);
             }
         }else{stats.abandoned+=1;}
     }
