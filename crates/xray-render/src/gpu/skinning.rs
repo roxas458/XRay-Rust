@@ -23,17 +23,17 @@ impl Skinning{
         if std::env::var("XRAY_DISABLE_GPU_SKINNING").ok().as_deref()==Some("1"){return None;}
         let limits=device.limits();
         if limits.max_storage_buffers_per_shader_stage<3||limits.max_compute_invocations_per_workgroup<64||limits.max_compute_workgroup_size_x<64{return None;}
-        if !live.visuals.iter().any(|v|v.model.rig.is_some()){return None;}
+        if !live.visuals.iter().any(|v|v.model.rig.is_some())&&!live.player_visual.as_ref().is_some_and(|v|v.model.rig.is_some()){return None;}
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("NPC skinning"),source:wgpu::ShaderSource::Wgsl(include_str!("skinning.wgsl").into())});
         let pipeline=device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor{label:Some("NPC skinning"),layout:None,module:&shader,entry_point:"skin"});
         let layout=pipeline.get_bind_group_layout(0);
         let mut parts=BTreeMap::new();let mut bytes=0u64;
         let mut shared=BTreeMap::<(usize,usize),Arc<wgpu::Buffer>>::new();
         let binding_limit=u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
-        for visual in &live.visuals{
-            let Some(rig)=visual.model.rig.as_ref()else{continue;};
-            for (j,rest) in visual.model.rest.iter().enumerate(){
-                let Some(index)=visual.first.checked_add(j)else{continue;};
+        for (first,model) in live.player_visual.iter().map(|v|(v.first,&v.model)).chain(live.visuals.iter().map(|v|(v.first,&v.model))){
+            let Some(rig)=model.rig.as_ref()else{continue;};
+            for (j,rest) in model.rest.iter().enumerate(){
+                let Some(index)=first.checked_add(j)else{continue;};
                 let Some(mesh)=meshes.get(index)else{continue;};
                 let Some(weights)=rig.influences(j)else{continue;};
                 let Ok(count)=u32::try_from(rest.len())else{continue;};
@@ -42,7 +42,7 @@ impl Skinning{
                 if rest.iter().flatten().any(|v|!v.is_finite()){continue;}
                 let input_bytes=u64::from(count)*64;let palette_bytes=joints as u64*64;
                 let output_bytes=u64::from(count)*24;
-                let key=(Arc::as_ptr(&visual.model) as usize,j);
+                let key=(Arc::as_ptr(model) as usize,j);
                 let cost=if shared.contains_key(&key){0}else{input_bytes}+palette_bytes+32;
                 if [input_bytes,palette_bytes,output_bytes].iter().any(|n|*n>binding_limit)||bytes+cost>BUDGET{continue;}
                 let rest=Arc::clone(shared.entry(key).or_insert_with(||{

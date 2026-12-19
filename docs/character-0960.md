@@ -8,3 +8,6 @@ F6 toggles a collision-limited third-person camera in player mode. Default first
 
 ## Original player body
 Resolve the root actor section visual from mounted system LTX, load OGF and original idle/walk/run clips with an 8 MiB animation budget, attach to the scene and update a separate CPU-skinned player visual from physics feet and yaw. Visible in chase mode only; equipment swapping, first-person shadow-only pass, crouch clips and retail validation remain pending. No build or test run.
+
+## Player GPU deformation
+Player body now participates in the existing GPU skinning allocator before NPC slots, sharing the 32 MiB cap. CPU fallback remains. Added finite palette validation, bounded animation clock and teleport/invalid-time locomotion regression test. Equipment, crouch/jump clips, IK and first-person shadow-only rendering remain pending. No build or test run.

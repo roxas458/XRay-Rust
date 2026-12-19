@@ -374,14 +374,13 @@ mod tests{
 }
 
 /// Player body is independent of the NPC slot allocator and A-Life IDs.
-pub struct PlayerVisual{first:usize,model:Arc<Model>,elapsed:f32,last_feet:Option<[f32;3]>,blend:Crossfade}
+pub struct PlayerVisual{pub(super) first:usize,pub(super) model:Arc<Model>,elapsed:f32,last_feet:Option<[f32;3]>,blend:Crossfade}
 impl PlayerVisual{
     pub fn new(first:usize,model:Arc<Model>)->Self{Self{first,model,elapsed:0.,last_feet:None,blend:Default::default()}}
-    pub(super) fn update(&mut self,dt:f32,feet:[f32;3],yaw:f32,visible:bool,meshes:&mut [GpuMesh],queue:&wgpu::Queue){
+    pub(super) fn update(&mut self,dt:f32,feet:[f32;3],yaw:f32,visible:bool,meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>){
         let distance=self.last_feet.replace(feet).map_or(0.,|p|((p[0]-feet[0]).powi(2)+(p[2]-feet[2]).powi(2)).sqrt());
-        let speed=if dt>0.{distance/dt}else{0.};
-        let mode=if speed>3.5{2}else if speed>0.15{1}else{0};
-        self.elapsed+=dt.max(0.);
+        let mode=player_motion(distance,dt);
+        self.elapsed=(self.elapsed+if dt.is_finite(){dt.clamp(0.,0.1)}else{0.}).rem_euclid(3600.);
         let sample=fallback_slot(mode,std::array::from_fn(|i|self.model.clips[i].as_ref().is_some_and(Clip::valid))).map_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false},|i|{
             let c=self.model.clips[i].as_ref().unwrap();Sample{key:ClipKey::Motion(i),frame:self.elapsed.rem_euclid(c.seconds)/c.seconds*c.len() as f32,wrap:true}
         });
@@ -389,18 +388,31 @@ impl PlayerVisual{
         let palette=self.model.rig.as_ref().and_then(|rig|{
             let target=self.model.bone_pose(&sample)?;
             let pose=self.blend.source.as_ref().and_then(|s|self.model.bone_pose(s)).and_then(|source|xray_game::skeleton::blend(&source,&target,alpha)).unwrap_or(target);
-            rig.palette(&pose)
+            rig.palette(&pose).filter(|p|p.iter().all(|m|m.is_finite()))
         });
+        let packed=palette.as_ref().map(|p|p.iter().map(|m|m.to_cols_array()).collect::<Vec<_>>()).unwrap_or_default();
+        let mut encoder=None;let mut dispatched=false;
         let(s,c)=yaw.sin_cos();
         for(j,rest)in self.model.rest.iter().enumerate(){
             let Some(mesh)=meshes.get_mut(self.first+j)else{continue;};
             mesh.hidden=!visible||mesh.base_vertices.len()!=rest.len();
             if mesh.hidden{continue;}
+            if let Some(gpu)=skinning.filter(|g|g.supports_part(self.first+j,packed.len())){
+                let enc=encoder.get_or_insert_with(||device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("actor skinning")}));
+                if gpu.encode(self.first+j,&packed,feet,s,c,queue,enc){mesh.center=Vec3::from_array(feet);dispatched=true;continue;}
+            }
             for(i,(v,p))in mesh.base_vertices.iter_mut().zip(rest).enumerate(){
                 let p=match(&self.model.rig,&palette){(Some(r),Some(m))=>r.skin_vertex(j,i,*p,m),_=>*p};
                 v.position=[feet[0]+c*p[0]+s*p[2],feet[1]+p[1],feet[2]-s*p[0]+c*p[2]];
             }
             mesh.center=Vec3::from_array(feet);queue.write_buffer(&mesh.vertices,0,bytemuck::cast_slice(&mesh.base_vertices));
         }
+        if dispatched{if let Some(enc)=encoder{queue.submit(std::iter::once(enc.finish()));}}
     }
 }
+fn player_motion(distance:f32,dt:f32)->usize{
+    if !distance.is_finite()||!dt.is_finite()||dt<=0.||distance<0.||distance>2.{return 0;}
+    let speed=distance/dt;if speed>3.5{2}else if speed>0.15{1}else{0}
+}
+#[cfg(test)]
+#[test]fn player_motion_rejects_teleport_and_invalid_time(){assert_eq!(player_motion(20.,0.05),0);assert_eq!(player_motion(0.2,0.),0);assert_eq!(player_motion(f32::NAN,0.05),0);assert_eq!(player_motion(0.1,0.05),1);assert_eq!(player_motion(0.3,0.05),2);}
