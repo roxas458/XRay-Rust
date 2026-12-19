@@ -116,14 +116,14 @@ pub mod gui{
     pub struct Resources{
         pub atlas:Atlas,
         textures:Cache<TextureHandle>,
-        fonts:BTreeMap<String,FontFamily>,max_side:u32,uploads:UploadBudget,
+        fonts:BTreeMap<String,FontFamily>,max_side:u32,uploads:UploadBudget,in_place_updates:u64,
     }
     impl Resources{
         pub fn new(byte_budget:usize,entry_limit:usize)->Self{
             let mut fonts=BTreeMap::new();
             fonts.insert("proportional".into(),FontFamily::Proportional);
             fonts.insert("monospace".into(),FontFamily::Monospace);
-            Self{atlas:Atlas::default(),textures:Cache::new(byte_budget,entry_limit),fonts,max_side:8192,uploads:UploadBudget::default()}
+            Self{atlas:Atlas::default(),textures:Cache::new(byte_budget,entry_limit),fonts,max_side:8192,uploads:UploadBudget::default(),in_place_updates:0}
         }
         pub fn used_bytes(&self)->usize{self.textures.used_bytes()}
         pub fn texture_count(&self)->usize{self.textures.len()}
@@ -131,6 +131,7 @@ pub mod gui{
         pub fn set_budget(&mut self,bytes:usize,entries:usize){self.textures.set_limits(bytes,entries);}
         pub fn begin_upload_frame(&mut self,bytes:usize,count:usize){self.uploads.begin(bytes,count);}
         pub fn deferred_uploads(&self)->u64{self.uploads.deferred}
+        pub fn in_place_updates(&self)->u64{self.in_place_updates}
         pub fn clear_textures(&mut self){self.textures.clear();}
         pub fn set_device_limit(&mut self,max_side:u32){
             self.max_side=max_side.min(8192);
@@ -149,10 +150,23 @@ pub mod gui{
         /// Revision belongs to the caller. Reusing the same revision and size
         /// intentionally reuses the upload. A changed image requires a new revision.
         pub fn upload(&mut self,ctx:&Context,key:&str,info:TextureInfo,rgba:&[u8])->bool{
-            if info.size.iter().any(|v|*v>self.max_side)||info.bytes()!=Some(rgba.len()){return false;}
+            let device_side=ctx.input(|i|i.max_texture_side).min(self.max_side as usize);
+            if info.size.iter().any(|v|*v as usize>device_side)||info.bytes()!=Some(rgba.len()){return false;}
             if self.textures.info(key)==Some(info){self.textures.get(key);return true;}
-            if !self.uploads.allows(rgba.len())||!self.textures.prepare(key,info){return false;}
+            if !self.uploads.allows(rgba.len()){return false;}
             let [w,h]=info.size;
+            if self.textures.info(key).is_some_and(|old|old.size==info.size){
+                // Same dimensions: queue a bounded sub-image update on the
+                // existing texture ID, rather than freeing the atlas handle.
+                let _=self.textures.get(key);
+                if let Some(entry)=self.textures.entries.get_mut(key){
+                    let image=ColorImage::from_rgba_unmultiplied([w as usize,h as usize],rgba);
+                    entry.value.set_partial([0,0],image,TextureOptions::LINEAR);
+                    entry.info=info;self.uploads.charge(rgba.len());
+                    self.in_place_updates=self.in_place_updates.saturating_add(1);return true;
+                }
+            }
+            if !self.textures.prepare(key,info){return false;}
             let image=ColorImage::from_rgba_unmultiplied([w as usize,h as usize],rgba);
             let tex=ctx.load_texture(key,image,TextureOptions::LINEAR);
             let stored=self.textures.store_prepared(key,info,tex);
@@ -218,4 +232,24 @@ mod budget_tests{
     assert!(budget.allows(16));budget.charge(16);assert!(!budget.allows(1));
     budget.begin(8,2);assert!(!budget.allows(9));assert!(budget.allows(8));
     assert_eq!(budget.deferred,2);
+}
+
+#[cfg(all(test,feature="gui"))]
+mod gui_upload_tests{
+    use super::*;
+    #[test]fn same_size_atlas_revision_reuses_texture_id_and_budget(){
+        let ctx=egui::Context::default();
+        let mut resources=gui::Resources::new(16,1);
+        assert!(resources.atlas.register("icon",Sprite{texture:"shared".into(),x:0,y:0,width:2,height:2}));
+        let info=TextureInfo{size:[2,2],revision:1};
+        let rect=Rect{x:0.,y:0.,w:20.,h:20.};
+        assert!(resources.upload(&ctx,"shared",info,&[255;16]));
+        let first=resources.sprite("icon",rect).unwrap().0;
+        resources.begin_upload_frame(16,1);
+        assert!(resources.upload(&ctx,"shared",TextureInfo{revision:2,..info},&[0;16]));
+        assert_eq!(resources.sprite("icon",rect).unwrap().0,first);
+        assert_eq!(resources.in_place_updates(),1);assert_eq!(resources.used_bytes(),16);
+        assert!(!resources.upload(&ctx,"shared",TextureInfo{revision:3,..info},&[128;16]));
+        assert_eq!(resources.sprite("icon",rect).unwrap().0,first);
+    }
 }

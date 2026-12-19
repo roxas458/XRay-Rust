@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 pub mod egui_adapter;
 #[cfg(feature="gui")]
 pub mod surface;
+#[cfg(feature="gui")]
+pub mod paint_batch;
+#[cfg(feature="native-gpu")]
+pub mod native_gpu;
 mod choices;
 pub use choices::ChoiceRow;
 pub mod bindings;
@@ -298,12 +302,14 @@ impl Runtime{
     }
     pub fn draw(&self)->impl Iterator<Item=DrawWidget<'_>>{
         // Draw non-modal content first, then the modal subtree above it.
-        [false,true].into_iter().flat_map(move |modal_pass|{
+        let passes=if self.modal.is_some(){2}else{1};
+        (0..passes).flat_map(move |pass|{
+            let modal_pass=pass==1;
             self.layout.widgets.iter().filter_map(move |widget|{
                 if (self.modal.is_some()&&self.in_modal(widget.id))!=modal_pass{return None;}
+                let mut geometry=self.geometry(widget.id)?;
                 let opacity=self.effective_opacity(widget.id);
                 if opacity<=0.001{return None;}
-                let mut geometry=self.geometry(widget.id)?;
                 geometry.enabled &= self.in_modal(widget.id);
                 Some(DrawWidget{widget,geometry,focused:self.focus==Some(widget.id),pressed:self.capture==Some(widget.id),opacity})
             })

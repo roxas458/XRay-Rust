@@ -45,14 +45,18 @@ fn main()->Result<(),String>{
     runtime.input(Input::Scroll{position:[300.,260.],delta:-80.});
     #[cfg(feature="gui")]
     {
-        use xray_ui::runtime::{surface::Surface,egui_adapter::Theme};
+        use xray_ui::runtime::{surface::Surface,egui_adapter::Theme,paint_batch::{self,Viewport}};
         let ctx=egui::Context::default();
         let mut surface=Surface::default();
-        let _=ctx.run(egui::RawInput::default(),|ctx|{
+        let output=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::Vec2::new(700.,420.))),..Default::default()},|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
                 surface.show(ui,&mut runtime,egui::Vec2::new(640.,360.),ScaleMode::Fit,&Theme::default(),None);
             });
         });
+        let jobs=ctx.tessellate(output.shapes,output.pixels_per_point);
+        let batch=paint_batch::prepare(Viewport::new([700,420],output.pixels_per_point)?,jobs)?;
+        assert!(batch.stats.batches>0);
+        println!("UI batches: {}; vertices: {}; indices: {}",batch.stats.batches,batch.stats.vertices,batch.stats.indices);
     }
     println!("Applied volume: {}; visible diagnostic rows: {}",settings.volume,runtime.visible_choices(events).count());
     Ok(())

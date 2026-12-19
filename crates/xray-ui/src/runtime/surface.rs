@@ -17,6 +17,11 @@ impl FrameOutput{
 pub struct Surface{owned:bool}
 impl Surface{
     pub fn show(&mut self,ui:&mut egui::Ui,runtime:&mut Runtime,size:Vec2,scale:ScaleMode,theme:&Theme,resources:Option<&mut Resources>)->FrameOutput{
+        // Minimized or unbounded host layouts have no drawable viewport.
+        // Do not feed invalid geometry or retain pointer/keyboard ownership.
+        if !size.x.is_finite()||!size.y.is_finite()||size.x<=0.||size.y<=0.{
+            runtime.clear_focus();self.owned=false;return FrameOutput::default();
+        }
         let (r,response)=ui.allocate_exact_size(size,Sense::click_and_drag());
         runtime.resize(Rect{x:r.min.x,y:r.min.y,w:r.width(),h:r.height()},scale);
         let clip=r.intersect(ui.clip_rect());
@@ -87,6 +92,18 @@ impl Surface{
 mod tests{
     use super::*;
     use crate::runtime::Layout;
+    #[test]fn zero_viewport_clears_input_capture(){
+        let mut runtime=Runtime::new(Layout::parse(r#"<ui width="100" height="100"><text_field id="note" width="100" height="30"/></ui>"#).unwrap(),Rect{x:0.,y:0.,w:100.,h:100.},ScaleMode::Fit);
+        runtime.input(Input::Press([5.,5.]));assert!(runtime.captured().is_some());
+        let mut surface=Surface::default();
+        let ctx=egui::Context::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                assert!(surface.show(ui,&mut runtime,Vec2::ZERO,ScaleMode::Fit,&Theme::default(),None).actions.is_empty());
+            });
+        });
+        assert!(runtime.focus().is_none());assert!(runtime.captured().is_none());
+    }
     #[test]fn unfocused_surface_does_not_consume_text(){
         let mut runtime=Runtime::new(Layout::parse(r#"<ui width="200" height="100"><text_field id="note" width="100" height="30"/></ui>"#).unwrap(),Rect{x:0.,y:0.,w:200.,h:100.},ScaleMode::Fit);
         let id=runtime.id("note").unwrap();
