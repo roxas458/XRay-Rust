@@ -49,7 +49,7 @@ pub(super) fn stage(t:Texture,used:&mut usize,archived:bool,limits:Limits)->(Tex
     if !archived{*used+=t.rgba.len();}(low,Some(t))
 }
 fn distance(m:&GpuMesh,eye:Vec3)->f32{(m.bounds.center.distance(eye)-m.bounds.radius).max(0.)}
-fn fits(cost:usize,used:usize,cap:usize)->bool{cost<=cap.saturating_sub(used)}
+fn fits(cost:usize,used:usize,cap:usize)->bool{used<=cap&&cost<=cap-used}
 fn room_possible(bytes:usize,used:usize,reclaimable:usize,cap:usize)->bool{fits(bytes,used.saturating_sub(reclaimable),cap)}
 struct PendingUpload{mesh:usize,prepared:PreparedTexture,texture:Arc<wgpu::Texture>,cursor:UploadCursor,archive:bool}
 impl PendingUpload{
@@ -106,20 +106,21 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
     let Scratch{candidates,victims,requested,upload}=scratch;candidates.clear();victims.clear();let mut reclaimable=0usize;
     for (i,m) in meshes.iter_mut().enumerate(){
         let Some(mut entry)=m.stream.take()else{continue;};
-        stats.staged_bytes+=entry.source.as_ref().map_or(0,|t|t.rgba.len());
+        stats.staged_bytes=stats.staged_bytes.saturating_add(entry.source.as_ref().map_or(0,|t|t.rgba.len()));
         let dist=distance(m,eye);let wanted=needed(visible,i,entry.high,dist);
         if wanted{entry.last_needed=now;}
         if entry.high&&!wanted&&now.duration_since(entry.last_needed)>=GRACE{entry.demote(m);stats.evicted+=1;}
         if entry.high{
-            stats.resident+=1;stats.bytes+=entry.cost();
-            if !wanted{victims.push((entry.last_needed,i,entry.cost()));reclaimable+=entry.cost();}
+            stats.resident+=1;stats.bytes=stats.bytes.saturating_add(entry.cost());
+            if !wanted{victims.push((entry.last_needed,i,entry.cost()));reclaimable=reclaimable.saturating_add(entry.cost());}
         }else if wanted&&!entry.failed{candidates.push((dist,i));}
         m.stream=Some(entry);
     }
     victims.sort_unstable_by(|a,b|b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     if let Some(response)=archive.as_mut().and_then(|a|a.poll()){
         let i=response.mesh;
-        let expected=requested.take()==Some((i,response.id));
+        let expected=*requested==Some((i,response.id));
+        if expected{*requested=None;}
         if expected&&upload.is_none(){
             if let Some(m)=meshes.get(i){
                 if let Some(entry)=m.stream.as_ref(){
@@ -143,11 +144,11 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
     if let Some(mut pending)=upload.take(){
         let i=pending.mesh;
         let eligible=meshes.get(i).is_some_and(|m|m.stream.as_ref().is_some_and(|e|!e.high&&!e.failed&&e.key==pending.prepared.key()&&needed(visible,i,true,distance(m,eye))));
-        if eligible{
+        if eligible&&make_room(meshes,victims,&mut reclaimable,pending.prepared.bytes(),&mut stats,limits){
             if pending.advance(queue,limits,&mut stats){
                 let m=&mut meshes[i];let mut entry=m.stream.take().expect("validated stream entry");
                 bind(m,pending.texture,device,layout,if entry.clamped{clamp}else{sampler});
-                entry.high=true;entry.last_needed=now;stats.resident+=1;stats.bytes+=entry.cost();stats.promotions+=1;
+                entry.high=true;entry.last_needed=now;stats.resident+=1;stats.bytes=stats.bytes.saturating_add(entry.cost());stats.promotions+=1;
                 if pending.archive{stats.archive_loaded+=1;}m.stream=Some(entry);
             }else{
                 stats.reserved_bytes=pending.prepared.bytes();stats.prepared_bytes=pending.prepared.bytes();*upload=Some(pending);
@@ -204,5 +205,7 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
         let l=Limits::from_units(0,0,usize::MAX);assert_eq!(l.staging,4*MIB);assert_eq!(l.resident,4*MIB);assert_eq!(l.upload,4*MIB);assert_eq!(l.image,l.resident);
         let l=Limits::from_units(usize::MAX,usize::MAX,0);assert_eq!(l.resident,64*MIB);assert_eq!(l.image,8*MIB);assert_eq!(l.upload,256*1024);
     }
+    #[test]fn over_budget_even_zero_allocation_is_rejected(){assert!(!fits(0,101,100));assert!(fits(0,100,100));assert!(!fits(usize::MAX,1,usize::MAX));}
+    #[test]fn pending_reservation_requires_full_capacity(){assert!(!room_possible(40,90,20,100));assert!(room_possible(40,90,30,100));}
     #[test]fn residency_and_upload_caps(){let l=Limits::default();assert!(fits(128,l.resident-128,l.resident));assert!(!fits(129,l.resident-128,l.resident));assert!(!fits(l.upload+1,0,l.upload));}
 }

@@ -26,3 +26,14 @@ mod tests{
     #[test]fn invalid_samples(){let mut s=FrameStats::default();for v in [0.,-1.,f64::NAN,f64::INFINITY]{s.record(v);}assert!(s.report().is_none());}
     #[test]fn payload(){let p=GpuPayload{vertices:100,indices:40,textures:80,uniforms:16};assert_eq!(p.total(),236);}
 }
+
+/// Logical payload estimates, not driver-reported process RAM or VRAM.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct StreamingMemory { pub retained_cpu:usize,pub prepared_cpu:usize,pub resident_gpu:usize,pub pending_gpu:usize }
+impl StreamingMemory {
+    pub fn cpu_bytes(self)->usize{self.retained_cpu.saturating_add(self.prepared_cpu)}
+    pub fn gpu_bytes(self)->usize{self.resident_gpu.saturating_add(self.pending_gpu)}
+}
+#[cfg(test)]mod streaming_memory_tests{use super::*;
+#[test]fn separate_payloads(){let m=StreamingMemory{retained_cpu:100,prepared_cpu:20,resident_gpu:80,pending_gpu:20};assert_eq!(m.cpu_bytes(),120);assert_eq!(m.gpu_bytes(),100);}
+#[test]fn saturating_payloads(){let m=StreamingMemory{retained_cpu:usize::MAX,prepared_cpu:1,resident_gpu:usize::MAX,pending_gpu:1};assert_eq!(m.cpu_bytes(),usize::MAX);assert_eq!(m.gpu_bytes(),usize::MAX);}}
