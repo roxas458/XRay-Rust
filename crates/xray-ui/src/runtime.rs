@@ -5,6 +5,8 @@ use roxmltree::{Document,Node};
 use std::collections::BTreeMap;
 #[cfg(feature="gui")]
 pub mod egui_adapter;
+#[cfg(feature="gui")]
+pub mod surface;
 mod choices;
 pub use choices::ChoiceRow;
 pub mod bindings;
@@ -198,7 +200,8 @@ impl Runtime{
     pub fn widget(&self,id:WidgetId)->Option<&Widget>{self.layout.widgets.get(id.0)}
     pub fn focus(&self)->Option<WidgetId>{self.focus}
     pub fn pointer(&self)->Option<[f32;2]>{self.pointer}
-    pub fn clear_focus(&mut self){self.focus=None;self.cancel_capture();}
+    pub fn clear_focus(&mut self){self.cancel_composition();self.focus=None;self.cancel_capture();}
+    fn set_focus(&mut self,next:Option<WidgetId>){if self.focus!=next{self.cancel_composition();self.focus=next;}}
     fn cancel_capture(&mut self){self.capture=None;self.pressed_choice=None;}
     pub fn geometry_revision(&self)->u64{self.revision}
     pub fn set_visibility(&mut self,values:&[(WidgetId,bool)])->bool{
@@ -318,13 +321,14 @@ impl Runtime{
     }
     fn advance_focus(&mut self,reverse:bool){
         let len=self.layout.widgets.len();
-        if len==0{self.focus=None;return;}
+        if len==0{self.set_focus(None);return;}
         let start=self.focus.map(|id|id.0);
-        self.focus=(0..len).map(|step|{
+        let next=(0..len).map(|step|{
             let i=if reverse{start.map_or(len-1-step,|i|(i+len-1-step)%len)}
                 else{start.map_or(step,|i|(i+1+step)%len)};
             WidgetId(i)
         }).find(|id|self.accepts(*id));
+        self.set_focus(next);
     }
     fn change(&mut self,id:WidgetId,value:Value)->Option<Action>{
         let old=self.widget(id)?.value;
@@ -355,7 +359,7 @@ impl Runtime{
             Input::Cancel=>{self.cancel_capture();self.pointer=None;None}
             Input::FocusNext{reverse}=>{self.cancel_capture();self.advance_focus(reverse);None}
             Input::Press(p)=>{
-                self.pointer=Some(p);self.capture=self.hit(p);self.focus=self.capture;
+                self.pointer=Some(p);self.cancel_composition();self.capture=self.hit(p);self.set_focus(self.capture);
                 self.pressed_choice=self.capture.and_then(|id|self.choice_at(id,p).map(|row|(id,row)));
                 self.slide(self.capture?,p)
             }

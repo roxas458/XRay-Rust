@@ -95,6 +95,19 @@ impl<T> Cache<T>{
         self.entries.insert(key.to_owned(),Entry{value,info,bytes,last_use:self.clock});true
     }
 }
+/// Upload throttling limits transient CPU allocations and GPU transfers.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct UploadBudget{remaining_bytes:usize,remaining_uploads:usize,pub deferred:u64}
+impl Default for UploadBudget{
+    fn default()->Self{Self{remaining_bytes:usize::MAX,remaining_uploads:usize::MAX,deferred:0}}
+}
+impl UploadBudget{
+    pub fn begin(&mut self,bytes:usize,uploads:usize){self.remaining_bytes=bytes;self.remaining_uploads=uploads;}
+    fn allows(&mut self,bytes:usize)->bool{
+        if bytes>self.remaining_bytes||self.remaining_uploads==0{self.deferred=self.deferred.saturating_add(1);return false;}true
+    }
+    fn charge(&mut self,bytes:usize){self.remaining_bytes-=bytes;self.remaining_uploads-=1;}
+}
 #[cfg(feature="gui")]
 pub mod gui{
     use super::*;
@@ -103,19 +116,21 @@ pub mod gui{
     pub struct Resources{
         pub atlas:Atlas,
         textures:Cache<TextureHandle>,
-        fonts:BTreeMap<String,FontFamily>,max_side:u32,
+        fonts:BTreeMap<String,FontFamily>,max_side:u32,uploads:UploadBudget,
     }
     impl Resources{
         pub fn new(byte_budget:usize,entry_limit:usize)->Self{
             let mut fonts=BTreeMap::new();
             fonts.insert("proportional".into(),FontFamily::Proportional);
             fonts.insert("monospace".into(),FontFamily::Monospace);
-            Self{atlas:Atlas::default(),textures:Cache::new(byte_budget,entry_limit),fonts,max_side:8192}
+            Self{atlas:Atlas::default(),textures:Cache::new(byte_budget,entry_limit),fonts,max_side:8192,uploads:UploadBudget::default()}
         }
         pub fn used_bytes(&self)->usize{self.textures.used_bytes()}
         pub fn texture_count(&self)->usize{self.textures.len()}
         pub fn stats(&self)->CacheStats{self.textures.stats()}
         pub fn set_budget(&mut self,bytes:usize,entries:usize){self.textures.set_limits(bytes,entries);}
+        pub fn begin_upload_frame(&mut self,bytes:usize,count:usize){self.uploads.begin(bytes,count);}
+        pub fn deferred_uploads(&self)->u64{self.uploads.deferred}
         pub fn clear_textures(&mut self){self.textures.clear();}
         pub fn set_device_limit(&mut self,max_side:u32){
             self.max_side=max_side.min(8192);
@@ -136,18 +151,18 @@ pub mod gui{
         pub fn upload(&mut self,ctx:&Context,key:&str,info:TextureInfo,rgba:&[u8])->bool{
             if info.size.iter().any(|v|*v>self.max_side)||info.bytes()!=Some(rgba.len()){return false;}
             if self.textures.info(key)==Some(info){self.textures.get(key);return true;}
-            if !self.textures.prepare(key,info){return false;}
+            if !self.uploads.allows(rgba.len())||!self.textures.prepare(key,info){return false;}
             let [w,h]=info.size;
             let image=ColorImage::from_rgba_unmultiplied([w as usize,h as usize],rgba);
             let tex=ctx.load_texture(key,image,TextureOptions::LINEAR);
-            self.textures.store_prepared(key,info,tex)
+            let stored=self.textures.store_prepared(key,info,tex);
+            if stored{self.uploads.charge(rgba.len());}stored
         }
         pub fn sprite(&mut self,id:&str,rect:Rect)->Option<(TextureId,Rect,[f32;4])>{
             let sprite=self.atlas.get(id)?;
-            let info=self.textures.info(&sprite.texture)?;
+            let (handle,info)=self.textures.get(&sprite.texture)?;
             let uv=sprite.uv(info.size)?;
             let dst=sprite.fit(rect)?;
-            let (handle,_)=self.textures.get(&sprite.texture)?;
             Some((handle.id(),dst,uv))
         }
     }
@@ -195,4 +210,12 @@ mod budget_tests{
         assert_eq!(c.stats(),CacheStats{hits:1,misses:1,evictions:2,inserts:3,bytes:16,entries:1});
         c.clear();assert_eq!(c.stats().bytes,0);assert_eq!(c.stats().evictions,2);
     }
+}
+
+#[cfg(test)]
+#[test]fn upload_budget_defers_and_resets_per_frame(){
+    let mut budget=UploadBudget::default();budget.begin(16,1);
+    assert!(budget.allows(16));budget.charge(16);assert!(!budget.allows(1));
+    budget.begin(8,2);assert!(!budget.allows(9));assert!(budget.allows(8));
+    assert_eq!(budget.deferred,2);
 }

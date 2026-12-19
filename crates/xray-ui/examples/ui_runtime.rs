@@ -43,6 +43,17 @@ fn main()->Result<(),String>{
     let text_handler=Handler::new("local e=...; return e.value_type=='text' and e.value=='GPU'")?;
     assert_eq!(queue.dispatch(&text_handler,1)[0].1,Ok(true));
     runtime.input(Input::Scroll{position:[300.,260.],delta:-80.});
+    #[cfg(feature="gui")]
+    {
+        use xray_ui::runtime::{surface::Surface,egui_adapter::Theme};
+        let ctx=egui::Context::default();
+        let mut surface=Surface::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                surface.show(ui,&mut runtime,egui::Vec2::new(640.,360.),ScaleMode::Fit,&Theme::default(),None);
+            });
+        });
+    }
     println!("Applied volume: {}; visible diagnostic rows: {}",settings.volume,runtime.visible_choices(events).count());
     Ok(())
 }

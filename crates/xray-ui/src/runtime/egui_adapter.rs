@@ -97,22 +97,27 @@ pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resou
                 if inner.width()<=0.||inner.height()<=0.{continue;}
                 let painter=painter.with_clip_rect(inner.intersect(clip));
                 let font=FontId::new(sizing((inner.height()*0.72).clamp(10.,24.)),family.clone());
-                let content=edit.text();
+                let display=edit.display();
+                let content=display.as_ref();
                 if content.is_empty()&&!d.focused{
                     painter.text(inner.left_center(),Align2::LEFT_CENTER,&w.caption,font,alpha(theme.disabled));
                 }else{
                     let galley=painter.layout_no_wrap(content.to_owned(),font.clone(),text);
                     let prefix_width=|byte:usize|painter.layout_no_wrap(content[..byte].to_owned(),font.clone(),text).size().x;
-                    let caret=if d.focused{prefix_width(edit.cursor())}else{0.};
+                    let caret=if d.focused{prefix_width(edit.display_cursor())}else{0.};
                     let offset=(caret-inner.width()+2.).max(0.);
                     let start=Pos2::new(inner.left()-offset,inner.center().y-galley.size().y*0.5);
                     let selected=edit.selection();
-                    if d.focused&&!selected.is_empty(){
+                    if d.focused&&!edit.composing()&&!selected.is_empty(){
                         let a=start.x+prefix_width(selected.start);let b=start.x+prefix_width(selected.end);
                         let selection=egui::Rect::from_min_max(Pos2::new(a.min(b),inner.top()),Pos2::new(a.max(b),inner.bottom()));
                         painter.rect_filled(selection,0.,alpha(theme.active));
                     }
                     painter.galley(start,galley,text);
+                    if let Some(range)=edit.composition_range(){
+                        let y=inner.bottom()-2.;
+                        painter.line_segment([Pos2::new(start.x+prefix_width(range.start),y),Pos2::new(start.x+prefix_width(range.end),y)],Stroke::new(1.,accent));
+                    }
                     if d.focused{
                         let x=start.x+caret;
                         painter.line_segment([Pos2::new(x,inner.top()),Pos2::new(x,inner.bottom())],Stroke::new(1.,accent));
@@ -143,8 +148,16 @@ pub fn dispatch(runtime:&mut Runtime,event:&egui::Event)->Option<Action>{
     let editing=runtime.focus().and_then(|id|runtime.widget(id)).is_some_and(|w|matches!(w.kind,Kind::TextField{..}));
     if editing{
         match event{
-            Event::Text(text)|Event::Paste(text)=>return runtime.insert_text(text),
+            Event::CompositionStart=>{runtime.composition_start();return None;},
+            Event::CompositionUpdate(text)=>{runtime.composition_update(text);return None;},
+            Event::CompositionEnd(text)=>return runtime.composition_end(text),
+            Event::Paste(text)=>{runtime.cancel_composition();return runtime.insert_text(text);},
+            Event::Text(text)=>{
+                if runtime.focus().and_then(|id|runtime.widget(id)).and_then(|w|w.edit.as_ref()).is_some_and(|e|e.composing()){return None;}
+                return runtime.insert_text(text);
+            },
             Event::Key{key,pressed:true,modifiers,..}=>{
+                if *key==Key::Escape&&runtime.cancel_composition(){return None;}
                 let extend=modifiers.shift;
                 let command=match key{
                     Key::ArrowLeft=>Some(EditCommand::Left{extend}),Key::ArrowRight=>Some(EditCommand::Right{extend}),
@@ -163,6 +176,7 @@ pub fn dispatch(runtime:&mut Runtime,event:&egui::Event)->Option<Action>{
             if *pressed{Input::Press([pos.x,pos.y])}else{Input::Release([pos.x,pos.y])}
         }
         Event::PointerGone=>Input::Cancel,
+        Event::WindowFocused(false)=>{runtime.clear_focus();return None;},
         Event::Scroll(delta)=>Input::Scroll{position:runtime.pointer()?,delta:delta.y},
         Event::Key{key,pressed:true,modifiers,..}=>match key{
             Key::Tab=>Input::FocusNext{reverse:modifiers.shift},
@@ -177,4 +191,25 @@ pub fn dispatch(runtime:&mut Runtime,event:&egui::Event)->Option<Action>{
         _=>return None,
     };
     runtime.input(input)
+}
+
+/// Map a screen position to a byte in the committed text, using the same
+/// font and horizontal caret following as the painter.
+pub(super) fn caret_at(ui:&egui::Ui,runtime:&Runtime,id:super::WidgetId,pos:Pos2,resources:Option<&Resources>)->Option<usize>{
+    let w=runtime.widget(id)?;
+    let edit=w.edit.as_ref()?;
+    let r=egui_rect(runtime.geometry(id)?.rect);
+    let inner=r.shrink(5.);
+    if inner.width()<=0.||inner.height()<=0.{return None;}
+    let family=resources.map(|a|a.font(w.font.as_deref())).unwrap_or(egui::FontFamily::Proportional);
+    let size=w.font_size.map_or((inner.height()*0.72).clamp(10.,24.),|v|v*r.height()/w.rect.h).clamp(1.,256.);
+    let font=FontId::new(size,family);
+    let content=edit.text();
+    let painter=ui.painter();
+    let galley=painter.layout_no_wrap(content.to_owned(),font.clone(),Color32::WHITE);
+    let caret=painter.layout_no_wrap(content[..edit.cursor()].to_owned(),font,Color32::WHITE).size().x;
+    let offset=(caret-inner.width()+2.).max(0.);
+    let start=Pos2::new(inner.left()-offset,inner.center().y-galley.size().y*0.5);
+    let index=galley.cursor_from_pos(pos-start).ccursor.index;
+    Some(content.char_indices().nth(index).map_or(content.len(),|(i,_)|i))
 }

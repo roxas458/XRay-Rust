@@ -69,7 +69,7 @@ impl Runtime{
     }
     pub(super) fn validate_interaction(&mut self){
         if self.modal.is_some_and(|id|self.effective_opacity(id)<=0.001||!self.geometry(id).is_some_and(|g|g.enabled)){self.modal=None;}
-        if self.focus.is_some_and(|id|!self.accepts(id)){self.focus=None;}
+        if self.focus.is_some_and(|id|!self.accepts(id)){self.set_focus(None);}
         if self.capture.is_some_and(|id|!self.accepts(id)){self.cancel_capture();}
     }
 }

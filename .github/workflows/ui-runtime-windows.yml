@@ -1,0 +1,71 @@
+name: Windows x64 UI Runtime validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['docs/ui-0920-validation.md']
+permissions:
+  contents: read
+jobs:
+  ui-runtime:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: 'D:\c'
+      CARGO_TARGET_DIR: 'D:\t'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure pinned Rust and short paths
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:CARGO_HOME,$env:CARGO_TARGET_DIR,validation | Out-Null
+          git config --global core.longpaths true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw "Checkout SHA differs" }
+          "commit=$commit" | Set-Content validation/revision.txt
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc --toolchain 1.100.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc +1.100.1 -Vv | Set-Content validation/rustc.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Resolve UI dependencies
+        shell: pwsh
+        run: |
+          if (!(Test-Path Cargo.lock)) {
+            cargo +1.100.1 generate-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Copy-Item Cargo.lock validation/
+          cargo +1.100.1 tree --locked -p xray-ui --features gui | Set-Content validation/ui-tree.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.100.1 tree --locked -p xray-script | Set-Content validation/script-tree.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: UI Runtime regression tests
+        shell: pwsh
+        run: |
+          cargo +1.100.1 test --locked -p xray-ui --lib --features gui --target x86_64-pc-windows-msvc runtime:: 2>&1 | Tee-Object validation/ui-tests.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Typed Lua UI event regression tests
+        shell: pwsh
+        run: |
+          cargo +1.100.1 test --locked -p xray-script --lib --target x86_64-pc-windows-msvc ui_events:: 2>&1 | Tee-Object validation/script-tests.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and execute independent UI example
+        shell: pwsh
+        run: |
+          cargo +1.100.1 build --locked -p xray-ui --example ui_runtime --features gui --release --target x86_64-pc-windows-msvc 2>&1 | Tee-Object validation/example-build.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc\release\examples\ui_runtime.exe'
+          & $exe 2>&1 | Tee-Object validation/example-test.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item $exe validation/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: XRay-Rust-0.92.0-UI-Windows-x64
+          path: validation/
+          if-no-files-found: warn

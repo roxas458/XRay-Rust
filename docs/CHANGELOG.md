@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.92.0 — Full UI Runtime Integration & Pre-Build Audit
+
+- Add an independent egui input surface with focus ownership, pointer capture, clipboard routing, caret placement and per-action Lua event snapshots. Add grapheme-cluster navigation and bounded IME preview/commit, cancel composition on focus changes, and throttle texture uploads optionally per frame. Extend regression coverage and the asset-independent example. Existing game screens are unchanged. Windows UI-only validation is requested separately from ordinary development pushes. [Audit and build scope](ui-0920-validation.md).
+
 ## 0.91.0 — Advanced UI Integration & Runtime Stability
 
 - Extend independent UI runtime with time-driven opacity/translation and inherited alpha, bounded UTF-8 single-line text editing, stable keyed list selection, press/release identity validation, typed text/key Lua events and bounded FIFO dispatch, dynamic texture budget/device limits and cache diagnostics. Connect an opt-in, read-only generic inspector to the renderer frame loop using live viewport and frame interval plus a cached RGBA8 image estimate. Add 13 regression tests and update the asset-free example. Existing game screens are unchanged; no build or test execution. [Architecture and manual validation](ui-0910.md).
