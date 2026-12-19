@@ -4,6 +4,29 @@ use crate::{Mesh,Vertex,DrawMode};
 const EXTRA_MIP_BUDGET:usize=4*1024*1024;
 const BASE_CACHE_BUDGET:usize=24*1024*1024;
 const REGION_GEOMETRY_BUDGET:usize=32*1024*1024;
+const POOL_BUDGET:u64=16*1024*1024;
+const POOL_ENTRIES:usize=128;
+#[derive(Default)]
+struct BufferPool{free:Vec<wgpu::Buffer>,bytes:u64,hits:u64,misses:u64}
+impl BufferPool{
+    fn take(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,data:&[u8],usage:wgpu::BufferUsages)->wgpu::Buffer{
+        let size=data.len() as u64;
+        let usage=usage|wgpu::BufferUsages::COPY_DST;
+        if let Some(i)=self.free.iter().enumerate().filter(|(_,b)|b.usage()==usage&&reusable(b.size(),size)).min_by_key(|(_,b)|b.size()).map(|(i,_)|i){
+            let b=self.free.swap_remove(i);self.bytes-=b.size();self.hits=self.hits.saturating_add(1);queue.write_buffer(&b,0,data);return b;
+        }
+        self.misses=self.misses.saturating_add(1);
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass pooled geometry"),contents:data,usage})
+    }
+    fn recycle(&mut self,b:wgpu::Buffer){
+        if !b.usage().contains(wgpu::BufferUsages::COPY_DST)||b.size()>POOL_BUDGET{return;}
+        while self.free.len()>=POOL_ENTRIES||b.size()>POOL_BUDGET.saturating_sub(self.bytes){
+            let Some(old)=self.free.pop()else{return;};self.bytes-=old.size();
+        }
+        self.bytes+=b.size();self.free.push(b);
+    }
+}
+fn reusable(cap:u64,need:u64)->bool{need>0&&cap>=need&&cap<=need.saturating_mul(2)}
 use std::hash::{Hash,Hasher};
 type TextureKey=(String,DrawMode,u32,u32,u64);
 fn texture_key(m:&Mesh)->TextureKey{
@@ -15,9 +38,9 @@ use xray_physics::Session;
 use wgpu::util::DeviceExt;
 use std::{collections::BTreeMap,sync::Arc};
 type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>+Send>;
-pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<TextureKey,Cached>,flat:Option<Arc<wgpu::Texture>>}
+pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<TextureKey,Cached>,flat:Option<Arc<wgpu::Texture>>,pool:BufferPool}
 impl GrassStream{
-    pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None}}
+    pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None,pool:Default::default()}}
     pub(super) fn set_first(&mut self,first:usize){self.first=first;}
     pub(super) fn advance(&mut self,dt:f32,session:&Session,meshes:&mut Vec<GpuMesh>,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler){
         if !dt.is_finite()||dt<0.||!self.distance.is_finite()||self.distance<=0.{return;}
@@ -71,15 +94,17 @@ impl GrassStream{
                 wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(sampler)},
                 wgpu::BindGroupEntry{binding:2,resource:params.as_entire_binding()},wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:4,resource:wgpu::BindingResource::TextureView(&normal_view)},wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&normal_view)}]}));
             let center=m.vertices.iter().fold(Vec3::ZERO,|a,v|a+Vec3::from_array(v.position))/m.vertices.len() as f32;
-            let vertices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass vertices"),contents:bytemuck::cast_slice::<Vertex,u8>(&m.vertices),usage:wgpu::BufferUsages::VERTEX});
+            let vertices=self.pool.take(device,queue,bytemuck::cast_slice::<Vertex,u8>(&m.vertices),wgpu::BufferUsages::VERTEX);
             let mut index_data=m.indices;
             let spatial=if super::visibility::enabled(){super::visibility::partition(&m.vertices,&mut index_data)}else{Vec::new()};
-            let indices=device.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("grass indices"),contents:bytemuck::cast_slice(&index_data),usage:wgpu::BufferUsages::INDEX});
+            let indices=self.pool.take(device,queue,bytemuck::cast_slice(&index_data),wgpu::BufferUsages::INDEX);
             triangles+=index_data.len()/3;
             let bounds=super::visibility::Bounds::from_vertices(&m.vertices);
             next.push(GpuMesh{base_vertices:Vec::new(),hidden:false,vertices,indices,count:index_data.len() as u32,material,_texture:texture,_normal:flat.clone(),_detail:flat.clone(),_height:flat.clone(),_params:params,transparent:mode.transparent(),material_plan:crate::material_runtime::MaterialPlan::new(mode,false),center,bounds,dynamic:false,spatial,lod:Vec::new(),sectors:Vec::new(),stream:None,impostor:None,facet_cache:std::cell::Cell::new(None)});
         }
-        meshes.truncate(self.first);meshes.extend(next);self.last=Some(feet);
+        for old in meshes.drain(self.first..){self.pool.recycle(old.vertices);self.pool.recycle(old.indices);}
+        meshes.extend(next);self.last=Some(feet);
+        println!("XRAY_GRASS_POOL: cached_buffers={}; cached_bytes={}; hits={}; misses={}",self.pool.free.len(),self.pool.bytes,self.pool.hits,self.pool.misses);
         self.textures.retain(|_,v|Arc::strong_count(&v.texture)>1);
         let mip_bytes=self.textures.values().map(|v|v.mips).sum::<usize>();
         let base_bytes=self.textures.values().map(|v|v.base).sum::<usize>();
@@ -94,4 +119,5 @@ mod tests{use super::*;
     m.material.texture.rgba[0]^=1;assert_ne!(a,texture_key(m));
     let b=texture_key(m);m.material.mode=DrawMode::Cutout(96);assert_ne!(b,texture_key(m));
 }
+#[test]fn buffer_reuse_bounds(){assert!(reusable(128,64));assert!(!reusable(129,64));assert!(!reusable(63,64));assert!(!reusable(0,0));}
 #[test]fn moving_cache(){assert!(!needs_refresh([0.;3],[11.,100.,0.],12.));assert!(needs_refresh([0.;3],[12.,0.,0.],12.));}}
