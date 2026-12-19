@@ -12,6 +12,7 @@ const FAR:f32=120.;
 const GRACE:Duration=Duration::from_secs(3);
 const PROMOTIONS:usize=4;
 #[derive(Default)]pub(super) struct Stats{pub resident:usize,pub bytes:usize,pub uploaded:usize,pub evicted:usize,pub archive_loaded:usize,pub archive_failed:usize,pub pressure_evicted:usize,pub staged_bytes:usize,pub promotions:usize}
+#[derive(Default)]pub(super) struct Scratch{candidates:Vec<(f32,usize)>,victims:Vec<(Instant,usize,usize)>}
 pub(super) struct Entry{source:Option<Texture>,archive_path:Option<String>,size:[u32;2],bytes:usize,fingerprint:Option<u64>,failed:bool,coarse:Arc<wgpu::Texture>,clamped:bool,high:bool,last_needed:Instant}
 impl Entry{
     pub fn new(source:Texture,archive_path:Option<String>,coarse:Arc<wgpu::Texture>,clamped:bool)->Self{
@@ -54,8 +55,8 @@ fn bind(m:&mut GpuMesh,texture:Arc<wgpu::Texture>,device:&wgpu::Device,layout:&w
         wgpu::BindGroupEntry{binding:5,resource:wgpu::BindingResource::TextureView(&height)}]});
     m._texture=texture;
 }
-fn needed(m:&GpuMesh,high:bool,frustum:&Frustum,sector_mask:Option<&[bool]>,eye:Vec3)->bool{
-    !m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&distance(m,eye)<=if high{FAR}else{NEAR}
+fn needed(m:&GpuMesh,high:bool,frustum:&Frustum,sector_mask:Option<&[bool]>,dist:f32)->bool{
+    !m.hidden&&(m.dynamic||frustum.visible(m.bounds))&&(m.dynamic||crate::portal::batch_visible(&m.sectors,sector_mask))&&dist<=if high{FAR}else{NEAR}
 }
 /// Only reclaim already invisible/out-of-range residents. Do not evict a
 /// needed texture to promote another or partially evict for impossible work.
@@ -77,13 +78,13 @@ fn make_room(meshes:&mut [GpuMesh],victims:&mut Vec<(Instant,usize,usize)>,recla
     }
     true
 }
-pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,frustum:&Frustum,sector_mask:Option<&[bool]>,eye:Vec3,mut archive:Option<&mut crate::archive::Client>)->Stats{
-    let now=Instant::now();let mut stats=Stats::default();let mut candidates=Vec::new();
-    let mut victims=Vec::new();let mut reclaimable=0usize;
+pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,frustum:&Frustum,sector_mask:Option<&[bool]>,eye:Vec3,mut archive:Option<&mut crate::archive::Client>,scratch:&mut Scratch)->Stats{
+    let now=Instant::now();let mut stats=Stats::default();
+    let Scratch{candidates,victims}=scratch;candidates.clear();victims.clear();let mut reclaimable=0usize;
     for (i,m) in meshes.iter_mut().enumerate(){
         let Some(mut entry)=m.stream.take()else{continue;};
         stats.staged_bytes+=entry.source.as_ref().map_or(0,|t|t.rgba.len());
-        let dist=distance(m,eye);let wanted=needed(m,entry.high,frustum,sector_mask,eye);
+        let dist=distance(m,eye);let wanted=needed(m,entry.high,frustum,sector_mask,dist);
         if wanted{entry.last_needed=now;}
         if entry.high&&!wanted&&now.duration_since(entry.last_needed)>=GRACE{
             bind(m,entry.coarse.clone(),device,layout,if entry.clamped{clamp}else{sampler});
@@ -102,12 +103,12 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
         if let Some(m)=meshes.get(i){
             if let Some(entry)=m.stream.as_ref(){
                 let bytes=entry.bytes;
-                let wanted=needed(m,false,frustum,sector_mask,eye)&&!entry.high&&!entry.failed;
+                let wanted=needed(m,false,frustum,sector_mask,distance(m,eye))&&!entry.high&&!entry.failed;
                 let valid=response.texture.as_ref().is_ok_and(|t|t.validate().is_ok()&&[t.width,t.height]==entry.size&&cost(t)==bytes&&entry.fingerprint==Some(fingerprint(t)));
                 if !valid{
                     if let Some(entry)=meshes[i].stream.as_mut(){entry.failed=true;}
                     stats.archive_failed+=1;eprintln!("XRAY_ARCHIVE_STREAM: invalid or changed texture for mesh {i}; keeping coarse texture");
-                }else if wanted&&fits(bytes,stats.uploaded,PER_FRAME)&&make_room(meshes,&mut victims,&mut reclaimable,bytes,&mut stats,device,layout,sampler,clamp){
+                }else if wanted&&fits(bytes,stats.uploaded,PER_FRAME)&&make_room(meshes,victims,&mut reclaimable,bytes,&mut stats,device,layout,sampler,clamp){
                     if let Ok(t)=response.texture{
                         let m=&mut meshes[i];let mut entry=m.stream.take().expect("validated stream entry");
                         if let Some(texture)=upload(device,queue,&t){
@@ -121,13 +122,13 @@ pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Que
         }
     }
     candidates.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    for (_,i) in candidates{
+    for &(_,i) in candidates.iter(){
         if stats.promotions>=PROMOTIONS{break;}
         let Some(entry)=meshes[i].stream.as_ref()else{continue;};
         let bytes=entry.cost();
         if entry.high||entry.failed||!fits(bytes,stats.uploaded,PER_FRAME)||!room_possible(bytes,stats.bytes,reclaimable){continue;}
         if entry.source.is_some(){
-            if !make_room(meshes,&mut victims,&mut reclaimable,bytes,&mut stats,device,layout,sampler,clamp){continue;}
+            if !make_room(meshes,victims,&mut reclaimable,bytes,&mut stats,device,layout,sampler,clamp){continue;}
             let m=&mut meshes[i];let mut entry=m.stream.take().expect("validated stream entry");
             if let Some(texture)=entry.source.as_ref().and_then(|source|upload(device,queue,source)){
                 bind(m,texture,device,layout,if entry.clamped{clamp}else{sampler});entry.high=true;

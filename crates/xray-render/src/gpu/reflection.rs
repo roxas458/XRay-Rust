@@ -5,7 +5,7 @@ fn ssr()->bool{std::env::var("XRAY_SSR").as_deref()==Ok("1")}
 fn water_ssr()->bool{std::env::var("XRAY_WATER_SSR").as_deref()==Ok("1")}
 fn refraction()->bool{std::env::var("XRAY_WATER_REFRACTION").as_deref()==Ok("1")}
 fn extent(w:u32,h:u32)->(u32,u32){(w.div_ceil(2),h.div_ceil(2))}
-pub(super) fn bytes(w:u32,h:u32)->u64{let (a,b)=extent(w,h);u64::from(a)*u64::from(b)*8}
+#[cfg(test)]fn bytes(w:u32,h:u32)->u64{crate::framegraph::snapshot_bytes(w,h)}
 fn texture(binding:u32,depth:bool)->wgpu::BindGroupLayoutEntry{wgpu::BindGroupLayoutEntry{binding,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:if depth{wgpu::TextureSampleType::Depth}else{wgpu::TextureSampleType::Float{filterable:false}},view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None}}
 pub(super) fn water_layout(device:&wgpu::Device)->wgpu::BindGroupLayout{device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("water snapshot"),entries:&[texture(5,false)]})}
 struct Targets{_texture:wgpu::Texture,view:wgpu::TextureView,copy:wgpu::BindGroup,trace:wgpu::BindGroup,water:wgpu::BindGroup}
@@ -40,11 +40,13 @@ impl Reflection{
         self.targets=Targets::new(device,&self.copy_layout,&self.trace_layout,water,w,h,source,depth,normal,properties,albedo,uniform);
     }
     pub fn water_group(&self)->Option<&wgpu::BindGroup>{self.refraction.then_some(&self.targets.water)}
-    pub fn draw(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup){
+    pub fn snapshot(&self,encoder:&mut wgpu::CommandEncoder){
         {
             let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("opaque snapshot"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:&self.targets.view,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
             p.set_pipeline(&self.copy);p.set_bind_group(0,&self.targets.copy,&[]);p.draw(0..3,0..1);
         }
+    }
+    pub fn effects(&self,encoder:&mut wgpu::CommandEncoder,target:&wgpu::TextureView,camera:&wgpu::BindGroup,shadow:&wgpu::BindGroup){
         if let Some(gi)=&self.gi{
             let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("screen space diffuse bounce"),color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:target,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,occlusion_query_set:None,timestamp_writes:None});
             p.set_pipeline(gi);p.set_bind_group(0,camera,&[]);p.set_bind_group(1,&self.targets.trace,&[]);p.draw(0..3,0..1);

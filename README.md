@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.85.0-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.86.0-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.85.0:** Configuration-driven independent inventory services, explicit Lua quote adapters, persistent per-instance modifications, native effect validation, and explicit NPC relationship pricing. Mounted data must opt in to the adapter contract; proprietary script calling conventions and broader gameplay compatibility remain unresolved. No build or tests run. [Integration and limitations](docs/inventory-0850.md).
+> **Development status — 0.86.0:** Native Rust render graph, unified screen-target budget with resize recovery, reusable camera draw lists, opt-in FXAA and separable bloom blur, persistent streaming scratch and texture preflight. Existing gameplay compatibility remains experimental. No compilation or tests run. [Renderer architecture and manual validation](docs/render-0860.md).
 
 ## Features
 
@@ -39,7 +39,7 @@ The engine has a native experimental game-session startup path: load the origina
 | Animation | Skeletal animation, CPU/GPU skinning, blends, partial channels, root motion and initial IK |
 | Story & scripting | Supported Lua callbacks, info portions, task state, zones, timers and dialogue conditions |
 | Atmosphere & audio | Weather cycles, original sky textures, rain, wind, ambient audio and footsteps |
-| Renderer | Native wgpu/WGSL Forward and experimental Deferred/HDR modes, shadows, normal/detail maps, SSAO, SSR, PBR, IBL and initial SSGI |
+| Renderer | Native wgpu/WGSL Forward and experimental Deferred/HDR modes, shadows, normal/detail maps, SSAO, SSR, PBR, IBL and initial SSGI, budgeted render graph and optional FXAA/bloom blur |
 
 All entries describe source-level implementations or partial compatibility, not a claim that every original game mechanic is playable.
 

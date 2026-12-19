@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod framegraph;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -55,6 +56,17 @@ pub struct DetailTexture{pub texture:std::sync::Arc<Texture>,pub scale:f32}
 pub struct LodSpan{pub near:std::ops::Range<u32>,pub far:Vec<u32>,pub impostor:Option<u32>}
 pub struct Scene { pub impostors:std::collections::BTreeMap<u32,impostor::Group>,pub impostor_meshes:std::collections::BTreeMap<usize,u32>,pub archive:Option<archive::Client>,pub hom:Vec<[[f32;3];3]>,pub topology:Option<portal::Topology>,pub mesh_sectors:std::collections::BTreeMap<usize,Vec<u16>>,pub lod:std::collections::BTreeMap<usize,Vec<LodSpan>>,pub meshes:Vec<Mesh>, pub normal_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>>,pub surface_properties:std::collections::BTreeMap<String,SurfaceProperties>,pub lights:Vec<lighting::LocalLight>,pub detail_maps:std::collections::BTreeMap<String,DetailTexture>,pub height_maps:std::collections::BTreeMap<String,std::sync::Arc<Texture>> }
 impl Scene {
+    /// Preflight GPU dimensions for all original diffuse and auxiliary maps,
+    /// even if a diffuse image will initially be staged at coarse resolution.
+    pub fn validate_texture_limit(&self,limit:u32)->Result<(),String>{
+        for (name,t) in self.meshes.iter().map(|m|(m.material.name.as_str(),&m.material.texture))
+            .chain(self.normal_maps.iter().map(|(n,t)|(n.as_str(),t.as_ref())))
+            .chain(self.detail_maps.iter().map(|(n,d)|(n.as_str(),d.texture.as_ref())))
+            .chain(self.height_maps.iter().map(|(n,t)|(n.as_str(),t.as_ref()))){
+            if t.width==0||t.height==0||t.width>limit||t.height>limit{return Err(format!("texture {name} exceeds GPU dimension limit {limit}"));}
+        }
+        Ok(())
+    }
     pub fn estimated_bytes(&self)->usize{
         self.meshes.iter().fold(self.hom.len().saturating_mul(36).saturating_add(self.lod_bytes()).saturating_add(self.normal_bytes()).saturating_add(self.detail_bytes()).saturating_add(self.height_bytes()).saturating_add(self.lights.len()*std::mem::size_of::<lighting::LocalLight>()),|sum,m|sum.saturating_add(m.vertices.len().saturating_mul(std::mem::size_of::<Vertex>())).saturating_add(m.indices.len().saturating_mul(4)).saturating_add(m.material.texture.rgba.len()))
     }
@@ -110,6 +122,14 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn device_texture_preflight_covers_auxiliary_maps(){
+        let mut s=Scene::demo();assert!(s.validate_texture_limit(2).is_ok());
+        let oversized=std::sync::Arc::new(Texture{width:3,height:1,rgba:vec![0;12]});
+        s.normal_maps.insert("normal".into(),oversized.clone());assert!(s.validate_texture_limit(2).is_err());s.normal_maps.clear();
+        s.detail_maps.insert("detail".into(),DetailTexture{texture:oversized.clone(),scale:1.});assert!(s.validate_texture_limit(2).is_err());s.detail_maps.clear();
+        s.height_maps.insert("height".into(),oversized);assert!(s.validate_texture_limit(2).is_err());s.height_maps.clear();
+        assert!(s.validate_texture_limit(1).is_err());
+    }
     #[test] fn demo_bounds(){let (c,r)=Scene::demo().bounds().unwrap();assert_eq!(c,[0.,0.,0.5]);assert!(r>1.);}
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
@@ -144,6 +164,12 @@ pub mod diagnostics;
 
 #[cfg(test)]
 mod shader_tests{
+    #[test]fn post_shader_has_all_scheduled_entries(){
+        let m=naga::front::wgsl::parse_str(include_str!("gpu/post.wgsl")).expect("parse post WGSL");
+        for name in ["fs_bloom","fs_blur_h","fs_blur_v","fs_tone","fs_tone_fxaa"]{
+            assert!(m.entry_points.iter().any(|ep|ep.name==name&&ep.stage==naga::ShaderStage::Fragment),"missing {name}");
+        }
+    }
     #[test]fn validate_wgsl(){
         let mut failures=Vec::new();
         for (name,source) in [("preview.wgsl",include_str!("preview.wgsl")),("gpu/sky.wgsl",include_str!("gpu/sky.wgsl")),("gpu/shadow.wgsl",include_str!("gpu/shadow.wgsl")),("gpu/rain.wgsl",include_str!("gpu/rain.wgsl")),("gpu/skinning.wgsl",include_str!("gpu/skinning.wgsl")),("gpu/exposure.wgsl",include_str!("gpu/exposure.wgsl")),("gpu/post.wgsl",include_str!("gpu/post.wgsl")),("gpu/reflection.wgsl",include_str!("gpu/reflection.wgsl")),("gpu/snapshot.wgsl",include_str!("gpu/snapshot.wgsl")),("gpu/ssgi.wgsl",include_str!("gpu/ssgi.wgsl"))]{

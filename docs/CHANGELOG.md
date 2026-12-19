@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.86.0 — Next-Generation Native Rust Renderer
+
+- Consolidate the Forward/Deferred/HDR camera passes in an ordered logical frame graph, unify screen attachment allocation and fallback with recovery on resize, reuse camera draw packets and coalesce contiguous index ranges, separate opaque snapshots from screen-space effects, add optional HDR FXAA and two-pass quarter-resolution bloom blur, reuse texture-stream candidate/victim arrays and preflight original material extents. Add nine regression fixtures (three old budget fixtures replaced by consolidated coverage). No compilation, tests or automatic builds; timing and image parity remain unverified. [Architecture and manual validation](render-0860.md).
+
 ## 0.85.0 — Data-Driven Inventory & Lua Runtime Integration
 
 - Add opt-in configuration-driven repair and modification requests, bounded typed read-only Lua quotes, explicit confirmation and native stale-state/funds/ownership/dependency/mass checks. Persist individual installed modifications in optional format-2 metadata, derive effective weight from installed effects, expose installed identities through Lua and generic inventory UI. Bind service providers and normalized relationship pricing to the online A-Life trader identity; no guessed neutral relation or default repair formula. Add regression fixtures without compiling or executing tests. Proprietary callback conventions and unresolved dynamic prices remain unsupported. [Integration and manual validation](inventory-0850.md).
