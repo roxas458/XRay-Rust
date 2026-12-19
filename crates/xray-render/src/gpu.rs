@@ -348,6 +348,83 @@ impl State {
         }
         self.target_plan=plan;self.schedule=Schedule::new(plan.layout);report_plan(plan);
     }
+    fn key(&mut self,k:KeyCode){
+        match k{KeyCode::ArrowLeft=>self.yaw=(self.yaw-0.12).rem_euclid(std::f32::consts::TAU),KeyCode::ArrowRight=>self.yaw=(self.yaw+0.12).rem_euclid(std::f32::consts::TAU),
+            KeyCode::ArrowUp=>self.pitch=(self.pitch+0.12).min(1.45),KeyCode::ArrowDown=>self.pitch=(self.pitch-0.12).max(-1.45),
+            KeyCode::KeyW=>self.zoom=(self.zoom*0.9).max(1.4),KeyCode::KeyS=>self.zoom=(self.zoom*1.1).min(40.),_=>{}}
+    }
+    fn forward(&self)->Vec3{
+        camera_basis::forward(self.yaw,self.pitch)
+    }
+    fn tick(&mut self){
+        let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
+        if !self.drawable||self.ui.as_ref().is_some_and(|u|u.panels.paused()){return;}
+        self.wind_time=(self.wind_time+dt).rem_euclid(3600.);
+        if let Some(a)=self.animation.as_mut(){
+            a.elapsed=(a.elapsed+dt).rem_euclid(a.seconds);
+            let index=((a.elapsed/a.seconds)*a.frames.len() as f32) as usize;
+            let index=index.min(a.frames.len()-1);
+            if a.last!=Some(index){
+                for (mesh,positions) in self.meshes.iter_mut().zip(&a.frames[index]){
+                    for (v,p) in mesh.base_vertices.iter_mut().zip(positions){v.position=*p;}
+                    self.queue.write_buffer(&mesh.vertices,0,bytemuck::cast_slice(&mesh.base_vertices));
+                }
+                a.last=Some(index);
+            }
+        }
+        if !self.free{return;}
+        if let Some(session)=self.player.as_mut(){
+            let forward=camera_basis::forward(self.yaw,0.);
+            let right=camera_basis::right(forward);
+            let mut direction=Vec3::ZERO;
+            for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right)]{
+                if self.held.contains(&key){direction+=axis;}
+            }
+            if let Some(i)=self.inventory.as_ref(){session.player.set_carried_weight(i.inventory.mass(xray_game::inventory::Owner::Player),i.inventory.capacity());}
+            session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight),crouch:self.held.contains(&KeyCode::ControlLeft)||self.held.contains(&KeyCode::ControlRight),jump:std::mem::take(&mut self.jump)});
+            self.eye=Vec3::from_array(session.player.eye());
+            if let Some(e)=self.environment.as_mut(){e.advance_with_surface(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded,||session.world.ground_material(session.player.feet));}
+            if let Some(live)=self.live.as_mut(){if let Some(i)=self.inventory.as_mut(){for (id,signal) in i.story.drain_npc_signals(){if !live.sim.queue_signal(id,&signal){eprintln!("XRAY_NPC_SIGNAL_SKIP: {id}: {signal}");}}live.sim.update_logic_at(dt,self.environment.as_ref().map(|e|e.seconds()),|k|i.story.has(k));}live.advance(dt,session.player.feet,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref(),&mut session.world);}
+            if let Some(i)=self.inventory.as_mut(){i.campaign_tick(dt,session.player.feet,self.live.as_ref().map(|l|&l.sim));}
+            if let Some(g)=self.grass.as_mut(){g.advance(dt,session,&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler);}
+            return;
+        }
+        let forward=self.forward();let right=camera_basis::right(forward);
+        let mut move_dir=Vec3::ZERO;
+        for (key,axis) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right),(KeyCode::Space,Vec3::Y),(KeyCode::ControlLeft,-Vec3::Y)]{
+            if self.held.contains(&key){move_dir+=axis;}
+        }
+        let speed=if self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight){80.}else{20.};
+        self.eye+=move_dir.normalize_or_zero()*speed*dt;
+    }
+    fn inventory_key(&mut self,key:KeyCode){
+        let Some(session)=self.player.as_ref() else{return;};
+        let Some(view)=self.inventory.as_mut() else{return;};
+        let result=match key{
+            KeyCode::KeyF=>view.pick(session.player.feet),
+            KeyCode::KeyG=>view.drop_last(session.player.feet),
+            KeyCode::KeyI=>{view.print();return;},
+            _=>return,
+        };
+        if let Some(u)=self.ui.as_mut(){let lang=u.panels.settings.language;let message=match &result{Ok(())=>if key==KeyCode::KeyF{lang.text("Item picked up","Предмет подобран")}else{lang.text("Item dropped","Предмет выброшен")},Err(_)=>lang.text("No available item","Нет доступного предмета")};u.notice(message.to_owned());}
+        if let Err(e)=result{eprintln!("XRAY_INVENTORY: {e}");}
+        view.refresh(&mut self.meshes,&self.queue);
+    }
+    fn interact(&mut self){
+        let Some(session)=self.player.as_mut() else{return;};
+        let feet=Vec3::from_array(session.player.feet);
+        let Some(i)=self.doors.iter().enumerate().filter(|(_,d)|feet.distance_squared(Vec3::from_array(d.center()))<=6.25)
+            .min_by(|(_,a),(_,b)|feet.distance_squared(Vec3::from_array(a.center())).total_cmp(&feet.distance_squared(Vec3::from_array(b.center())))).map(|(i,_)|i) else{return;};
+        let door=&mut self.doors[i];
+        if door.open&&(session.world.player_overlaps_box(&session.player,door.min,door.max)||session.world.npc_overlaps_box(door.min,door.max)){return;}
+        let open=!door.open;
+        if session.world.set_object_enabled(door.collider,!open){
+            door.open=open;
+            for &index in &door.meshes{if let Some(m)=self.meshes.get_mut(index){m.hidden=open;}}
+            println!("XRAY_DOOR: id={}; open={open}",door.id);
+        }
+    }
+    fn apply_door_visuals(&mut self){for door in &self.doors{for &index in &door.meshes{if let Some(m)=self.meshes.get_mut(index){m.hidden=door.open;}}}}
     fn draw(&mut self,window:&Window)->Result<(),wgpu::SurfaceError>{
         if !self.drawable{return Ok(());}
         let draw_start=Instant::now();
