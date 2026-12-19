@@ -217,6 +217,12 @@ impl Installation{
         Ok(result)
     }
     /// Read the authored condition section for the registered actor, not a guessed NPC profile.
+    pub fn actor_visual(&self,section:&str)->Result<String,String>{
+        let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
+        let config=project.system_ltx().map_err(err)?;
+        let visual=config.ltx.get_from(section,"visual").map(|v|v.split(';').next().unwrap_or("").trim().trim_matches('"')).filter(|v|!v.is_empty()).ok_or("missing actor visual")?;
+        self.resolve_model(visual)
+    }
     pub fn actor_condition(&self,section:&str)->Result<xray_game::actor::ConditionProfile,String>{
         let project=LtxProject::open_lean_at_search_opt(".", &self.search,Some("configs"),LtxProjectOptions::default()).map_err(err)?;
         let config=project.system_ltx().map_err(err)?;

@@ -58,7 +58,7 @@ impl Crossfade{
     }
 }
 pub struct ActorVisual{pub agent:usize,pub actor_id:u32,pub first:usize,pub model:Arc<Model>,pub key:String,pub elapsed:f32,pub motion:Motion,pub blend:Crossfade}
-pub struct LivePreview{pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>,pub pending_channels:std::collections::BTreeMap<u32,Vec<xray_ui::SavedChannel>>}
+pub struct LivePreview{pub player_visual:Option<PlayerVisual>,pub sim:Simulation,pub visuals:Vec<ActorVisual>,pub agent_models:std::collections::BTreeMap<u32,String>,pub upload_clock:f32,pub playbacks:std::collections::BTreeMap<u32,xray_alife::animation::Playback>,pub pending_channels:std::collections::BTreeMap<u32,Vec<xray_ui::SavedChannel>>}
 // Far stationary agents may retain their last pose between 10 Hz buckets.
 // Moving agents and freshly assigned or transitioning visuals never use this shortcut.
 fn fallback_slot(mode:usize,valid:[bool;3])->Option<usize>{
@@ -149,7 +149,7 @@ impl LivePreview{
             if *done&&!looped{let _=self.sim.queue_signal(*id,"anim_end");}
         }Ok(())
     }
-    pub(super) fn owns_mesh(&self,index:usize)->bool{self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
+    pub(super) fn owns_mesh(&self,index:usize)->bool{self.player_visual.as_ref().is_some_and(|a|index>=a.first&&index-a.first<a.model.rest.len())||self.visuals.iter().any(|a|index>=a.first&&index-a.first<a.model.rest.len())}
     pub(super) fn advance(&mut self,dt:f32,observer:[f32;3],meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>,world:&mut xray_physics::CollisionWorld){
         if !dt.is_finite()||dt<0.||observer.iter().any(|v|!v.is_finite()){return;}
         self.sim.advance_with_ids(dt,observer,|id,from,to|world.npc_edge_fraction_for(Some(id),from,to));
@@ -370,5 +370,37 @@ mod tests{
         let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};
         assert_eq!(b.update(&a,0.05),1.);assert_eq!(b.update(&c,0.05),0.15625);
         assert!(b.source.is_some());assert_eq!(b.update(&c,0.2),1.);assert!(b.source.is_none());
+    }
+}
+
+/// Player body is independent of the NPC slot allocator and A-Life IDs.
+pub struct PlayerVisual{first:usize,model:Arc<Model>,elapsed:f32,last_feet:Option<[f32;3]>,blend:Crossfade}
+impl PlayerVisual{
+    pub fn new(first:usize,model:Arc<Model>)->Self{Self{first,model,elapsed:0.,last_feet:None,blend:Default::default()}}
+    pub(super) fn update(&mut self,dt:f32,feet:[f32;3],yaw:f32,visible:bool,meshes:&mut [GpuMesh],queue:&wgpu::Queue){
+        let distance=self.last_feet.replace(feet).map_or(0.,|p|((p[0]-feet[0]).powi(2)+(p[2]-feet[2]).powi(2)).sqrt());
+        let speed=if dt>0.{distance/dt}else{0.};
+        let mode=if speed>3.5{2}else if speed>0.15{1}else{0};
+        self.elapsed+=dt.max(0.);
+        let sample=fallback_slot(mode,std::array::from_fn(|i|self.model.clips[i].as_ref().is_some_and(Clip::valid))).map_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false},|i|{
+            let c=self.model.clips[i].as_ref().unwrap();Sample{key:ClipKey::Motion(i),frame:self.elapsed.rem_euclid(c.seconds)/c.seconds*c.len() as f32,wrap:true}
+        });
+        let alpha=self.blend.update(&sample,dt);
+        let palette=self.model.rig.as_ref().and_then(|rig|{
+            let target=self.model.bone_pose(&sample)?;
+            let pose=self.blend.source.as_ref().and_then(|s|self.model.bone_pose(s)).and_then(|source|xray_game::skeleton::blend(&source,&target,alpha)).unwrap_or(target);
+            rig.palette(&pose)
+        });
+        let(s,c)=yaw.sin_cos();
+        for(j,rest)in self.model.rest.iter().enumerate(){
+            let Some(mesh)=meshes.get_mut(self.first+j)else{continue;};
+            mesh.hidden=!visible||mesh.base_vertices.len()!=rest.len();
+            if mesh.hidden{continue;}
+            for(i,(v,p))in mesh.base_vertices.iter_mut().zip(rest).enumerate(){
+                let p=match(&self.model.rig,&palette){(Some(r),Some(m))=>r.skin_vertex(j,i,*p,m),_=>*p};
+                v.position=[feet[0]+c*p[0]+s*p[2],feet[1]+p[1],feet[2]-s*p[0]+c*p[2]];
+            }
+            mesh.center=Vec3::from_array(feet);queue.write_buffer(&mesh.vertices,0,bytemuck::cast_slice(&mesh.base_vertices));
+        }
     }
 }

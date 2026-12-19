@@ -158,7 +158,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
     let unresolved_slots=agent_models.iter().filter(|k|k.as_deref().is_some_and(|k|!supported.contains(k))).count();
     println!("XRAY_NPC_VISUAL_COVERAGE: agents_without_loaded_model_slot={unresolved_slots}");
     let agent_models=sim.agents.iter().zip(agent_models).filter_map(|(a,key)|key.map(|k|(a.seed.id,k))).collect();
-    Ok(LivePreview{sim,visuals,agent_models,upload_clock:0.,playbacks:Default::default(),pending_channels:Default::default()})
+    Ok(LivePreview{sim,visuals,player_visual:None,agent_models,upload_clock:0.,playbacks:Default::default(),pending_channels:Default::default()})
 }
 
 fn npc_model_budget(used:usize,slots:usize)->usize{
@@ -173,4 +173,22 @@ fn npc_model_budget(used:usize,slots:usize)->usize{
         assert_eq!(npc_model_budget(total,23),0);
         assert_eq!(npc_model_budget(total-1024,23),1024);
     }
+}
+
+pub fn attach_actor(install:&Installation,section:&str,scene:&mut Scene,feet:[f32;3])->Result<xray_rust::render::gpu::live::PlayerVisual,String>{
+    let path=install.actor_visual(section)?;
+    let requested=["auto-idle","auto-walk","auto-run"].map(str::to_owned);
+    let mut cache=xray_rust::upstream::native::entities::MotionBankCache::default();
+    let (parts,asset)=install.skeletal_model_with_meshes_cached(&path,&requested,8*1024*1024,&mut cache)?;
+    let rest=parts.iter().map(|p|p.positions.clone()).collect();
+    let mut clips=[None,None,None];
+    for (key,(bones,seconds)) in asset.clips{if let Some(i)=requested.iter().position(|k|k==&key){clips[i]=Some(Clip{frames:Vec::new(),bones:Some(bones),seconds});}}
+    let mut textures=BTreeMap::new();let mut bytes=0;
+    let mut meshes=parts.iter().map(|p|crate::objects::mesh(install,p,None,&mut textures,&mut bytes)).collect::<Result<Vec<_>,_>>()?;
+    let cost=meshes.iter().fold(0usize,|n,m|n.saturating_add(m.vertices.len()*std::mem::size_of::<Vertex>()).saturating_add(m.indices.len()*4).saturating_add(m.material.texture.rgba.len()));
+    if meshes.is_empty()||cost>scene.remaining_bytes()||scene.meshes.len()+meshes.len()>4096{return Err("actor visual exceeds scene budget".into());}
+    for m in &mut meshes{for v in &mut m.vertices{for i in 0..3{v.position[i]+=feet[i];}}}
+    let first=scene.meshes.len();scene.meshes.extend(meshes);
+    crate::objects::attach_model_normals(install,scene,first);
+    Ok(xray_rust::render::gpu::live::PlayerVisual::new(first,Arc::new(Model{rest,clips,named:Default::default(),rig:Some(asset.rig),masks:asset.masks,metadata:asset.metadata})))
 }

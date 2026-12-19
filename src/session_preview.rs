@@ -39,8 +39,9 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
         campaign.actor_binding=data.actor_binding;
         inv.validate_object_catalog(&mut data.objects)?;
         report(0.63,"actor and dialogues");
-        let mut surface_steps=Default::default();
+        let mut surface_steps=Default::default();let mut actor_visual=None;
         if let Some(actor)=data.objects.unique_root_actor().and_then(|id|data.objects.record(id)){
+            match crate::alife_preview::attach_actor(&install,&actor.section,&mut scene,session.player.feet){Ok(v)=>actor_visual=Some(v),Err(e)=>eprintln!("XRAY_ACTOR_VISUAL_SKIP: {e}")}
             match install.actor_step_sounds(&actor.section){Ok(rows)=>surface_steps=rows,Err(e)=>eprintln!("XRAY_SURFACE_STEPS_FALLBACK: {e}")}
             match install.actor_condition(&actor.section){
                 Ok(profile)=>{session.player.set_condition_profile(profile);println!("XRAY_ACTOR_CONDITION: section={}; jump_speed={}; authored=true",actor.section,profile.jump_speed);},
@@ -75,7 +76,7 @@ pub fn launch(root:PathBuf,install:Installation,level:String,quality:Quality,cyc
             _=>eprintln!("XRAY_LUA_PROGRAM_SKIP: both XRAY_CAMPAIGN_MODULES and XRAY_CAMPAIGN_ENTRY are required"),
         }
         report(0.66,"NPC models and animations");
-        let live=crate::alife_preview::attach_with_progress(&install,data.simulation,&mut scene,session.player.feet,None,report)?;
+        let mut live=crate::alife_preview::attach_with_progress(&install,data.simulation,&mut scene,session.player.feet,None,report)?;live.player_visual=actor_visual;
         report(0.68,"placed objects and grass");
         let doors=crate::objects::populate_mode(&install,&level,&mut scene,&mut session,true)?;
         println!("XRAY_SESSION: scene_meshes={}; estimated_scene_bytes={}; remaining_scene_bytes={}; doors={}",scene.meshes.len(),scene.estimated_bytes(),scene.remaining_bytes(),doors.len());
