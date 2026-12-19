@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.84.1 — OpenXRay Architecture Compliance & Inventory Correction
+
+- Audit 0.84.0 against subsystem boundaries in OpenXRay 1.6. Remove inferred passive wear, reinforcement effects, default merchant services and guessed condition/portion valuation. Preserve bounded instance state, portions, inventory transactions and format-2 metadata. Load and validate configuration-defined modification graphs without executing unavailable callbacks. Imported traders no longer receive fallback preview or averaged reputation prices. Explicit repair rules remain available to independent engine providers only. Regression fixtures updated and extended; no compilation, tests or automatic builds. [Audit](inventory-0841.md).
+
 ## 0.84.0 — Advanced Inventory, Equipment & Trade Simulation
 
 - Add bounded per-instance condition and reinforcement, active-time equipment wear, transactional repair/reinforcement services with stale quote and reachability checks, condition/portion-sensitive prices and merchant condition limits. Import optional LTX condition and portion settings. Preserve item identity during partial use, expose state through the existing Lua object record, and extend format-2 saves with optional validated metadata. Eleven regression fixtures added. No automatic build or test execution; generic services are not a full retail upgrade system. [Notes](inventory-0840.md).

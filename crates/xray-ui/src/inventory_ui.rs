@@ -140,9 +140,10 @@ fn detail(ui: &mut egui::Ui, row: &Row, lang: Language) {
     ui.label(RichText::new(&row.name).strong().size(19.).color(TEXT));
     if !row.description.is_empty() { ui.label(&row.description); }
     if let Some(state)=row.equipment_state{
-        ui.label(format!("{}: {:.1}% · {}: {}",lang.text("Condition","Состояние"),state.fraction()*100.,lang.text("Reinforcement","Укрепление"),state.reinforcement));
+        ui.label(format!("{}: {:.1}%",lang.text("Condition","Состояние"),state.fraction()*100.));
     }
     if let Some(uses)=row.remaining_uses{ui.label(format!("{}: {uses}",lang.text("Remaining uses","Осталось применений")));}
+    if row.upgrade_nodes>0{ui.label(format!("{}: {} · {}",lang.text("Configured modifications","Модификации в конфигурации"),row.upgrade_nodes,lang.text("Execution unavailable","Установка недоступна")));}
     let stats = row.profile.stats;
     if let Some(v) = stats.power { ui.label(format!("{}: {v:.2}", lang.text("Game power", "Игровая мощность"))); }
     if let Some(v) = stats.spread { ui.label(format!("{}: {v:.2}", lang.text("Game spread", "Игровой разброс"))); }
@@ -233,12 +234,11 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                     });
                     if let Some(o)=partner.filter(|o|o.trader){
                         left.horizontal_wrapped(|ui|{
-                            for (quote,label) in [(row.repair,tr("Repair","Ремонт")),(row.reinforce,tr("Reinforce","Укрепить"))]{
-                                if let Some(quote)=quote.filter(|q|q.trader==o.id){
-                                    let enabled=quote.price<=m.money&&o.money.checked_add(quote.price).is_some_and(|v|v<=1_000_000_000);
-                                    if ui.add_enabled(enabled,egui::Button::new(format!("{label} · {} RU",quote.price))).clicked(){
-                                        actions.push(Action::Service(quote));p.trade_pending=None;
-                                    }
+                            if let Some(quote)=row.repair.filter(|q|q.trader==o.id){
+                                let label=tr("Repair","Ремонт");
+                                let enabled=quote.price<=m.money&&o.money.checked_add(quote.price).is_some_and(|v|v<=1_000_000_000);
+                                if ui.add_enabled(enabled,egui::Button::new(format!("{label} · {} RU",quote.price))).clicked(){
+                                    actions.push(Action::Service(quote));p.trade_pending=None;
                                 }
                             }
                         });
@@ -310,7 +310,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                             }else{ui.label(tr("Empty","Пусто"));}
                             if equipped.is_some() && ui.button(tr("Remove","Снять")).clicked(){actions.push(Action::Unequip(slot));}
                             if let Some(row)=m.rows.iter().find(|r|Some(r.id)==p.selected&&r.slots.contains(&slot)) {
-                                if ui.add_enabled(!m.equipped.contains(&(slot,row.id))&&row.equipment_state.is_none_or(|v|v.condition>0),egui::Button::new(tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}
+                                if ui.add_enabled(!m.equipped.contains(&(slot,row.id)),egui::Button::new(tr("Equip","Экипировать"))).clicked(){actions.push(Action::Equip(row.id,slot));}
                             }
                         });
                     }).response;

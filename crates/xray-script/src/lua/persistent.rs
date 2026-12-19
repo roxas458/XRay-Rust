@@ -244,7 +244,7 @@ impl SessionVm{
                 }
             }
             if let Some((equipment,uses))=status.borrow().get(&id).copied(){
-                if let Some(state)=equipment{t.set("condition",state.fraction())?;t.set("reinforcement",u32::from(state.reinforcement))?;}
+                if let Some(state)=equipment{t.set("condition",state.fraction())?;t.set("legacy_reinforcement",u32::from(state.reinforcement))?;}
                 if let Some(n)=uses{t.set("remaining_uses",u32::from(n))?;}
             }
             Ok(Some(t))
@@ -550,7 +550,7 @@ mod integration_tests{
         inventory.set_consumable_portions("supply",2).unwrap();
         let gear=inventory.insert_supply("gear",Owner::Player,[0.;3]).unwrap();let supply=inventory.insert_supply("supply",Owner::Player,[0.;3]).unwrap();catalog.register_supplies(&inventory).unwrap();
         let gear_key=Catalog::inventory_id(gear).encoded();let supply_key=Catalog::inventory_id(supply).encoded();
-        let source=format!("function start() end; function allowed() local g=xray.object_record({gear_key}); local s=xray.object_record({supply_key}); return g.condition==0.5 and g.reinforcement==0 and s.remaining_uses==1 end");
+        let source=format!("function start() end; function allowed() local g=xray.object_record({gear_key}); local s=xray.object_record({supply_key}); return g.condition==0.5 and g.legacy_reinforcement==0 and g.reinforcement==nil and s.remaining_uses==1 end");
         let p=Program{modules:vec![Source{name:"intro".into(),bytes:source.into_bytes()}],entry:"intro.start".into()};
         let mut r=Runtime::default();r.objects=std::sync::Arc::new(catalog);let story=Story::default();
         let mut vm=SessionVm::new().unwrap();vm.set_inventory_snapshot(&inventory);vm.load_program(&p,&story,&r,&[],[0.;3]).unwrap();

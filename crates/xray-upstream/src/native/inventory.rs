@@ -102,23 +102,34 @@ impl Installation{
             // The original PDA spawn is independent of the character-supply opt-out.
             if o.inherited.get_trader().is_some()&&get("device_pda","inv_weight").is_some(){wanted.entry("device_pda".into()).or_insert(1);}
             if let Owner::Trader(id)=owner{
-                let section=get(&h.section,"trade_section").unwrap_or("trade").trim().trim_matches('"');
-                use xray_game::inventory::maintenance::{ServicePolicy,condition_from_config};
-                inventory.install_service_policy(id,ServicePolicy::from_config(|key|get(&h.section,key).or_else(||get(section,key)).map(str::to_owned)))?;
-                if let Some(min)=get(section,"buy_item_condition_factor").and_then(condition_from_config){inventory.set_trade_min_condition(id,min)?;}
-                let factors=|side:&str|{
-                    let hostile=get(section,&format!("{side}_price_factor_hostile"))?.trim().parse::<f64>().ok()?;
-                    let friendly=get(section,&format!("{side}_price_factor_friendly"))?.trim().parse::<f64>().ok()?;
-                    Factors::new(hostile,friendly)
-                };
-                if let (Some(buy),Some(sell))=(factors("buy"),factors("sell")){
-                    let rules=|key:&str| -> BTreeMap<String,Option<Factors>> {
-                        let mut out=BTreeMap::new();
-                        if let Some(name)=get(section,key).map(str::trim).filter(|v|!v.is_empty()){
-                            if let Some(rows)=config.ltx.section(name){for (item,value) in rows.iter().take(32768){out.insert(item.to_string(),Factors::parse(value));}}
-                        }out
+                use xray_game::inventory::maintenance::condition_from_config;
+                inventory.require_authored_trade(id)?;
+                if let Some(section)=get(&h.section,"trade_section").map(|v|v.trim().trim_matches('"')).filter(|v|!v.is_empty()){
+                    let min_valid=match get(section,"buy_item_condition_factor"){
+                        Some(raw)=>match condition_from_config(raw){
+                            Some(min)=>{inventory.set_trade_min_condition(id,min)?;true},
+                            None=>false,
+                        },
+                        None=>true,
                     };
-                    inventory.install_trade_policy(id,TradePolicy{merchant_buy:buy,merchant_sell:sell,buy_overrides:rules("buy_condition"),sell_overrides:rules("sell_condition")})?;policies+=1;
+                    let factors=|side:&str|{
+                        let hostile=get(section,&format!("{side}_price_factor_hostile"))?.trim().parse::<f64>().ok()?;
+                        let friendly=get(section,&format!("{side}_price_factor_friendly"))?.trim().parse::<f64>().ok()?;
+                        Factors::new(hostile,friendly)
+                    };
+                    if let (true,Some(buy),Some(sell))=(min_valid,factors("buy"),factors("sell")){
+                        let rules=|key:&str| -> Option<BTreeMap<String,Option<Factors>>> {
+                            let mut out=BTreeMap::new();
+                            if let Some(name)=get(section,key).map(str::trim).filter(|v|!v.is_empty()){
+                                let rows=config.ltx.section(name)?;
+                                for (item,value) in rows.iter(){if out.len()>=32768{return None;}out.insert(item.to_string(),Factors::parse(value));}
+                            }
+                            Some(out)
+                        };
+                        if let (Some(buy_overrides),Some(sell_overrides))=(rules("buy_condition"),rules("sell_condition")){
+                            inventory.install_trade_policy(id,TradePolicy{merchant_buy:buy,merchant_sell:sell,buy_overrides,sell_overrides})?;policies+=1;
+                        }
+                    }
                 }
             }
             for (section,count) in wanted{
@@ -137,6 +148,19 @@ impl Installation{
                 for _ in existing..count{match inventory.insert_supply(&section,owner,pos){Ok(_)=>supplied+=1,Err(_)=>{unsupported+=1;break;}}}
             }
         }
+        // Resolve structural metadata only. Missing graphs and callbacks
+        // do not enable synthetic modifications or block inventory loading.
+        let definitions=inventory.definitions().map(|d|d.section.clone()).collect::<Vec<_>>();
+        let mut upgrade_unresolved=0usize;
+        for section in definitions{
+            let Some(roots)=get(&section,"upgrades").filter(|v|!v.trim().is_empty())else{continue;};
+            if inventory.upgrade_layout_count()>=256{upgrade_unresolved+=1;continue;}
+            let result=xray_game::inventory::upgrades::UpgradeLayout::from_config(roots,
+                |s,k|get(s,k).map(str::to_owned),|s|config.ltx.section(s).is_some())
+                .and_then(|layout|inventory.install_upgrade_layout(&section,layout));
+            if let Err(e)=result{upgrade_unresolved+=1;eprintln!("XRAY_UPGRADE_UNRESOLVED: {section}: {e}");}
+        }
+        println!("XRAY_UPGRADE_LAYOUTS: loaded={}; unresolved={upgrade_unresolved}; execution=unsupported",inventory.upgrade_layout_count());
         objects.register_supplies(&inventory)?;
         objects.validate_inventory(&inventory)?;
         println!("XRAY_INVENTORY_SUPPLIES: generated={supplied}; unsupported={unsupported}; trade_policies={policies}; player_items={}; money={}",inventory.items().filter(|i|i.owner==Owner::Player).count(),inventory.money());

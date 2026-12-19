@@ -10,6 +10,7 @@ pub const GENERATED_LIMIT:Id=4096;
 pub mod retail;
 pub mod profile;
 pub mod maintenance;
+pub mod upgrades;
 #[derive(Clone,Debug)]
 pub struct ItemDef{pub section:String,pub name:String,pub grams:u32,pub price:Option<u32>,pub slots:Vec<u16>,pub visual:Option<String>}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
@@ -28,14 +29,15 @@ pub fn nearby(a:[f32;3],b:[f32;3])->bool{finite(a)&&finite(b)&&a.iter().zip(b).m
 pub struct Inventory{
     definitions:BTreeMap<String,ItemDef>,profiles:BTreeMap<String,profile::Profile>,descriptions:BTreeMap<String,String>,items:BTreeMap<Id,Item>,holders:BTreeMap<Id,Holder>,
     equipped:BTreeMap<u16,Id>,capacity:u64,money:u64,events:VecDeque<Change>,
-    generated:BTreeMap<Id,Owner>,actor_object:Option<Id>,trade_rules:BTreeMap<Id,retail::TradePolicy>,
+    generated:BTreeMap<Id,Owner>,actor_object:Option<Id>,trade_rules:BTreeMap<Id,retail::TradePolicy>,authored_trade:std::collections::BTreeSet<Id>,
     maintenance:BTreeMap<String,maintenance::MaintenanceProfile>,equipment_states:BTreeMap<Id,maintenance::EquipmentState>,
-    portions:BTreeMap<String,u16>,remaining_uses:BTreeMap<Id,u16>,services:BTreeMap<Id,maintenance::ServicePolicy>,trade_min_condition:BTreeMap<Id,u16>,
+    portions:BTreeMap<String,u16>,remaining_uses:BTreeMap<Id,u16>,services:BTreeMap<Id,BTreeMap<String,maintenance::RepairRule>>,trade_min_condition:BTreeMap<Id,u16>,
+    upgrade_layouts:BTreeMap<String,std::sync::Arc<upgrades::UpgradeLayout>>,
 }
 impl Inventory{
     pub fn new(capacity:u64,money:u64)->Result<Self,String>{
         if capacity==0||capacity>10_000_000||money>1_000_000_000{return Err("invalid inventory limits".into());}
-        Ok(Self{definitions:BTreeMap::new(),profiles:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new(),generated:BTreeMap::new(),actor_object:None,trade_rules:BTreeMap::new(),maintenance:BTreeMap::new(),equipment_states:BTreeMap::new(),portions:BTreeMap::new(),remaining_uses:BTreeMap::new(),services:BTreeMap::new(),trade_min_condition:BTreeMap::new()})
+        Ok(Self{definitions:BTreeMap::new(),profiles:BTreeMap::new(),descriptions:BTreeMap::new(),items:BTreeMap::new(),holders:BTreeMap::new(),equipped:BTreeMap::new(),capacity,money,events:VecDeque::new(),generated:BTreeMap::new(),actor_object:None,trade_rules:BTreeMap::new(),authored_trade:Default::default(),upgrade_layouts:BTreeMap::new(),maintenance:BTreeMap::new(),equipment_states:BTreeMap::new(),portions:BTreeMap::new(),remaining_uses:BTreeMap::new(),services:BTreeMap::new(),trade_min_condition:BTreeMap::new()})
     }
     pub fn define(&mut self,mut d:ItemDef)->Result<(),String>{
         if d.section.is_empty()||d.section.len()>256||d.grams>1_000_000||d.slots.len()>32||self.definitions.len()>=32768||self.definitions.contains_key(&d.section){return Err("invalid or duplicate item definition".into());}
@@ -95,11 +97,20 @@ impl Inventory{
         if !self.holder(id).is_some_and(|h|h.kind==HolderKind::Trader){return Err("unknown trader policy owner".into());}
         self.trade_rules.insert(id,policy);Ok(())
     }
+    /// Imported holders may not fall back to synthetic preview prices.
+    pub fn require_authored_trade(&mut self,trader:Id)->Result<(),String>{
+        if !self.holder(trader).is_some_and(|h|h.kind==HolderKind::Trader){return Err("unknown trader".into());}
+        self.authored_trade.insert(trader);Ok(())
+    }
     pub fn quote_for(&self,id:Id,trader:Id,buy:bool)->Option<u64>{
         self.holder(trader).filter(|h|h.kind==HolderKind::Trader)?;
         let item=self.item(id)?;if item.owner!=(if buy{Owner::Trader(trader)}else{Owner::Player}){return None;}let base=self.definition(&item.section)?.price?;
         if !buy&&self.trade_min_condition.get(&trader).is_some_and(|min|self.equipment_state(id).is_some_and(|state|state.condition<*min)){return None;}
-        if let Some(policy)=self.trade_rules.get(&trader){self.market_value(id,policy.quote(&item.section,base,buy)?)}else{self.quote(id,buy)}
+        if self.authored_trade.contains(&trader){
+            if self.requires_state_price(id){return None;}
+            return self.trade_rules.get(&trader)?.quote_without_relation(&item.section,base,buy);
+        }
+        if let Some(policy)=self.trade_rules.get(&trader){policy.quote_without_relation(&item.section,base,buy)}else{self.quote(id,buy)}
     }
     pub fn definitions(&self)->impl Iterator<Item=&ItemDef>{self.definitions.values()}
     pub fn items(&self)->impl Iterator<Item=&Item>{self.items.values()}
@@ -151,19 +162,19 @@ impl Inventory{
     pub fn store(&mut self,id:Id,holder:Id,observer:[f32;3])->Result<(),String>{self.move_item(id,Owner::Player,Owner::Container(holder),observer)}
     pub fn equip(&mut self,id:Id,slot:u16)->Result<(),String>{
         let item=self.items.get(&id).ok_or("unknown item")?;
-        if item.owner!=Owner::Player||!self.definitions[&item.section].slots.contains(&slot)||self.equipment_state(id).is_some_and(|state|state.condition==0){return Err("item cannot occupy this slot".into());}
+        if item.owner!=Owner::Player||!self.definitions[&item.section].slots.contains(&slot){return Err("item cannot occupy this slot".into());}
         if self.equipped.get(&slot).is_some_and(|&other|other!=id){return Err("slot occupied".into());}
         self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
     }
     /// Swap a valid player-owned item into a slot; the previous item stays in the bag.
     pub fn equip_replace(&mut self,id:Id,slot:u16)->Result<(),String>{
         let item=self.items.get(&id).ok_or("unknown item")?;
-        if item.owner!=Owner::Player||!self.definitions[&item.section].slots.contains(&slot)||self.equipment_state(id).is_some_and(|state|state.condition==0){return Err("item cannot occupy this slot".into());}
+        if item.owner!=Owner::Player||!self.definitions[&item.section].slots.contains(&slot){return Err("item cannot occupy this slot".into());}
         self.equipped.retain(|_,v|*v!=id);self.equipped.insert(slot,id);Ok(())
     }
     pub fn unequip(&mut self,slot:u16)->bool{self.equipped.remove(&slot).is_some()}
-    pub fn quote(&self,id:Id,buy:bool)->Option<u64>{let item=self.item(id)?;if item.owner==Owner::Consumed{return None;}let base=u64::from(self.definition(&item.section)?.price?);if base==0{return None;}self.market_value(id,if buy{base}else{(base/2).max(1)})}
-    /// Preview prices use authored base cost, with no retail reputation multipliers.
+    pub fn quote(&self,id:Id,buy:bool)->Option<u64>{let item=self.item(id)?;if item.owner==Owner::Consumed{return None;}let base=u64::from(self.definition(&item.section)?.price?);if base==0{return None;}Some(if buy{base}else{(base/2).max(1)})}
+    /// Revalidate the actual holder quote before transferring item and balances.
     pub fn trade(&mut self,id:Id,trader:Id,buy:bool,observer:[f32;3])->Result<u64,String>{
         let item=self.items.get(&id).ok_or("unknown item")?;
         let h=self.holders.get(&trader).filter(|h|h.kind==HolderKind::Trader).ok_or("unknown trader")?;
@@ -305,13 +316,17 @@ impl Inventory{
         }
         for &(id,state) in &s.equipment_states{
             let item=next.item(id).ok_or("unknown saved equipment")?;
-            let profile=next.maintenance.get(&item.section).ok_or("saved equipment has no maintenance profile")?;
-            if state.reinforcement>profile.max_reinforcement{return Err("saved reinforcement exceeds profile limit".into());}
+            // Legacy 0.84.0 tracked equipment solely because it had a slot.
+            // Retain that saved metadata without enabling the removed rules.
+            if item.owner==Owner::Consumed||next.profile(&item.section).effect.is_some()||
+                (!next.maintenance.contains_key(&item.section)&&next.definition(&item.section).is_none_or(|d|d.slots.is_empty())){
+                return Err("invalid saved equipment identity".into());
+            }
             next.equipment_states.insert(id,state);
         }
         for &(id,uses) in &s.remaining_uses{
             let item=next.item(id).ok_or("unknown saved consumable")?;
-            if next.profile(&item.section).effect.is_none()||uses>next.portions.get(&item.section).copied().unwrap_or(1){return Err("saved portions exceed profile limit".into());}
+            if item.owner==Owner::Consumed||next.profile(&item.section).effect.is_none()||uses>next.portions.get(&item.section).copied().unwrap_or(1){return Err("saved portions exceed profile limit".into());}
             next.remaining_uses.insert(id,uses);
         }
         let mut seen=std::collections::BTreeSet::new();

@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.84.0-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.84.1-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.84.0:** Source-only inventory simulation: per-instance condition, abstract wear/reinforcement, quoted merchant services, partial consumable uses, condition-sensitive prices and read-only Lua state. Compilation, tests and interactive Windows validation are pending. [Implementation and validation plan](docs/inventory-0840.md).
+> **Development status — 0.84.1:** Architecture audit and removal of unverified wear, reinforcement, repair and price rules. Configuration-derived upgrade graph metadata, explicit repair authorization, conservative imported trade quotes and format-2 save compatibility. Upgrade callback execution, retail behavior and Windows validation are pending; no build or tests run. [Audit and limitations](docs/inventory-0841.md).
 
 ## Features
 

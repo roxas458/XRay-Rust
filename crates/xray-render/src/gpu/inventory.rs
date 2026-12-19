@@ -4,7 +4,7 @@ use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:xray_game::lifecycle::Tracker,npc_events:std::collections::VecDeque<xray_game::lifecycle::Event>,task_elapsed:f32,task_paused:bool,maintenance_elapsed:f32}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:xray_game::lifecycle::Tracker,npc_events:std::collections::VecDeque<xray_game::lifecycle::Event>,task_elapsed:f32,task_paused:bool}
 /// Sendable startup state; Lua VM and event trackers are created on the
 /// window thread. Only use this conversion before any gameplay ticks.
 pub struct PreparedInventory{
@@ -23,13 +23,13 @@ impl InventoryView{
         if self.lua_attempted||self.lua_vm.is_some(){return Err("cannot transfer active Lua session".into());}
         Ok(PreparedInventory{inventory:self.inventory,visuals:self.visuals,story:self.story,campaign:self.campaign,lua_program:self.lua_program,lua_update:self.lua_update,npc_callback:self.npc_callback})
     }
-    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default(),task_elapsed:0.,task_paused:false,maintenance_elapsed:0.}}
+    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default(),task_elapsed:0.,task_paused:false}}
     pub fn validate_object_catalog(&self,catalog:&mut xray_game::objects::Catalog)->Result<(),String>{catalog.register_supplies(&self.inventory)?;catalog.validate_inventory(&self.inventory)}
     pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();let skipped=campaign.npc_dialogues.prune_invalid();if skipped>0{eprintln!("XRAY_DIALOGUE_SKIP: invalid_graphs={skipped}");}self.story.install_info_disables(campaign.info_disables.clone());self.campaign=campaign;}
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
     pub fn set_npc_callback(&mut self,path:String){self.npc_callback=Some(path);}
-    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;self.npc_state.clear();self.npc_events.clear();self.task_elapsed=0.;self.task_paused=false;self.maintenance_elapsed=0.;}
+    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;self.npc_state.clear();self.npc_events.clear();self.task_elapsed=0.;self.task_paused=false;}
     pub(super) fn gate_candidate(&self,gate:&xray_script::dialogue::Gate)->bool{
         gate.permits_callbacks(&self.story,|path|self.lua_vm.as_ref().is_some_and(|v|v.has_callback(path)))
     }
@@ -56,13 +56,6 @@ impl InventoryView{
         self.story=next;Ok(())
     }
     pub(super) fn campaign_tick(&mut self,dt:f32,feet:[f32;3],sim:Option<&xray_alife::Simulation>){
-        if dt.is_finite()&&dt>0.{
-            self.maintenance_elapsed+=dt.min(0.25);
-            if self.maintenance_elapsed>=60.{
-                self.maintenance_elapsed-=60.;
-                self.inventory.wear_equipped_minute();
-            }
-        }
         if let Err(e)=self.campaign.sample_actor(&mut self.story,feet).and_then(|_|self.campaign.update(&mut self.story,dt)){
             eprintln!("XRAY_CAMPAIGN_PAUSED: {e}");self.campaign.machines.clear();
         }

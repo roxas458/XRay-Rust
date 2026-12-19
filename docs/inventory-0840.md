@@ -1,5 +1,7 @@
 # 0.84.0 — Advanced Inventory, Equipment & Trade Simulation
 
+> Historical note: the unverified passive wear, reinforcement, service and price rules were removed in 0.84.1. See [the corrective audit](inventory-0841.md).
+
 Source-only changes to the independent Rust runtime. No game assets or original scripted upgrade trees are copied.
 
 ## Equipment state and economy
