@@ -24,3 +24,5 @@ Limitations: no interactive GPU/audio or retail installation in CI; full campaig
 ## Subsequent manually requested validations
 
 - 0.88.0 (2026-12-19): requested one Windows x64 validation run for the shader runtime and GPU resource management milestone. This entry triggers the existing release-specific workflow; it does not change automatic build policy or engine source code.
+
+- 0.88.0 retry (2026-12-19): run #22 failed during native target checking with seven E0599 diagnostics. Restored six previously existing State methods from 0.85.0 in the renderer; requested a fresh validation of the corrected revision. Test and package status remain pending.
