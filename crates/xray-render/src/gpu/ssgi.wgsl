@@ -31,7 +31,7 @@ fn oriented_normal(q:vec2<i32>,p:vec3<f32>)->vec3<f32>{
     let props=textureLoad(properties_tex,q,0);
     let bits=u32(round(props.y*255.0));
     // Emissive, nearly metallic, or degenerate receivers need no diffuse gather.
-    let metal=props.z*max(atmosphere.controls.x,atmosphere.hemi.w);
+    let metal=clamp(props.z*max(atmosphere.controls.x,atmosphere.hemi.w),0.0,1.0);
     if props.x>0.25||metal>0.95||length(n)<0.001{return vec4<f32>(0.0);}
     let distance=length(p-atmosphere.eye.xyz);
     if distance>50.0{return vec4<f32>(0.0);}
@@ -68,7 +68,7 @@ fn oriented_normal(q:vec2<i32>,p:vec3<f32>)->vec3<f32>{
         let source_depth=(camera.vp*vec4<f32>(sp,1.0)).w;
         let tolerance=max(0.12,source_depth*0.021);
         let agreement=1.0-smoothstep(tolerance*0.5,tolerance,abs(texel.a-source_depth));
-        if texel.a<65000.0{sum+=min(max(texel.rgb,vec3<f32>(0.0)),vec3<f32>(4.0))*weight*agreement;}
+        if texel.a>0.0&&texel.a<65000.0{sum+=min(max(texel.rgb,vec3<f32>(0.0)),vec3<f32>(4.0))*weight*agreement;}
     }
     let a=textureLoad(albedo_tex,q,0);
     let fog=select(0.0,smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),distance),(bits&1u)!=0u);

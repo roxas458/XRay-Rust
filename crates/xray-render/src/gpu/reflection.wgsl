@@ -53,7 +53,8 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
     }
     let puddle_pattern=sin(world.x*0.47+sin(world.z*0.27))*cos(world.z*0.39)+0.3*sin(world.x*1.1+world.z*0.8);
     let puddle=atmosphere.controls.y*eligible*smoothstep(0.55,0.9,wet)*smoothstep(0.92,0.995,abs(normal.y))*smoothstep(0.1,0.65,puddle_pattern);
-    let rough=mix(mix(clamp(props.w-packed.w*0.65,0.12,1.0),0.24,wet),0.08,puddle);
+    wet=clamp(wet,0.0,1.0);
+    let rough=mix(mix(clamp(props.w-packed.w*0.65,0.12,1.0),0.24,wet),0.08,clamp(puddle,0.0,1.0));
     let gloss=mix(mix(packed.w,max(packed.w,0.7),wet),max(1.0-rough,props.z*0.55),atmosphere.controls.x);
     let reflectivity=max(gloss,puddle)*(1.0-smoothstep(0.65,1.0,rough));
     if reflectivity<0.12{discard;}
@@ -97,10 +98,11 @@ fn reconstruct(p:vec2<f32>,size:vec2<f32>,z:f32)->vec3<f32>{
             let mismatch=abs(hit_sample.a-refined_depth);
             let tolerance=max(0.12,refined_depth*0.021);
             let match_weight=1.0-smoothstep(tolerance*0.5,tolerance,mismatch);
-            if hit_sample.a<65000.0&&match_weight>0.0{
+            if hit_sample.a>0.0&&hit_sample.a<65000.0&&match_weight>0.0{
                 let edge=min(min(refined_uv.x,1.0-refined_uv.x),min(refined_uv.y,1.0-refined_uv.y));
                 let fresnel=0.04+0.96*pow(1.0-clamp(abs(dot(incoming,oriented)),0.0,1.0),5.0);
-                let alpha=reflectivity*(0.2+0.65*fresnel)*smoothstep(0.0,0.09,edge)*(1.0-smoothstep(15.0,28.0,hi))*match_weight;
+                let receiver_fade=1.0-smoothstep(65.0,90.0,distance);
+                let alpha=reflectivity*(0.2+0.65*fresnel)*smoothstep(0.0,0.09,edge)*(1.0-smoothstep(15.0,28.0,hi))*match_weight*receiver_fade;
                 return vec4<f32>(hit_sample.rgb,clamp(alpha,0.0,0.85));
             }
         }
