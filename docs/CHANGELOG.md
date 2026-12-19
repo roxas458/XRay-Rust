@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.94.0 — Advanced Graphics Resource Management & Rendering Stability
+
+- Bounded vegetation geometry buffer reuse, streaming reservation revalidation, shared CPU payload accounting and explicit optional resource cleanup. Full device recreation remains outstanding; Windows compilation and tests pending. [Notes](render-0940.md).
+
 ## 0.93.0 — Native UI Rendering & Performance Optimization
 
 - Add an optional independent wgpu UI backend using the existing egui-wgpu 0.27.2 and wgpu 0.19.4 stack, ordered mesh batching and HiDPI viewport validation, a preflight ledger for font/image texture deltas and explicit resource budgets. Reuse egui's color-independent text geometry, derive caret/selection from the full galley, update same-size atlases in place and avoid duplicate widget traversal in the non-modal case. Add an offscreen independent example, extend regression tests and prepare a manual-only Windows UI workflow. Existing game screens and engine rendering are unchanged; no builds or tests executed. See [architecture and verification](ui-0930.md).

@@ -11,6 +11,7 @@ struct BufferPool{free:Vec<wgpu::Buffer>,bytes:u64,hits:u64,misses:u64}
 impl BufferPool{
     fn take(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,data:&[u8],usage:wgpu::BufferUsages)->wgpu::Buffer{
         let size=data.len() as u64;
+        debug_assert_eq!(size%wgpu::COPY_BUFFER_ALIGNMENT,0);
         let usage=usage|wgpu::BufferUsages::COPY_DST;
         if let Some(i)=self.free.iter().enumerate().filter(|(_,b)|b.usage()==usage&&reusable(b.size(),size)).min_by_key(|(_,b)|b.size()).map(|(i,_)|i){
             let b=self.free.swap_remove(i);self.bytes-=b.size();self.hits=self.hits.saturating_add(1);queue.write_buffer(&b,0,data);return b;
