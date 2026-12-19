@@ -137,7 +137,7 @@ pub fn load(install:&Installation,sections:&[String],level:&str,menu_only:bool)-
     let mut images=BTreeMap::new();let mut bytes=0usize;
     // Keep pause/menu art resident alongside the HUD; the old 64 MiB combined
     // cap discarded the menu background after the deferred world load.
-    let ui_budget=if menu_only{64}else{96}*1024*1024;
+    let ui_budget:usize=if menu_only{64}else{96}*1024*1024;
     let mut wanted=catalog.textures().into_iter().collect::<Vec<_>>();
     // Menu first, then the remaining HUD and panel resources.
     let mut menu=catalog.layouts.values().filter(|l|l.source.contains("ui_mm_main")).flat_map(|l|l.pictures.iter()).filter_map(|p|catalog.sprite(&p.reference,p.crop).map(|s|s.texture)).collect::<std::collections::BTreeSet<_>>();
