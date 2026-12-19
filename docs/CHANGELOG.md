@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.85.0 — Data-Driven Inventory & Lua Runtime Integration
+
+- Add opt-in configuration-driven repair and modification requests, bounded typed read-only Lua quotes, explicit confirmation and native stale-state/funds/ownership/dependency/mass checks. Persist individual installed modifications in optional format-2 metadata, derive effective weight from installed effects, expose installed identities through Lua and generic inventory UI. Bind service providers and normalized relationship pricing to the online A-Life trader identity; no guessed neutral relation or default repair formula. Add regression fixtures without compiling or executing tests. Proprietary callback conventions and unresolved dynamic prices remain unsupported. [Integration and manual validation](inventory-0850.md).
+
 ## 0.84.1 — OpenXRay Architecture Compliance & Inventory Correction
 
 - Audit 0.84.0 against subsystem boundaries in OpenXRay 1.6. Remove inferred passive wear, reinforcement effects, default merchant services and guessed condition/portion valuation. Preserve bounded instance state, portions, inventory transactions and format-2 metadata. Load and validate configuration-defined modification graphs without executing unavailable callbacks. Imported traders no longer receive fallback preview or averaged reputation prices. Explicit repair rules remain available to independent engine providers only. Regression fixtures updated and extended; no compilation, tests or automatic builds. [Audit](inventory-0841.md).

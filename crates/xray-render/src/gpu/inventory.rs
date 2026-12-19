@@ -217,6 +217,31 @@ impl InventoryView{
         if self.last==Some(id)&&self.inventory.item(id).is_some_and(|item|item.owner==Owner::Consumed){self.last=None;}
         Ok(())
     }
+    pub(super) fn trade_confirmed(&mut self,id:Id,holder:Id,incoming:bool,feet:[f32;3],relation:Option<xray_game::inventory::retail::TradeRelation>,price:u64)->Result<(),String>{
+        let mut inventory=self.inventory.clone();let mut story=self.story.clone();
+        inventory.trade_with_relation(id,holder,incoming,feet,relation,Some(price))?;
+        xray_script::inventory_events(&mut story,&inventory.drain())?;
+        self.inventory=inventory;self.story=story;
+        if !incoming&&self.last==Some(id){self.last=None;}
+        Ok(())
+    }
+    pub(super) fn script_requests(&self,item:Id,provider:Id)->Vec<xray_game::inventory::service::ServiceRequest>{
+        let Some(vm)=self.lua_vm.as_ref()else{return vec![];};
+        self.inventory.service_requests(item,provider).into_iter().filter(|r|self.inventory.service_callback(r).is_some_and(|v|vm.has_callback(v))).collect()
+    }
+    pub(super) fn script_quote(&mut self,request:&xray_game::inventory::service::ServiceRequest,npc:u32,npcs:&[xray_script::lua::Npc],feet:[f32;3])->Result<xray_game::inventory::service::ScriptQuote,String>{
+        let input=self.inventory.service_input(request)?;
+        let vm=self.lua_vm.as_mut().ok_or("Lua service session unavailable")?;
+        vm.set_inventory_snapshot(&self.inventory);
+        let terms=vm.inventory_service_terms(&input,npc,&self.story,&self.campaign,npcs,feet)?.ok_or("service denied by configured Lua adapter")?;
+        self.inventory.script_quote(input,terms)
+    }
+    pub(super) fn apply_script_quote(&mut self,confirmed:&xray_game::inventory::service::ScriptQuote,npc:u32,npcs:&[xray_script::lua::Npc],feet:[f32;3])->Result<(),String>{
+        let fresh=self.script_quote(&confirmed.input.request,npc,npcs,feet)?;
+        self.inventory.perform_script_service(confirmed,&fresh,feet)?;
+        if let Some(vm)=self.lua_vm.as_ref(){vm.set_inventory_snapshot(&self.inventory);}
+        Ok(())
+    }
     pub(super) fn exchange(&mut self,id:Id,holder:Id,incoming:bool,feet:[f32;3])->Result<Option<u64>,String>{
         let mut inventory=self.inventory.clone();let mut story=self.story.clone();
         let price=inventory.exchange(id,holder,incoming,feet)?;

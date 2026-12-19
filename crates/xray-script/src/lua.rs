@@ -11,8 +11,13 @@ fn text_only(bytes:&[u8])->Result<(),String>{
 }
 #[derive(Clone,Debug)]
 pub struct Npc{pub id:u32,pub section:String,pub position:[f32;3],pub online:bool,pub identity:Option<xray_alife::character::Identity>,pub scheme:Option<String>,pub state_age:Option<f32>}
-pub fn snapshot(sim:&xray_alife::Simulation)->Vec<Npc>{
-    sim.agents.iter().take(128).map(|a|Npc{id:a.seed.id,section:a.seed.section.clone(),position:a.position,online:a.online,identity:sim.characters.get(&a.seed.id).cloned(),scheme:sim.active_scheme(a.seed.id).map(str::to_owned),state_age:sim.state_age(a.seed.id)}).collect()
+pub fn snapshot(sim:&xray_alife::Simulation)->Vec<Npc>{snapshot_for_npc(sim,None)}
+/// Service callbacks prioritize their actual provider within the existing
+/// snapshot budget; unrelated NPCs cannot crowd it out of the context.
+pub fn snapshot_for_npc(sim:&xray_alife::Simulation,priority:Option<u32>)->Vec<Npc>{
+    let selected=priority.and_then(|id|sim.agents.iter().find(|a|a.seed.id==id));
+    selected.into_iter().chain(sim.agents.iter().filter(|a|Some(a.seed.id)!=priority)).take(128)
+        .map(|a|Npc{id:a.seed.id,section:a.seed.section.clone(),position:a.position,online:a.online,identity:sim.characters.get(&a.seed.id).cloned(),scheme:sim.active_scheme(a.seed.id).map(str::to_owned),state_age:sim.state_age(a.seed.id)}).collect()
 }
 pub fn vm()->Result<Lua,String>{
     let lua=Lua::new_with(StdLib::TABLE|StdLib::STRING|StdLib::MATH|StdLib::JIT,LuaOptions::default()).map_err(err)?;

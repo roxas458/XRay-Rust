@@ -1,5 +1,5 @@
-//! Load a data-defined component modification graph without executing its
-//! callbacks or inventing missing effects. IDs refer only to mounted data.
+//! Load configuration-defined modification graphs. Execution is separate
+//! and requires an explicit service adapter and supported effect data.
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use super::Inventory;
 
@@ -156,6 +156,8 @@ impl Inventory{
     pub fn install_upgrade_layout(&mut self,section:&str,layout:UpgradeLayout)->Result<(),String>{
         if self.definition(section).is_none(){return Err("unknown item definition".into());}
         layout.validate()?;
+        if !self.installed_upgrades.is_empty()&&self.items.values().any(|i|i.section==section&&self.installed_upgrades.contains_key(&i.id)){return Err("cannot replace an installed modification layout".into());}
+        if self.upgrade_rules.contains_key(section){return Err("cannot replace a layout with registered rules".into());}
         let used=self.upgrade_layouts.iter().filter(|(key,_)|key.as_str()!=section)
             .fold(0usize,|sum,(_,v)|sum.saturating_add(v.estimated_bytes()));
         if used.saturating_add(layout.estimated_bytes())>MAX_TOTAL_BYTES{return Err("inventory upgrade layout budget exceeded".into());}

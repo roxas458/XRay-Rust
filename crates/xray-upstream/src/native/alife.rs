@@ -334,6 +334,18 @@ impl Installation{
         story_npcs.retain(|key,id|story_objects.contains_key(key)&&!ambiguous_story.contains(key)&&agent_ids.contains(id));
         trader_npcs.retain(|_,id|agent_ids.contains(id));
         simulation.story_npcs=story_npcs;simulation.trader_npcs=trader_npcs;
+        let mut trade_relations=0usize;
+        if let Ok(config)=&system{
+            let links=simulation.trader_npcs.iter().map(|(&holder,&npc)|(holder,npc)).collect::<Vec<_>>();
+            for (holder,npc) in links{
+                let Some(object)=placed.objects.get(holder as usize)else{continue;};
+                let Some(raw)=config.ltx.get_from(&object.header.section,"xrr_actor_trade_relation")else{continue;};
+                if let Some(relation)=xray_game::inventory::retail::TradeRelation::from_config(raw){
+                    if simulation.set_actor_trade_relation(npc,Some(relation)).is_ok(){trade_relations+=1;}
+                }else{eprintln!("XRAY_TRADE_RELATION_UNRESOLVED: {holder}");}
+            }
+        }
+        println!("XRAY_TRADE_RELATIONS: explicit={trade_relations}");
         println!("XRAY_STORY_NPC_LINKS: story_ids={}; traders={}",simulation.story_npcs.len(),simulation.trader_npcs.len());
         for (&id,(specific,profile)) in &npc_profiles{
             if let Some(record)=character_records.get(specific){let mut record=record.clone();record.profile_id=profile.clone();simulation.characters.insert(id,record);}

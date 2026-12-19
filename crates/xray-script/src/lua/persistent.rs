@@ -6,6 +6,7 @@ use std::{cell::{Cell,RefCell},rc::Rc,collections::{BTreeMap,BTreeSet}};
 use mlua::{Lua,Value,Table,Function,HookTriggers,ChunkMode,UserData,UserDataMethods,RegistryKey};
 mod binder;
 mod modules;
+mod services;
 
 #[derive(Clone,Debug)]
 pub struct Source{pub name:String,pub bytes:Vec<u8>}
@@ -170,7 +171,7 @@ impl UserData for AlifeView{
         });
     }
 }
-type ItemStatus=(Option<xray_game::inventory::maintenance::EquipmentState>,Option<u16>);
+type ItemStatus=(Option<xray_game::inventory::maintenance::EquipmentState>,Option<u16>,Vec<String>);
 pub struct SessionVm{
     lua:Lua,context:Rc<RefCell<Context>>,steps:Rc<Cell<u32>>,modules:Rc<RefCell<modules::Modules>>,failed:bool,
     binders:binder::Binders,inventory_counts:Rc<RefCell<BTreeMap<String,u32>>>,inventory_owners:Rc<RefCell<(Option<u32>,BTreeMap<u64,xray_game::inventory::Owner>)>>,inventory_status:Rc<RefCell<BTreeMap<u64,ItemStatus>>>,
@@ -243,9 +244,10 @@ impl SessionVm{
                     _=>t.set("runtime_parent_status","unresolved")?,
                 }
             }
-            if let Some((equipment,uses))=status.borrow().get(&id).copied(){
+            if let Some((equipment,uses,installed))=status.borrow().get(&id){
                 if let Some(state)=equipment{t.set("condition",state.fraction())?;t.set("legacy_reinforcement",u32::from(state.reinforcement))?;}
-                if let Some(n)=uses{t.set("remaining_uses",u32::from(n))?;}
+                if let Some(n)=uses{t.set("remaining_uses",u32::from(*n))?;}
+                if !installed.is_empty(){let list=lua.create_table()?;for (i,node) in installed.iter().enumerate(){list.raw_set(i+1,node.as_str())?;}t.set("installed_upgrades",list)?;}
             }
             Ok(Some(t))
         }).map_err(err)?).map_err(err)?;
@@ -346,7 +348,8 @@ impl SessionVm{
             let id=xray_game::objects::Catalog::inventory_id(item.id).encoded();
             owners.1.insert(id,item.owner);
             let state=inventory.equipment_state(item.id);let uses=inventory.remaining_uses(item.id);
-            if state.is_some()||uses.is_some(){status.insert(id,(state,uses));}
+            let installed=inventory.installed_upgrades(item.id);
+            if state.is_some()||uses.is_some()||!installed.is_empty(){status.insert(id,(state,uses,installed.to_vec()));}
             if item.owner==xray_game::inventory::Owner::Player{*counts.entry(item.section.clone()).or_default()+=1;}
         }
     }

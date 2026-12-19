@@ -85,7 +85,7 @@ impl Inventory{
         self.profile(&item.section).effect?;
         Some(if item.owner==Owner::Consumed{0}else{self.remaining_uses.get(&id).copied().unwrap_or_else(||self.portions.get(&item.section).copied().unwrap_or(1))})
     }
-    fn persist_equipment(&mut self,id:Id,state:EquipmentState){
+    pub(super) fn persist_equipment(&mut self,id:Id,state:EquipmentState){
         if self.item(id).and_then(|i|self.maintenance.get(&i.section)).is_some_and(|p|p.initial()==state){self.equipment_states.remove(&id);}
         else{self.equipment_states.insert(id,state);}
     }
@@ -116,6 +116,7 @@ impl Inventory{
     /// A mounted-data quote cannot use a fabricated value for damaged or
     /// partly consumed items. A future price resolver must supply it.
     pub(super) fn requires_state_price(&self,id:Id)->bool{
+        if !self.installed_upgrades(id).is_empty(){return true;}
         if self.equipment_state(id).is_some_and(|s|s.condition!=FULL_CONDITION||s.reinforcement!=0){return true;}
         if let Some(uses)=self.remaining_uses(id){
             let total=self.item(id).and_then(|i|self.portions.get(&i.section)).copied().unwrap_or(1);
@@ -133,7 +134,7 @@ impl Inventory{
         Some(ServiceQuote{item,trader,kind,before:state,price:rule.price,target_condition:rule.target_condition})
     }
     /// Revalidate the explicit rule, condition, access and funds before
-    /// mutating any state. Script-backed repair policies are not connected.
+    /// mutating any state. Script adapters use the separate service module.
     pub fn perform_service(&mut self,quote:ServiceQuote,observer:[f32;3])->Result<(),String>{
         if self.service_quote(quote.item,quote.trader,quote.kind)!=Some(quote){return Err("service quote changed or unavailable".into());}
         let holder=self.holder(quote.trader).ok_or("unknown service provider")?;

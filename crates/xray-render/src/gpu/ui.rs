@@ -181,7 +181,7 @@ impl GameUi{
         let (Some(p),Some(i))=(s.player.as_ref(),s.inventory.as_ref())else{return Model{tasks:vec![],level:self.config.level.clone(),position:[0.;3],yaw:0.,time:0.,save_labels:self.save_labels.clone(),equipped:vec![],health:1.,stamina:1.,radiation:0.,total_rows:0,quick_counts:[0;4],weight:0.,capacity:0.,money:0,npcs:0,rows:vec![],line:String::new(),speaker:String::new(),dialogue_history:vec![],choices:vec![],can_talk:false,markers:vec![],hint:String::new(),notices:vec![],partners:vec![]};};
         let table=if self.panels.settings.language==xray_ui::Language::Russian{&self.config.text_ru}else{&self.config.text_en};
         let text=|key:&str|table.get(key).cloned().unwrap_or_else(||key.to_owned());
-        let row=|v:&xray_game::inventory::Item,partner:Option<u32>|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:d.grams,slots:d.slots.clone(),profile:i.inventory.profile(&v.section),can_drop:i.can_drop(v.id),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:match partner{Some(id)=>i.inventory.quote_for(v.id,id,true),None=>i.inventory.quote(v.id,true)},sell:match partner{Some(id)=>i.inventory.quote_for(v.id,id,false),None=>i.inventory.quote(v.id,false)},equipment_state:i.inventory.equipment_state(v.id),remaining_uses:i.inventory.remaining_uses(v.id),repair:partner.and_then(|id|i.inventory.service_quote(v.id,id,xray_game::inventory::maintenance::ServiceKind::Repair)),upgrade_nodes:i.inventory.upgrade_layout(&v.section).map_or(0,|g|g.nodes.len())})};
+        let row=|v:&xray_game::inventory::Item,partner:Option<u32>|{let d=i.inventory.definition(&v.section)?;Some(Row{id:v.id,section:v.section.clone(),name:text(&d.name),grams:i.inventory.item_mass(v.id)?,slots:d.slots.clone(),profile:i.inventory.profile(&v.section),can_drop:i.can_drop(v.id),description:i.inventory.description(&v.section).map(text).unwrap_or_default(),buy:match partner{Some(id)=>i.inventory.quote_for_with_relation(v.id,id,true,s.live.as_ref().and_then(|l|l.sim.trade_relation(id))),None=>i.inventory.quote(v.id,true)},sell:match partner{Some(id)=>i.inventory.quote_for_with_relation(v.id,id,false,s.live.as_ref().and_then(|l|l.sim.trade_relation(id))),None=>i.inventory.quote(v.id,false)},equipment_state:i.inventory.equipment_state(v.id),remaining_uses:i.inventory.remaining_uses(v.id),repair:partner.and_then(|id|i.inventory.service_quote(v.id,id,xray_game::inventory::maintenance::ServiceKind::Repair)),upgrade_nodes:i.inventory.upgrade_layout(&v.section).map_or(0,|g|g.nodes.len()),installed_upgrades:i.inventory.installed_upgrades(v.id).to_vec(),script_requests:if self.panels.selected_item()==Some(v.id){partner.filter(|&id|s.live.as_ref().and_then(|l|l.sim.online_trader(id)).is_some()&&i.inventory.holder(id).and_then(|h|reachable_holder(s,h)).is_some()).map(|id|i.script_requests(v.id,id)).unwrap_or_default()}else{vec![]}})};
         let mut quick_counts=[0usize;4];
         let mut total_rows=0;
         let mut rows=Vec::new();
@@ -299,10 +299,11 @@ impl GameUi{
                 Action::Unequip(slot)=>{s.inventory.as_mut().ok_or_else(||"no inventory".to_owned()).map(|i|{i.inventory.unequip(slot);})},
                 Action::Trade{item,holder,incoming,price}=>{
                     let pos=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).and_then(|h|reachable_holder(s,h));
+                    let relation=s.live.as_ref().and_then(|l|l.sim.trade_relation(holder));
                     match (s.player.as_ref(),s.inventory.as_mut(),pos){
-                        (Some(p),Some(i),Some(pos)) if i.inventory.quote_for(item,holder,incoming)==Some(price)=>{
-                            let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.exchange(item,holder,incoming,p.player.feet));
-                            i.refresh(&mut s.meshes,&s.queue);r.map(|_|())
+                        (Some(p),Some(i),Some(pos))=>{
+                            let r=i.inventory.update_holder_position(holder,pos).and_then(|_|i.trade_confirmed(item,holder,incoming,p.player.feet,relation,price));
+                            if r.is_ok(){i.refresh(&mut s.meshes,&s.queue);}r
                         },
                         _=>Err("trade changed or holder unavailable".into())
                     }
@@ -315,6 +316,28 @@ impl GameUi{
                         },
                         _=>Err("service quote changed or provider unavailable".into())
                     }
+                },
+                Action::RequestScriptService(request)=>{
+                    self.panels.script_pending=None;
+                    (||->Result<(),String>{
+                        if self.panels.screen!=xray_ui::panels::Screen::Inventory||self.panels.partner!=Some(request.provider)||self.panels.selected_item()!=Some(request.item){return Err("service selection changed".into());}
+                        let (npc,npcs,_,feet)=script_service_context(s,request.provider)?;
+                        let quote=s.inventory.as_mut().ok_or("no inventory")?.script_quote(&request,npc,&npcs,feet)?;
+                        self.panels.script_pending=Some(xray_ui::panels::PendingScriptService{quote,npc});
+                        Ok(())
+                    })()
+                },
+                Action::ConfirmScriptService=>{
+                    (||->Result<(),String>{
+                        let pending=self.panels.script_pending.take().ok_or("no pending service quote")?;
+                        let request=&pending.quote.input.request;
+                        if self.panels.screen!=xray_ui::panels::Screen::Inventory||self.panels.partner!=Some(request.provider)||self.panels.selected_item()!=Some(request.item){return Err("service selection changed".into());}
+                        let (npc,npcs,pos,feet)=script_service_context(s,request.provider)?;
+                        if npc!=pending.npc{return Err("service NPC changed".into());}
+                        let i=s.inventory.as_mut().ok_or("no inventory")?;
+                        i.inventory.update_holder_position(request.provider,pos)?;
+                        i.apply_script_quote(&pending.quote,npc,&npcs,feet)
+                    })()
                 },
                 Action::Exchange{item,holder,incoming}=>{
                     // Only containers can bypass the explicit trade quote.
@@ -368,8 +391,12 @@ fn holder_position(s:&State,h:&xray_game::inventory::Holder)->Option<[f32;3]>{
     // Standalone inventory preview retains static holders. In a live session
     // a trader must correspond to an imported, online NPC.
     let Some(live)=s.live.as_ref()else{return Some(h.position);};
-    let id=live.sim.trader_npcs.get(&h.id)?;
-    live.sim.agents.iter().find(|a|a.seed.id==*id&&a.online).map(|a|a.position)
+    let id=live.sim.online_trader(h.id)?;
+    if let Some(i)=s.inventory.as_ref(){
+        let catalog=&i.campaign.objects;
+        if !catalog.is_empty()&&catalog.npc(id)!=Some(xray_game::objects::ObjectId::Placed(h.id)){return None;}
+    }
+    live.sim.agents.iter().find(|a|a.seed.id==id&&a.online).map(|a|a.position)
 }
 fn interaction_reachable(p:&xray_physics::Session,pos:[f32;3])->bool{
     let feet=p.player.feet;
@@ -379,6 +406,14 @@ fn reachable_holder(s:&State,h:&xray_game::inventory::Holder)->Option<[f32;3]>{
     let pos=holder_position(s,h)?;
     let p=s.player.as_ref()?;
     interaction_reachable(p,pos).then_some(pos)
+}
+fn script_service_context(s:&State,holder:u32)->Result<(u32,Vec<xray_script::lua::Npc>,[f32;3],[f32;3]),String>{
+    let live=s.live.as_ref().ok_or("script service requires live A-Life")?;
+    let npc=live.sim.online_trader(holder).ok_or("service NPC offline")?;
+    let h=s.inventory.as_ref().and_then(|i|i.inventory.holder(holder)).ok_or("unknown provider")?;
+    let pos=reachable_holder(s,h).ok_or("provider out of reach or obstructed")?;
+    let feet=s.player.as_ref().ok_or("no player")?.player.feet;
+    Ok((npc,xray_script::lua::snapshot_for_npc(&live.sim,Some(npc)),pos,feet))
 }
 fn nearby_npcs(s:&State)->Vec<u32>{
     let (Some(p),Some(l))=(s.player.as_ref(),s.live.as_ref())else{return Vec::new();};

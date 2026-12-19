@@ -193,8 +193,21 @@ mod crowd;
 pub mod switching;
 #[derive(Clone,Debug)]
 pub struct SmartCover{pub name:String,pub description:String,pub position:Point,pub node:u32,pub yaw:f32}
-pub struct Simulation{switch_profile:switching::SwitchProfile,pub population:population::Population,pub world_graph:Option<population::WorldGraph>,pub story_npcs:std::collections::BTreeMap<u32,u32>,pub trader_npcs:std::collections::BTreeMap<u32,u32>,last_game_time:Option<f32>,pub characters:std::collections::BTreeMap<u32,character::Identity>,pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
+pub struct Simulation{switch_profile:switching::SwitchProfile,pub population:population::Population,pub world_graph:Option<population::WorldGraph>,pub story_npcs:std::collections::BTreeMap<u32,u32>,pub trader_npcs:std::collections::BTreeMap<u32,u32>,actor_trade_relations:std::collections::BTreeMap<u32,xray_game::inventory::retail::TradeRelation>,last_game_time:Option<f32>,pub characters:std::collections::BTreeMap<u32,character::Identity>,pub nav:Navigation,pub terrains:Vec<Terrain>,pub patrols:Vec<Patrol>,pub agents:Vec<Agent>,pub covers:std::collections::BTreeMap<String,SmartCover>,cover_owners:std::collections::BTreeMap<String,u32>,accumulator:f32,plan_cursor:usize,assigned:HashMap<u32,u32>,jobs:Vec<Job>,job_by_agent:HashMap<u32,usize>,job_names:HashMap<u32,Vec<String>>,logic:HashMap<(u32,String),logic::Scheme>,active_logic:HashMap<u32,logic::Active>,logic_elapsed:f32,job_refresh:f32,root_speeds:HashMap<u32,[Option<f32>;2]>,root_curves:HashMap<u32,[Option<std::sync::Arc<xray_game::skeleton::RootCurve>>;2]>,move_cursor:usize,exit_catalog:HashMap<(u32,String),(String,f32)>,exits:std::collections::BTreeMap<u32,logic::Exit>,pending_signals:HashMap<u32,std::collections::BTreeSet<String>>}
 impl Simulation{
+    /// Explicit relation values are not derived from faction or reputation.
+    pub fn set_actor_trade_relation(&mut self,npc:u32,value:Option<xray_game::inventory::retail::TradeRelation>)->Result<(),String>{
+        if !self.agents.iter().any(|a|a.seed.id==npc){return Err("unknown relation NPC".into());}
+        match value{Some(v)=>{self.actor_trade_relations.insert(npc,v);},None=>{self.actor_trade_relations.remove(&npc);}}
+        Ok(())
+    }
+    pub fn online_trader(&self,holder:u32)->Option<u32>{
+        let id=*self.trader_npcs.get(&holder)?;
+        self.agents.iter().any(|a|a.seed.id==id&&a.online).then_some(id)
+    }
+    pub fn trade_relation(&self,holder:u32)->Option<xray_game::inventory::retail::TradeRelation>{
+        self.actor_trade_relations.get(&self.online_trader(holder)?).copied()
+    }
     pub fn new(nav:Navigation,terrains:Vec<Terrain>,patrols:Vec<Patrol>,seeds:Vec<Seed>)->Self{
         let mut agents=Vec::new();let mut ids=std::collections::BTreeSet::new();
         for seed in seeds.into_iter().take(128){
@@ -206,7 +219,7 @@ impl Simulation{
                 .filter(|t|t.2<40.).min_by(|a,b|a.2.total_cmp(&b.2)).map(|(i,j,_)|(i,j));
             agents.push(Agent{seed,position,yaw:0.,online:false,motion:Motion::Idle,behavior:Behavior::Waiting,distance_travelled:0.,root_phase:None,root_distance:0.,root_mode:None,blocked_time:0.,avoid:None,node,route:Vec::new(),cursor:0,pause:0.,offline_time:0.,patrol,incidental_patrol:patrol.map(|(p,_)|p)});
         }
-        Self{switch_profile:Default::default(),population:Default::default(),world_graph:None,story_npcs:Default::default(),trader_npcs:Default::default(),last_game_time:None,characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
+        Self{switch_profile:Default::default(),population:Default::default(),world_graph:None,story_npcs:Default::default(),trader_npcs:Default::default(),actor_trade_relations:Default::default(),last_game_time:None,characters:Default::default(),nav,terrains,patrols,agents,covers:Default::default(),cover_owners:Default::default(),accumulator:0.,plan_cursor:0,assigned:HashMap::new(),jobs:Vec::new(),job_by_agent:HashMap::new(),job_names:HashMap::new(),logic:HashMap::new(),active_logic:HashMap::new(),logic_elapsed:0.,job_refresh:0.,root_speeds:HashMap::new(),root_curves:HashMap::new(),move_cursor:0,exit_catalog:HashMap::new(),exits:Default::default(),pending_signals:HashMap::new()}
     }
     pub fn set_switch_profile(&mut self,profile:switching::SwitchProfile){self.switch_profile=profile;}
     pub fn switch_profile(&self)->switching::SwitchProfile{self.switch_profile}
@@ -626,6 +639,15 @@ mod tests{
         s.advance(0.1,[0.;3]);assert!(s.agents[0].online);
         s.advance(0.1,[23.,0.,0.]);assert!(s.agents[0].online);
         s.advance(0.1,[40.,0.,0.]);assert!(!s.agents[0].online);
+    }
+    #[test]fn trade_relation_requires_current_online_npc_binding(){
+        use xray_game::inventory::retail::TradeRelation;
+        let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);s.trader_npcs.insert(5,1);
+        let relation=TradeRelation::from_basis_points(7500).unwrap();
+        s.set_actor_trade_relation(1,Some(relation)).unwrap();assert_eq!(s.trade_relation(5),None);
+        s.advance(0.1,[0.;3]);assert_eq!(s.trade_relation(5),Some(relation));
+        s.set_actor_trade_relation(1,None).unwrap();assert_eq!(s.trade_relation(5),None);
+        s.set_actor_trade_relation(1,Some(relation)).unwrap();s.advance(0.1,[200.,0.,0.]);assert_eq!(s.trade_relation(5),None);
     }
     #[test]fn online_hysteresis(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);s.advance(0.1,[0.;3]);assert!(s.agents[0].online);s.advance(0.1,[90.,0.,0.]);assert!(s.agents[0].online);s.advance(0.1,[110.,0.,0.]);assert!(!s.agents[0].online);}
     #[test]fn offline_advances(){let mut s=Simulation::new(nav(),vec![],vec![],vec![seed()]);for _ in 0..30{s.advance(0.1,[200.,0.,0.]);}assert!(s.agents[0].position[0]>0.);assert!(!s.agents[0].online);}

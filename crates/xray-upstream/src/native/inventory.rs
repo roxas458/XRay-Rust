@@ -104,6 +104,11 @@ impl Installation{
             if let Owner::Trader(id)=owner{
                 use xray_game::inventory::maintenance::condition_from_config;
                 inventory.require_authored_trade(id)?;
+                match xray_game::inventory::service::ProviderPolicy::from_config(|key|get(&h.section,key).map(str::to_owned)){
+                    Ok(Some(policy))=>inventory.install_provider_policy(id,policy)?,
+                    Ok(None)=>{},
+                    Err(e)=>eprintln!("XRAY_SCRIPT_PROVIDER_UNRESOLVED: {id}: {e}"),
+                }
                 if let Some(section)=get(&h.section,"trade_section").map(|v|v.trim().trim_matches('"')).filter(|v|!v.is_empty()){
                     let min_valid=match get(section,"buy_item_condition_factor"){
                         Some(raw)=>match condition_from_config(raw){
@@ -120,7 +125,7 @@ impl Installation{
                     if let (true,Some(buy),Some(sell))=(min_valid,factors("buy"),factors("sell")){
                         let rules=|key:&str| -> Option<BTreeMap<String,Option<Factors>>> {
                             let mut out=BTreeMap::new();
-                            if let Some(name)=get(section,key).map(str::trim).filter(|v|!v.is_empty()){
+                            if let Some(name)=get(section,key).map(|v|v.trim().trim_matches('"')).filter(|v|!v.is_empty()){
                                 let rows=config.ltx.section(name)?;
                                 for (item,value) in rows.iter(){if out.len()>=32768{return None;}out.insert(item.to_string(),Factors::parse(value));}
                             }
@@ -148,19 +153,29 @@ impl Installation{
                 for _ in existing..count{match inventory.insert_supply(&section,owner,pos){Ok(_)=>supplied+=1,Err(_)=>{unsupported+=1;break;}}}
             }
         }
-        // Resolve structural metadata only. Missing graphs and callbacks
-        // do not enable synthetic modifications or block inventory loading.
+        // Resolve topology, then opt-in independent adapter rules. Missing
+        // effects or callbacks do not enable synthetic modifications.
         let definitions=inventory.definitions().map(|d|d.section.clone()).collect::<Vec<_>>();
-        let mut upgrade_unresolved=0usize;
+        let mut upgrade_unresolved=0usize;let mut adapters=0usize;
         for section in definitions{
             let Some(roots)=get(&section,"upgrades").filter(|v|!v.trim().is_empty())else{continue;};
             if inventory.upgrade_layout_count()>=256{upgrade_unresolved+=1;continue;}
             let result=xray_game::inventory::upgrades::UpgradeLayout::from_config(roots,
                 |s,k|get(s,k).map(str::to_owned),|s|config.ltx.section(s).is_some())
                 .and_then(|layout|inventory.install_upgrade_layout(&section,layout));
-            if let Err(e)=result{upgrade_unresolved+=1;eprintln!("XRAY_UPGRADE_UNRESOLVED: {section}: {e}");}
+            if let Err(e)=result{upgrade_unresolved+=1;eprintln!("XRAY_UPGRADE_UNRESOLVED: {section}: {e}");continue;}
+            let nodes=inventory.upgrade_layout(&section).map(|l|l.nodes.iter().map(|(id,node)|(id.clone(),node.effect_section.clone())).collect::<Vec<_>>()).unwrap_or_default();
+            for (id,effect) in nodes{
+                match xray_game::inventory::service::UpgradeRule::from_config(get(&id,"xrr_upgrade_adapter"),|key|get(&effect,key).map(str::to_owned)){
+                    Ok(Some(rule))=>match inventory.install_upgrade_rule(&section,&id,rule){
+                        Ok(())=>adapters+=1,Err(e)=>eprintln!("XRAY_UPGRADE_ADAPTER_UNRESOLVED: {section}/{id}: {e}"),
+                    },
+                    Ok(None)=>{},
+                    Err(e)=>eprintln!("XRAY_UPGRADE_ADAPTER_UNRESOLVED: {section}/{id}: {e}"),
+                }
+            }
         }
-        println!("XRAY_UPGRADE_LAYOUTS: loaded={}; unresolved={upgrade_unresolved}; execution=unsupported",inventory.upgrade_layout_count());
+        println!("XRAY_UPGRADE_LAYOUTS: loaded={}; unresolved={upgrade_unresolved}; explicit_adapters={adapters}",inventory.upgrade_layout_count());
         objects.register_supplies(&inventory)?;
         objects.validate_inventory(&inventory)?;
         println!("XRAY_INVENTORY_SUPPLIES: generated={supplied}; unsupported={unsupported}; trade_policies={policies}; player_items={}; money={}",inventory.items().filter(|i|i.owner==Owner::Player).count(),inventory.money());

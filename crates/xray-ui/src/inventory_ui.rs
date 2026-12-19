@@ -29,6 +29,7 @@ fn stage(m: &Model, partner: &Partner, id: u32, incoming: bool, p: &mut Panels, 
     }
     if partner.trader {
         if let Some(quote) = if incoming { row.buy } else { row.sell } {
+            p.script_pending=None;
             p.trade_pending = Some(Pending{item:id, holder:partner.id, incoming, quote});
         }
     } else {
@@ -65,7 +66,7 @@ fn group_rows<'a>(rows:&[&'a Row],enabled:bool,selected:Option<u32>,m:&Model)
     if !enabled{return (rows.to_vec(),std::collections::BTreeMap::new());}
     let equipped=m.equipped.iter().map(|&(_,id)|id).collect::<std::collections::BTreeSet<_>>();
     let groups=crate::grid::display_groups(rows.iter().map(|r|{
-        let key=(r.slots.is_empty()&&r.equipment_state.is_none()&&!equipped.contains(&r.id)).then_some(
+        let key=(r.slots.is_empty()&&r.equipment_state.is_none()&&r.installed_upgrades.is_empty()&&!equipped.contains(&r.id)).then_some(
             (r.section.as_str(),r.grams,r.can_drop,r.buy,r.sell,r.remaining_uses));
         (r.id,key)
     }));
@@ -143,7 +144,8 @@ fn detail(ui: &mut egui::Ui, row: &Row, lang: Language) {
         ui.label(format!("{}: {:.1}%",lang.text("Condition","Состояние"),state.fraction()*100.));
     }
     if let Some(uses)=row.remaining_uses{ui.label(format!("{}: {uses}",lang.text("Remaining uses","Осталось применений")));}
-    if row.upgrade_nodes>0{ui.label(format!("{}: {} · {}",lang.text("Configured modifications","Модификации в конфигурации"),row.upgrade_nodes,lang.text("Execution unavailable","Установка недоступна")));}
+    if row.upgrade_nodes>0{ui.label(format!("{}: {}/{}",lang.text("Installed modifications","Установленные модернизации"),row.installed_upgrades.len(),row.upgrade_nodes));}
+    if !row.installed_upgrades.is_empty(){ui.label(row.installed_upgrades.join(", "));}
     let stats = row.profile.stats;
     if let Some(v) = stats.power { ui.label(format!("{}: {v:.2}", lang.text("Game power", "Игровая мощность"))); }
     if let Some(v) = stats.spread { ui.label(format!("{}: {v:.2}", lang.text("Game spread", "Игровой разброс"))); }
@@ -158,9 +160,10 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
     let tr = |en,ru| lang.text(en,ru);
     let mut actions = Vec::new();
     if p.partner.is_some_and(|id| !m.partners.iter().any(|o| o.id == id)) {
-        p.partner = None; p.partner_selected = None; p.trade_pending = None; p.drag = None; p.drag_slot=None;
+        p.partner = None; p.partner_selected = None; p.trade_pending = None; p.script_pending=None; p.drag = None; p.drag_slot=None;
     }
     if p.selected.is_some_and(|id| !m.rows.iter().any(|r| r.id == id)) { p.selected = None; }
+    if p.script_pending.as_ref().is_some_and(|v|Some(v.quote.input.request.item)!=p.selected||Some(v.quote.input.request.provider)!=p.partner){p.script_pending=None;}
     let old_partner = p.partner;
     let mut bag_rect = None;
     let mut other_rect = None;
@@ -181,7 +184,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
             for o in &m.partners { ui.selectable_value(&mut p.partner, Some(o.id), &o.name); }
         });
         if old_partner != p.partner {
-            p.partner_selected = None; p.trade_pending = None; p.drag = None; p.drag_slot=None; p.partner_page = 0; p.partner_query.clear();
+            p.partner_selected = None; p.trade_pending = None; p.script_pending=None; p.drag = None; p.drag_slot=None; p.partner_page = 0; p.partner_query.clear();
             return; // Prices and rows must be rebuilt for the newly selected holder.
         }
         let partner = p.partner.and_then(|id| m.partners.iter().find(|o| o.id == id));
@@ -215,7 +218,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                     let visible=page(ui,&bag,&mut p.bag_page);
                     for (row,response) in item_grid(ui,visible,p.selected,skin,"bag",m,&bag_counts) {
                         reorder_targets.push((row.id,response.rect.intersect(ui.clip_rect())));
-                        if response.clicked() || response.drag_started() { p.selected=Some(row.id); p.trade_pending=None; }
+                        if response.clicked() || response.drag_started() { p.selected=Some(row.id); p.trade_pending=None; p.script_pending=None; }
                         if response.drag_started() { p.drag=Some(row.id);p.drag_slot=None; }
                         if response.double_clicked() && row.profile.effect.is_some() && partner.is_none() { actions.push(Action::Use(row.id)); }
                     }
@@ -242,6 +245,40 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                                 }
                             }
                         });
+                        use xray_game::inventory::service::ServiceAction;
+                        if !row.script_requests.is_empty(){
+                            left.collapsing(tr("Configured services","Настроенные услуги"),|ui|{
+                                for request in &row.script_requests{
+                                    let caption=match &request.action{
+                                        ServiceAction::Repair=>tr("Request repair quote","Запросить цену ремонта").to_owned(),
+                                        ServiceAction::Upgrade(node)=>format!("{}: {node}",tr("Request modification","Запросить модернизацию")),
+                                    };
+                                    if ui.button(caption).clicked(){
+                                        p.script_pending=None;p.trade_pending=None;
+                                        actions.push(Action::RequestScriptService(request.clone()));
+                                    }
+                                }
+                            });
+                        }
+                        if let Some(pending)=p.script_pending.as_ref().filter(|q|q.quote.input.request.item==row.id&&q.quote.input.request.provider==o.id){
+                            let price=pending.quote.terms.price;
+                            let caption=match &pending.quote.input.request.action{
+                                ServiceAction::Repair=>tr("Repair","Ремонт").to_owned(),
+                                ServiceAction::Upgrade(node)=>node.clone(),
+                            };
+                            let can_pay=price<=m.money&&o.money.checked_add(price).is_some_and(|v|v<=1_000_000_000);
+                            left.label(format!("{caption} · {price} RU"));
+                            if let Some(mass)=pending.quote.input.effect.as_ref().and_then(|v|v.mass_grams){
+                                left.label(format!("{}: {:.3} kg",tr("New mass","Новая масса"),f64::from(mass)/1000.));
+                            }
+                            if let Some(target)=pending.quote.terms.condition_target.or_else(||pending.quote.input.effect.as_ref().and_then(|v|v.condition_target)){
+                                left.label(format!("{}: {:.1}%",tr("Target condition","Новое состояние"),f32::from(target)/100.));
+                            }
+                            left.horizontal(|ui|{
+                                if ui.add_enabled(can_pay,egui::Button::new(tr("Confirm service","Подтвердить услугу"))).clicked(){actions.push(Action::ConfirmScriptService);}
+                                if ui.button(tr("Cancel","Отмена")).clicked(){p.script_pending=None;}
+                            });
+                        }
                     }
                     left.horizontal_wrapped(|ui| {
                         ui.label(tr("Quick slots","Быстрые слоты"));
@@ -304,7 +341,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
                                 if !skin.is_some_and(|s|s.paint_item(ui,&row.section,rect)){
                                     ui.painter_at(rect).text(rect.center(),Align2::CENTER_CENTER,row.name.chars().next().unwrap_or('?'),FontId::proportional(23.),ACCENT);
                                 }
-                                if hit.clicked()||hit.drag_started(){p.selected=Some(row.id);}
+                                if hit.clicked()||hit.drag_started(){p.selected=Some(row.id);p.script_pending=None;}
                                 if hit.drag_started(){p.drag=Some(row.id);p.drag_slot=Some(slot);p.trade_pending=None;}
                                 ui.label(&row.name);
                             }else{ui.label(tr("Empty","Пусто"));}
@@ -342,7 +379,7 @@ pub(crate) fn inventory(ctx: &egui::Context, p: &mut Panels, m: &Model, skin:Opt
             }
         } else if p.drag.is_some() && !ui.input(|input|input.pointer.primary_down()) { p.drag=None;p.drag_slot=None; }
     });
-    if p.screen!=Screen::Inventory { actions.clear(); p.drag=None;p.drag_slot=None; p.trade_pending=None; }
+    if p.screen!=Screen::Inventory { actions.clear(); p.drag=None;p.drag_slot=None; p.trade_pending=None;p.script_pending=None; }
     if let (Some(id),Some(pos))=(p.drag,ctx.pointer_hover_pos()){
         let row=m.rows.iter().chain(m.partners.iter().flat_map(|o|o.rows.iter())).find(|r|r.id==id);
         if let Some(row)=row{
