@@ -1,7 +1,7 @@
 //! Optional paint-only adapter for the independent widget runtime.
 //! Feed pointer/keyboard events to Runtime::input in the application, then
 //! paint the current snapshot. This adapter does not read or consume events.
-use super::{Action,Input,Kind,Runtime,Value};
+use super::{Action,Input,Kind,Runtime,Value,assets::gui::Resources};
 use crate::retail::Rect;
 use egui::{Align2,Color32,FontId,Pos2,Stroke,Vec2};
 
@@ -30,6 +30,9 @@ fn fill_fraction(painter:&egui::Painter,r:egui::Rect,value:f32,color:Color32){
     }
 }
 pub fn paint(ui:&egui::Ui,runtime:&Runtime,theme:&Theme){
+    paint_with_resources(ui,runtime,theme,None);
+}
+pub fn paint_with_resources(ui:&egui::Ui,runtime:&Runtime,theme:&Theme,mut resources:Option<&mut Resources>){
     for d in runtime.draw(){
         let w=d.widget;
         let r=egui_rect(d.geometry.rect);
@@ -39,9 +42,12 @@ pub fn paint(ui:&egui::Ui,runtime:&Runtime,theme:&Theme){
         let text=if d.geometry.enabled{theme.text}else{theme.disabled};
         let fill=if d.pressed{theme.active}else{theme.control};
         let accent=if d.geometry.enabled{theme.accent}else{theme.disabled};
-        let font=FontId::proportional((r.height()*0.43).clamp(10.,24.));
+        let family=resources.as_deref().map(|a|a.font(w.font.as_deref())).unwrap_or(egui::FontFamily::Proportional);
+        let scale=r.height()/w.rect.h;
+        let sizing=|fallback:f32|w.font_size.map_or(fallback,|v|v*scale).clamp(1.,256.);
+        let font=FontId::new(sizing((r.height()*0.43).clamp(10.,24.)),family.clone());
         match w.kind{
-            Kind::Panel=>{painter.rect_filled(r,6.,theme.panel);}
+            Kind::Panel|Kind::Scroll{..}=>{painter.rect_filled(r,6.,theme.panel);}
             Kind::Label=>{painter.text(r.left_center()+Vec2::new(4.,0.),Align2::LEFT_CENTER,&w.caption,font,text);}
             Kind::Button=>{
                 painter.rect_filled(r,5.,fill);
@@ -66,6 +72,24 @@ pub fn paint(ui:&egui::Ui,runtime:&Runtime,theme:&Theme){
                 painter.circle_filled(Pos2::new(x,r.center().y),r.height().min(r.width())*0.22,accent);
                 if !w.caption.is_empty(){painter.text(r.center_top(),Align2::CENTER_TOP,&w.caption,font,text);}
             }
+            Kind::List{..}|Kind::Tabs=>{
+                painter.rect_filled(r,4.,fill);
+                for row in runtime.visible_choices(w.id){
+                    let row_rect=egui_rect(row.rect);
+                    if row.selected{painter.rect_filled(row_rect,3.,theme.active);}
+                    let row_font=FontId::new(sizing((row_rect.height()*0.48).clamp(10.,24.)),family.clone());
+                    let row_clip=row_rect.intersect(clip);
+                    if row_clip.width()>0.&&row_clip.height()>0.{
+                        painter.with_clip_rect(row_clip).text(row_rect.left_center()+Vec2::new(5.,0.),Align2::LEFT_CENTER,row.label,row_font,text);
+                    }
+                    if matches!(w.kind,Kind::Tabs){painter.rect_stroke(row_rect,3.,Stroke::new(1.,theme.outline));}
+                }
+            }
+            Kind::Image=>{
+                if let Some((tex,dst,uv))=w.sprite.as_deref().and_then(|id|resources.as_deref_mut()?.sprite(id,d.geometry.rect)){
+                    painter.image(tex,egui_rect(dst),egui::Rect::from_min_max(Pos2::new(uv[0],uv[1]),Pos2::new(uv[2],uv[3])),Color32::WHITE);
+                }else{painter.rect_stroke(r,3.,Stroke::new(1.,theme.outline));}
+            }
             Kind::Progress=>{
                 let Value::Number(v)=w.value else{continue;};
                 painter.rect_filled(r,4.,fill);
@@ -88,6 +112,7 @@ pub fn dispatch(runtime:&mut Runtime,event:&egui::Event)->Option<Action>{
             if *pressed{Input::Press([pos.x,pos.y])}else{Input::Release([pos.x,pos.y])}
         }
         Event::PointerGone=>Input::Cancel,
+        Event::Scroll(delta)=>Input::Scroll{position:runtime.pointer()?,delta:delta.y},
         Event::Key{key,pressed:true,modifiers,..}=>match key{
             Key::Tab=>Input::FocusNext{reverse:modifiers.shift},
             Key::Enter|Key::Space=>Input::Activate,

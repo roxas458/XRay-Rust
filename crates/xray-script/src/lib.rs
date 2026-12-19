@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod lua;
+pub mod ui_events;
 pub mod dialogue;
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 

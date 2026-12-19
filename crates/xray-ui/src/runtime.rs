@@ -5,27 +5,36 @@ use roxmltree::{Document,Node};
 use std::collections::BTreeMap;
 #[cfg(feature="gui")]
 pub mod egui_adapter;
+mod choices;
+pub use choices::ChoiceRow;
+pub mod bindings;
+pub mod assets;
 
 const MAX_XML_BYTES:usize=1024*1024;
 const MAX_WIDGETS:usize=4096;
 const MAX_DEPTH:usize=64;
+const MAX_CHOICES:usize=4096;
+const MAX_CHOICE_BYTES:usize=256*1024;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
 pub struct WidgetId(usize);
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub enum Kind{
     Panel,Label,Button,Checkbox,Slider{min:f32,max:f32,step:f32},Progress,
+    List{row_height:f32},Tabs,Scroll{content_height:f32},Image,
 }
 impl Kind{
-    fn interactive(self)->bool{matches!(self,Self::Button|Self::Checkbox|Self::Slider{..})}
+    fn interactive(self)->bool{matches!(self,Self::Button|Self::Checkbox|Self::Slider{..}|Self::List{..}|Self::Tabs)}
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub enum Value{None,Checked(bool),Number(f32)}
+pub enum Value{None,Checked(bool),Number(f32),Index(Option<usize>)}
 #[derive(Clone,Debug)]
 pub struct Widget{
     pub id:WidgetId,pub name:String,pub parent:Option<WidgetId>,
     pub rect:Rect,pub kind:Kind,pub caption:String,pub clip_children:bool,
     pub visible:bool,pub enabled:bool,pub value:Value,
+    pub items:Vec<String>,pub sprite:Option<String>,pub font:Option<String>,pub font_size:Option<f32>,
+    scroll:f32,subtree_end:usize,
 }
 #[derive(Clone,Debug)]
 pub struct Layout{
@@ -56,6 +65,7 @@ impl Layout{
         if size.iter().any(|v|*v<=0.){return Err("invalid UI dimensions".into());}
         let mut l=Self{size,widgets:Vec::new(),ids:BTreeMap::new()};
         for child in root.children().filter(Node::is_element){l.add(child,None,1)?;}
+        if l.widgets.iter().map(|w|w.items.len()).sum::<usize>()>16384{return Err("layout choice limit".into());}
         Ok(l)
     }
     fn add(&mut self,n:Node<'_,'_>,parent:Option<WidgetId>,depth:usize)->Result<(),String>{
@@ -70,6 +80,18 @@ impl Layout{
             "panel"=>(Kind::Panel,Value::None),
             "label"=>(Kind::Label,Value::None),
             "button"=>(Kind::Button,Value::None),
+            "image"=>(Kind::Image,Value::None),
+            "list"=>{
+                let row_height=number(n,"row_height",Some(24.))?;
+                if row_height<=0.{return Err("invalid row height".into());}
+                (Kind::List{row_height},Value::Index(None))
+            }
+            "tabs"=>(Kind::Tabs,Value::Index(None)),
+            "scroll"=>{
+                let content_height=number(n,"content_height",None)?;
+                if content_height<rect.h{return Err("scroll content smaller than viewport".into());}
+                (Kind::Scroll{content_height},Value::None)
+            },
             "checkbox"=>(Kind::Checkbox,Value::Checked(flag(n,"checked",false)?)),
             "progress"=>(Kind::Progress,Value::Number(number(n,"value",Some(0.))?.clamp(0.,1.))),
             "slider"=>{
@@ -82,16 +104,38 @@ impl Layout{
             }
             tag=>return Err(format!("unknown widget {tag}")),
         };
-        if !matches!(kind,Kind::Panel)&&n.children().any(|c|c.is_element()){
-            return Err("only a panel may contain widgets".into());
+        let container=matches!(kind,Kind::Panel|Kind::Scroll{..});
+        let choice=matches!(kind,Kind::List{..}|Kind::Tabs);
+        let mut items=Vec::new();
+        if choice{
+            for c in n.children().filter(Node::is_element){
+                if !c.has_tag_name("item")||c.children().any(|v|v.is_element()){return Err("expected choice item".into());}
+                items.push(c.attribute("text").unwrap_or("").to_owned());
+                if items.len()>MAX_CHOICES{return Err("choice item limit".into());}
+            }
+            if !choices::valid_items(kind,&items){return Err("invalid choice items".into());}
+        }else if !container&&n.children().any(|c|c.is_element()){
+            return Err("only a container may contain widgets".into());
         }
+        let value=if matches!(kind,Kind::Tabs)&&!items.is_empty(){Value::Index(Some(0))}else{value};
+        let sprite=n.attribute("sprite").filter(|s|!s.is_empty()&&s.len()<=128).map(str::to_owned);
+        if matches!(kind,Kind::Image)&&sprite.is_none(){return Err("image requires sprite id".into());}
+        let font_size=if n.attribute("font_size").is_some(){
+            let size=number(n,"font_size",None)?;
+            if !(1.0..=256.0).contains(&size){return Err("invalid font size".into());}Some(size)
+        }else{None};
         let id=WidgetId(self.widgets.len());
         self.ids.insert(name.clone(),id);
         self.widgets.push(Widget{id,name,parent,rect,kind,
             caption:n.attribute("text").unwrap_or("").to_owned(),
-            clip_children:flag(n,"clip",true)?,visible:flag(n,"visible",true)?,
-            enabled:flag(n,"enabled",true)?,value});
-        for child in n.children().filter(Node::is_element){self.add(child,Some(id),depth+1)?;}
+            clip_children:matches!(kind,Kind::Scroll{..})||flag(n,"clip",true)?,visible:flag(n,"visible",true)?,
+            enabled:flag(n,"enabled",true)?,value,items,sprite,
+            font:n.attribute("font").filter(|s|!s.is_empty()&&s.len()<=128).map(str::to_owned),
+            font_size,scroll:0.,subtree_end:id.0+1});
+        if container{
+            for child in n.children().filter(Node::is_element){self.add(child,Some(id),depth+1)?;}
+        }
+        self.widgets[id.0].subtree_end=self.widgets.len();
         Ok(())
     }
     pub fn id(&self,name:&str)->Option<WidgetId>{self.ids.get(name).copied()}
@@ -115,6 +159,7 @@ pub struct DrawWidget<'a>{
 pub enum Input{
     Move([f32;2]),Press([f32;2]),Release([f32;2]),Cancel,
     FocusNext{reverse:bool},Activate,Nudge{increase:bool},Endpoint{maximum:bool},
+    Scroll{position:[f32;2],delta:f32},
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub enum Action{Activated(WidgetId),Changed(WidgetId,Value)}
@@ -124,15 +169,30 @@ pub enum Action{Activated(WidgetId),Changed(WidgetId,Value)}
 pub struct Runtime{
     layout:Layout,viewport:Rect,scale:ScaleMode,geometry:Vec<Option<Geometry>>,
     focus:Option<WidgetId>,capture:Option<WidgetId>,modal:Option<WidgetId>,
+    pointer:Option<[f32;2]>,revision:u64,
+    origins:Vec<[f32;2]>,child_clips:Vec<Option<Rect>>,enabled:Vec<bool>,
 }
 impl Runtime{
     pub fn new(layout:Layout,viewport:Rect,scale:ScaleMode)->Self{
-        let mut r=Self{layout,viewport,scale,geometry:Vec::new(),focus:None,capture:None,modal:None};
+        let mut r=Self{layout,viewport,scale,geometry:Vec::new(),focus:None,capture:None,modal:None,
+            pointer:None,revision:0,origins:Vec::new(),child_clips:Vec::new(),enabled:Vec::new()};
         r.reflow();r
     }
     pub fn id(&self,name:&str)->Option<WidgetId>{self.layout.id(name)}
     pub fn widget(&self,id:WidgetId)->Option<&Widget>{self.layout.widgets.get(id.0)}
     pub fn focus(&self)->Option<WidgetId>{self.focus}
+    pub fn pointer(&self)->Option<[f32;2]>{self.pointer}
+    pub fn geometry_revision(&self)->u64{self.revision}
+    pub fn set_visibility(&mut self,values:&[(WidgetId,bool)])->bool{
+        if values.iter().any(|(id,_)|self.widget(*id).is_none()){return false;}
+        let mut changed=false;
+        for &(id,value) in values{
+            let w=&mut self.layout.widgets[id.0];
+            changed|=w.visible!=value;w.visible=value;
+        }
+        if changed{self.reflow();}
+        true
+    }
     pub fn captured(&self)->Option<WidgetId>{self.capture}
     pub fn modal(&self)->Option<WidgetId>{self.modal}
     pub fn geometry(&self,id:WidgetId)->Option<Geometry>{self.geometry.get(id.0).copied().flatten()}
@@ -161,24 +221,27 @@ impl Runtime{
             (Kind::Checkbox,Value::Checked(v))=>Value::Checked(v),
             (Kind::Slider{min,max,step},Value::Number(v)) if v.is_finite()=>Value::Number(quantize(v,min,max,step)),
             (Kind::Progress,Value::Number(v)) if v.is_finite()=>Value::Number(v.clamp(0.,1.)),
+            (Kind::List{..}|Kind::Tabs,Value::Index(v)) if v.is_none_or(|i|i<w.items.len())=>Value::Index(v),
             _=>return false,
         };
-        w.value=value;true
+        w.value=value;
+        if matches!(value,Value::Index(Some(_))){self.ensure_choice_visible(id);}
+        true
     }
     pub fn set_caption(&mut self,id:WidgetId,caption:&str)->bool{
         if caption.len()>16384{return false;}
         let Some(w)=self.layout.widgets.get_mut(id.0)else{return false;};
-        w.caption=caption.to_owned();true
+        if w.caption!=caption{w.caption.clear();w.caption.push_str(caption);}true
     }
     fn reflow(&mut self){
-        self.geometry.clear();
+        self.revision=self.revision.wrapping_add(1);
         let count=self.layout.widgets.len();
-        self.geometry.resize(count,None);
+        self.geometry.resize(count,None);self.geometry.fill(None);
         // Keep the inherited clip independent from the visible rectangle.
         // A non-clipping panel can have visible children outside its bounds.
-        let mut origins=vec![[0.,0.];count];
-        let mut child_clips:Vec<Option<Rect>>=vec![None;count];
-        let mut enabled=vec![false;count];
+        self.origins.resize(count,[0.,0.]);self.origins.fill([0.,0.]);
+        self.child_clips.resize(count,None);self.child_clips.fill(None);
+        self.enabled.resize(count,false);self.enabled.fill(false);
         let [w,h]=self.layout.size;
         let root=self.viewport;
         let Some(root)=intersect(root,root)else{self.focus=None;self.capture=None;return;};
@@ -189,16 +252,16 @@ impl Runtime{
         for widget in &self.layout.widgets{
             let i=widget.id.0;
             let (origin,inherited,parent_enabled)=widget.parent.map_or(([canvas.x,canvas.y],Some(canvas),true),|p|
-                (origins[p.0],child_clips[p.0],enabled[p.0]));
+                (self.origins[p.0],self.child_clips[p.0],self.enabled[p.0]));
             let rect=Rect{x:origin[0]+widget.rect.x*sx,y:origin[1]+widget.rect.y*sy,w:widget.rect.w*sx,h:widget.rect.h*sy};
-            origins[i]=[rect.x,rect.y];
-            enabled[i]=widget.enabled&&parent_enabled;
+            self.origins[i]=[rect.x,rect.y-if matches!(widget.kind,Kind::Scroll{..}){widget.scroll*sy}else{0.}];
+            self.enabled[i]=widget.enabled&&parent_enabled;
             if !widget.visible{continue;}
             let Some(inherited)=inherited else{continue;};
             if let Some(clip)=intersect(inherited,rect){
-                self.geometry[i]=Some(Geometry{rect,clip,enabled:enabled[i]});
+                self.geometry[i]=Some(Geometry{rect,clip,enabled:self.enabled[i]});
             }
-            child_clips[i]=if widget.clip_children{intersect(inherited,rect)}else{Some(inherited)};
+            self.child_clips[i]=if widget.clip_children{intersect(inherited,rect)}else{Some(inherited)};
         }
         // A hidden modal must not trap input; a disabled/clipped capture cannot fire.
         if self.modal.is_some_and(|id|!self.geometry(id).is_some_and(|g|g.enabled)){self.modal=None;}
@@ -207,11 +270,7 @@ impl Runtime{
     }
     fn in_modal(&self,id:WidgetId)->bool{
         let Some(modal)=self.modal else{return true;};
-        let mut at=Some(id);
-        while let Some(id)=at{
-            if id==modal{return true;}
-            at=self.widget(id).and_then(|w|w.parent);
-        }false
+        self.widget(modal).is_some_and(|w|id.0>=modal.0&&id.0<w.subtree_end)
     }
     fn accepts(&self,id:WidgetId)->bool{
         self.in_modal(id)&&self.widget(id).is_some_and(|w|w.kind.interactive())&&
@@ -239,16 +298,14 @@ impl Runtime{
         None
     }
     fn advance_focus(&mut self,reverse:bool){
-        let candidates=self.layout.widgets.iter().map(|w|w.id).filter(|id|self.accepts(*id)).collect::<Vec<_>>();
-        let len=candidates.len();
+        let len=self.layout.widgets.len();
         if len==0{self.focus=None;return;}
-        let next=match self.focus.and_then(|id|candidates.iter().position(|v|*v==id)){
-            Some(i) if reverse=>(i+len-1)%len,
-            Some(i)=>(i+1)%len,
-            None if reverse=>len-1,
-            None=>0,
-        };
-        self.focus=Some(candidates[next]);
+        let start=self.focus.map(|id|id.0);
+        self.focus=(0..len).map(|step|{
+            let i=if reverse{start.map_or(len-1-step,|i|(i+len-1-step)%len)}
+                else{start.map_or(step,|i|(i+1+step)%len)};
+            WidgetId(i)
+        }).find(|id|self.accepts(*id));
     }
     fn change(&mut self,id:WidgetId,value:Value)->Option<Action>{
         let old=self.widget(id)?.value;
@@ -261,6 +318,7 @@ impl Runtime{
         match (self.widget(id)?.kind,self.widget(id)?.value){
             (Kind::Button,_)=>Some(Action::Activated(id)),
             (Kind::Checkbox,Value::Checked(v))=>self.change(id,Value::Checked(!v)),
+            (Kind::Tabs|Kind::List{..},Value::Index(None)) if !self.widget(id)?.items.is_empty()=>self.change(id,Value::Index(Some(0))),
             _=>None,
         }
     }
@@ -275,22 +333,29 @@ impl Runtime{
     /// is still over that same control. Sliders keep capture outside bounds.
     pub fn input(&mut self,input:Input)->Option<Action>{
         match input{
-            Input::Cancel=>{self.capture=None;None}
+            Input::Cancel=>{self.capture=None;self.pointer=None;None}
             Input::FocusNext{reverse}=>{self.capture=None;self.advance_focus(reverse);None}
             Input::Press(p)=>{
-                self.capture=self.hit(p);self.focus=self.capture;
+                self.pointer=Some(p);self.capture=self.hit(p);self.focus=self.capture;
                 self.slide(self.capture?,p)
             }
-            Input::Move(p)=>self.slide(self.capture?,p),
+            Input::Move(p)=>{self.pointer=Some(p);self.slide(self.capture?,p)},
             Input::Release(p)=>{
+                self.pointer=Some(p);
                 let id=self.capture.take()?;
                 if matches!(self.widget(id)?.kind,Kind::Slider{..}){self.slide(id,p)}
-                else if self.hit(p)==Some(id){self.activate(id)}else{None}
+                else if self.hit(p)==Some(id){
+                    if matches!(self.widget(id)?.kind,Kind::List{..}|Kind::Tabs){
+                        let index=self.choice_at(id,p)?;self.change(id,Value::Index(Some(index)))
+                    }else{self.activate(id)}
+                }else{None}
             }
             Input::Activate=>self.activate(self.focus?),
+            Input::Scroll{position,delta}=>{self.scroll_at(position,delta);None}
             Input::Nudge{increase}=>{
                 let id=self.focus?;
                 if !self.accepts(id){return None;}
+                if matches!(self.widget(id)?.kind,Kind::List{..}|Kind::Tabs){return self.choice_step(id,increase);}
                 let Kind::Slider{step,..}=self.widget(id)?.kind else{return None;};
                 let Value::Number(v)=self.widget(id)?.value else{return None;};
                 self.change(id,Value::Number(if increase{v+step}else{v-step}))
@@ -298,6 +363,7 @@ impl Runtime{
             Input::Endpoint{maximum}=>{
                 let id=self.focus?;
                 if !self.accepts(id){return None;}
+                if matches!(self.widget(id)?.kind,Kind::List{..}|Kind::Tabs){return self.choice_endpoint(id,maximum);}
                 let Kind::Slider{min,max,..}=self.widget(id)?.kind else{return None;};
                 self.change(id,Value::Number(if maximum{max}else{min}))
             }

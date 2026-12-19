@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.90.0 — UI Runtime Integration & Rendering Optimization
+
+- Add virtualized lists, tab strips, nested clipped scroll containers and independent sprite widgets. Bind tab panels and checked, numeric and language settings to the existing validated settings model. Add a bounded typed Lua UI event handler, reusable layout scratch buffers, constant-time modal subtree membership, named font aliases and an RGBA8-budgeted LRU texture cache. Update the asset-free integration example and add 14 regression tests. Existing game screens have not migrated; no build or test execution. [Architecture and manual validation](ui-0900.md).
+
 ## 0.89.0 — Complete UI Runtime
 
 - Add an independent, bounded XML widget runtime with six widget types, local geometry, clipping, typed values, focus traversal, pointer capture and modal input routing. Provide a generic egui adapter and an asset-free example. Expand deterministic grid packing to 2,048 entries, using row bitmasks, per-footprint search cursors and viewport culling in the generic item grid. Add 15 regression tests. Existing game screens still use their current layouts; no build or test execution. [Architecture and manual validation](ui-0890.md).
