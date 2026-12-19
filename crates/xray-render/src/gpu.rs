@@ -1,4 +1,4 @@
-use crate::{Scene, Vertex};
+use crate::{Scene, Vertex, BlendClass};
 use xray_physics::{Session,Input as PlayerInput};
 use glam::{Mat4, Vec3};
 use std::{sync::Arc, collections::HashSet, time::Instant};
@@ -29,7 +29,7 @@ use crate::framegraph::{self,Pass,TargetPlan,Schedule,Request,Layout};
 struct GpuMesh {
     base_vertices:Vec<Vertex>, hidden:bool,
     vertices: wgpu::Buffer, indices: wgpu::Buffer, count: u32,
-    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,impostor:Option<crate::impostor::Group>,facet_cache:std::cell::Cell<Option<u32>>,
+    material: wgpu::BindGroup, _texture: Arc<wgpu::Texture>, _normal:Arc<wgpu::Texture>,_detail:Arc<wgpu::Texture>,_height:Arc<wgpu::Texture>, _params:wgpu::Buffer, transparent:bool,blend_class:BlendClass,shadowless:bool, center:Vec3,bounds:visibility::Bounds,dynamic:bool,spatial:Vec<visibility::Chunk>,lod:Vec<visibility::LodDraw>,sectors:Vec<u16>,stream:Option<streaming::Entry>,impostor:Option<crate::impostor::Group>,facet_cache:std::cell::Cell<Option<u32>>,
 }
 impl GpuMesh {
     fn ranges<'a>(&'a self,frustum:&'a visibility::Frustum,eye:Option<Vec3>)->impl Iterator<Item=std::ops::Range<u32>>+'a {
@@ -44,7 +44,7 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
     render_shader:wgpu::ShaderModule,render_request:Request,target_plan:TargetPlan,schedule:Schedule,forward_schedule:Schedule,draw_list:draw_list::DrawList,
-    pipeline: wgpu::RenderPipeline, transparent_pipeline:wgpu::RenderPipeline,hdr_transparent:Option<wgpu::RenderPipeline>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,
+    pipeline: wgpu::RenderPipeline, transparent_pipeline:TransparentPipelines,hdr_transparent:Option<TransparentPipelines>,water_pipeline:Option<wgpu::RenderPipeline>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,light_selection:crate::lighting::LightSelection,
     shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,hom:Vec<[[f32;3];3]>,hom_stats:(usize,usize,f64),portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,stream_scratch:streaming::Scratch,gpu_timer:Option<gpu_timer::Timer>,archive:Option<crate::archive::Client>,submitted:(usize,u64,u64),perf_cull:(u64,f64),tick_ms:f64,sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
     skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
@@ -82,14 +82,31 @@ mod wet_tests{
     use super::*;
     #[test]fn wetness_accumulates_and_drains(){let wet=approach_wetness(0.,1.,0.25);assert!(wet>0.&&wet<1.);assert!(approach_wetness(wet,0.,0.25)<wet);assert_eq!(approach_wetness(wet,1.,0.),wet);}
 }
-fn scene_pipeline(device:&wgpu::Device,shader:&wgpu::ShaderModule,camera:&wgpu::BindGroupLayout,material:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,transparent:bool,format:wgpu::TextureFormat)->wgpu::RenderPipeline{
+fn scene_pipeline(device:&wgpu::Device,shader:&wgpu::ShaderModule,camera:&wgpu::BindGroupLayout,material:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,blend:Option<wgpu::BlendState>,format:wgpu::TextureFormat)->wgpu::RenderPipeline{
+    let opaque=blend.is_none();
     let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:None,bind_group_layouts:&[camera,material,shadow],push_constant_ranges:&[]});
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("preview pipeline"),layout:Some(&layout),
             vertex:wgpu::VertexState{module:shader,entry_point:"vs_main",buffers:&[wgpu::VertexBufferLayout{array_stride:std::mem::size_of::<Vertex>() as u64,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32]}]},
-            fragment:Some(wgpu::FragmentState{module:shader,entry_point:"fs_main",targets:&[Some(wgpu::ColorTargetState{format,blend:if transparent{Some(wgpu::BlendState::ALPHA_BLENDING)}else{None},write_mask:wgpu::ColorWrites::ALL})]}),
+            fragment:Some(wgpu::FragmentState{module:shader,entry_point:"fs_main",targets:&[Some(wgpu::ColorTargetState{format,blend,write_mask:wgpu::ColorWrites::ALL})]}),
             primitive:wgpu::PrimitiveState{cull_mode:None,..Default::default()},
-            depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:!transparent,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),
+            depth_stencil:Some(wgpu::DepthStencilState{format:wgpu::TextureFormat::Depth32Float,depth_write_enabled:opaque,depth_compare:wgpu::CompareFunction::Less,stencil:Default::default(),bias:Default::default()}),
             multisample:Default::default(),multiview:None})
+}
+struct TransparentPipelines{alpha:wgpu::RenderPipeline,additive:wgpu::RenderPipeline,multiply:wgpu::RenderPipeline}
+impl TransparentPipelines{
+    fn new(device:&wgpu::Device,shader:&wgpu::ShaderModule,camera:&wgpu::BindGroupLayout,material:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,format:wgpu::TextureFormat)->Self{
+        use wgpu::{BlendComponent,BlendFactor,BlendOperation,BlendState};
+        let preserve_alpha=BlendComponent{src_factor:BlendFactor::Zero,dst_factor:BlendFactor::One,operation:BlendOperation::Add};
+        let make=|blend|scene_pipeline(device,shader,camera,material,shadow,Some(blend),format);
+        Self{
+            alpha:make(BlendState::ALPHA_BLENDING),
+            additive:make(BlendState{color:BlendComponent{src_factor:BlendFactor::SrcAlpha,dst_factor:BlendFactor::One,operation:BlendOperation::Add},alpha:preserve_alpha}),
+            multiply:make(BlendState{color:BlendComponent{src_factor:BlendFactor::Dst,dst_factor:BlendFactor::Zero,operation:BlendOperation::Add},alpha:preserve_alpha}),
+        }
+    }
+    fn pipeline(&self,class:BlendClass)->&wgpu::RenderPipeline{
+        match class{BlendClass::Additive=>&self.additive,BlendClass::Multiply=>&self.multiply,_=>&self.alpha}
+    }
 }
 fn render_request(playing:bool)->Request{
     if !playing{return Request::default();}
@@ -103,12 +120,12 @@ fn report_plan(p:TargetPlan){
     println!("XRAY_RENDER_PATH: {}",p.layout.name());
     println!("XRAY_FRAME_PLAN: width={}; height={}; target_bytes={}; budget={}; deferred={}; hdr={}; snapshot={}; bloom_blur={}; fxaa={}",p.width,p.height,p.bytes,p.budget,p.layout.deferred,p.layout.hdr,p.layout.snapshot,p.layout.bloom_blur,p.layout.fxaa);
 }
-type Advanced=(deferred::Deferred,Option<wgpu::RenderPipeline>,Option<wgpu::RenderPipeline>);
+type Advanced=(deferred::Deferred,Option<TransparentPipelines>,Option<wgpu::RenderPipeline>);
 async fn build_advanced(device:&wgpu::Device,camera:&wgpu::BindGroupLayout,material:&wgpu::BindGroupLayout,shadow:&wgpu::BindGroupLayout,shader:&wgpu::ShaderModule,format:wgpu::TextureFormat,plan:TargetPlan,depth:&wgpu::TextureView,water:&wgpu::BindGroupLayout)->Option<Advanced>{
     if !plan.layout.deferred{return None;}
     device.push_error_scope(wgpu::ErrorFilter::Validation);
     let deferred=deferred::Deferred::new(device,camera,material,shadow,shader,format,plan.width,plan.height,depth,water,plan.layout);
-    let hdr=plan.layout.hdr.then(||scene_pipeline(device,shader,camera,material,shadow,true,wgpu::TextureFormat::Rgba16Float));
+    let hdr=plan.layout.hdr.then(||TransparentPipelines::new(device,shader,camera,material,shadow,wgpu::TextureFormat::Rgba16Float));
     let water_pipeline=deferred.as_ref().filter(|d|d.water_group().is_some()).map(|_|{
         let layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("water refraction layout"),bind_group_layouts:&[camera,material,shadow,water],push_constant_ranges:&[]});
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("HDR water refraction"),layout:Some(&layout),
@@ -144,7 +161,7 @@ impl State {
         let mut config=surface.get_default_config(&adapter,size.width.max(1),size.height.max(1)).ok_or("surface has no configuration")?;
         if surface.get_capabilities(&adapter).usages.contains(wgpu::TextureUsages::COPY_SRC){config.usage|=wgpu::TextureUsages::COPY_SRC;}
         surface.configure(&device,&config);
-        let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:64,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let camera=device.create_buffer(&wgpu::BufferDescriptor{label:Some("camera"),size:80,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let atmosphere=device.create_buffer(&wgpu::BufferDescriptor{label:Some("atmosphere"),size:160,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let local_lights=device.create_buffer(&wgpu::BufferDescriptor{label:Some("local light uniform"),size:512,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let camera_layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("camera layout"),entries:&[
@@ -174,8 +191,8 @@ impl State {
         let rain=rain::Rain::new(&device,config.format);
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{label:Some("preview"),source:wgpu::ShaderSource::Wgsl(include_str!("preview.wgsl").into())});
         let water_layout=reflection::water_layout(&device);
-        let pipeline=scene_pipeline(&device,&shader,&camera_layout,&material_layout,&shadow.layout,false,config.format);
-        let transparent_pipeline=scene_pipeline(&device,&shader,&camera_layout,&material_layout,&shadow.layout,true,config.format);
+        let pipeline=scene_pipeline(&device,&shader,&camera_layout,&material_layout,&shadow.layout,None,config.format);
+        let transparent_pipeline=TransparentPipelines::new(&device,&shader,&camera_layout,&material_layout,&shadow.layout,config.format);
         let render_request=render_request(player.is_some());
         let mut target_plan=TargetPlan::choose(config.width,config.height,max_side,target_budget(),render_request).ok_or("window exceeds internal frame-target budget")?;
         let mut payload=crate::diagnostics::GpuPayload::default();
@@ -199,7 +216,7 @@ impl State {
         let foliage_reserve=if cutout_mips&&scene.meshes.iter().any(|m|m.material.name.starts_with("foliage:")&&matches!(m.material.mode,crate::DrawMode::Cutout(_))){mip_budget/4}else{0};
         let mut foliage_mip_bytes=0usize;
         for m in scene.meshes {
-            let transparent=m.material.mode.transparent();
+            let transparent=m.material.mode.transparent();let blend_class=m.material.mode.blend_class();
             let mut values=m.material.mode.params(free);
             if m.material.name.starts_with("foliage:"){values[3]=2.;}
             let n=scene.normal_maps.get(&m.material.name);
@@ -270,7 +287,7 @@ impl State {
             let base_vertices=if dynamic{m.vertices}else{Vec::new()};
             let sectors=scene.mesh_sectors.remove(&meshes.len()).unwrap_or_default();
             let stream=source.map(|source|streaming::Entry::new(source,archive_path,texture.clone(),properties.clamped));
-            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor,facet_cache:std::cell::Cell::new(None)});
+            meshes.push(GpuMesh{base_vertices,hidden:false,vertices,indices,count,material,_texture:texture,_normal:normal,_detail:detail,_height:height,_params:params,transparent,blend_class,shadowless:properties.shadowless,center:mesh_center,bounds,dynamic,spatial,lod,sectors,stream,impostor,facet_cache:std::cell::Cell::new(None)});
         }
         println!("XRAY_SPATIAL: enabled={spatial_enabled}; partitioned_meshes={}; chunks={}",meshes.iter().filter(|m|!m.spatial.is_empty()).count(),meshes.iter().map(|m|m.spatial.len()).sum::<usize>());
         println!("XRAY_AUTHORED_LOD: enabled={lod_enabled}; batches={}",meshes.iter().filter(|m|!m.lod.is_empty()).count());
@@ -303,7 +320,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),gpu_timer,archive:scene.archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),pipeline,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,light_selection:Default::default(),shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),gpu_timer,archive:scene.archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn resize(&mut self,w:u32,h:u32){
         let Some(mut plan)=TargetPlan::choose(w,h,self.device.limits().max_texture_dimension_2d,self.target_plan.budget,self.render_request)else{
@@ -343,7 +360,9 @@ impl State {
         }else{
             camera_basis::perspective(eye,self.center,50f32.to_radians(),aspect,self.radius*0.01,self.radius*100.)
         };
-        self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&vp.to_cols_array()));
+        let mut camera_data=[0.0_f32;20];camera_data[..16].copy_from_slice(&vp.to_cols_array());
+        camera_data[16]=self.config.width as f32;camera_data[17]=self.config.height as f32;
+        self.queue.write_buffer(&self.camera,0,bytemuck::cast_slice(&camera_data));
         let mut sky_index=None;
         let mut sky_tint=[0.;3];let mut sky_blend=0.;let mut hemi_color=[0.;3];let mut sun_shafts=0.;
         let sky_forward=self.forward();
@@ -362,7 +381,8 @@ impl State {
                  [s.direction[0],s.direction[1],s.direction[2],0.],[s.sun[0],s.sun[1],s.sun[2],0.],[s.ambient[0],s.ambient[1],s.ambient[2],0.],[camera_pos.x,camera_pos.y,camera_pos.z,0.]];
         }
         env[2][3]=self.wind_time;
-        env[5][3]=if atmospheric{1.}else{0.};
+        static VOLUME_HIGH:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+        env[5][3]=if atmospheric{if *VOLUME_HIGH.get_or_init(||std::env::var("XRAY_VOLUME_HIGH").as_deref()==Ok("1")){2.}else{1.}}else{0.};
         let pair=sky_index.map(|(a,b,_,_)|(a,b));
         if pair!=self.env_pair{
             let views=pair.and_then(|(a,b)|self.sky.as_ref().and_then(|s|s.environment_views(a,b)));
@@ -392,7 +412,7 @@ impl State {
         let probes=if data[33]>0.5{self.environment.as_ref().map_or([[[0f32;4];2];8],|e|e.ambient_probes(camera_pos.to_array()))}else{[[[0f32;4];2];8]};
         self.queue.write_buffer(&self.probes,0,bytemuck::cast_slice(&probes));
         self.queue.write_buffer(&self.atmosphere,0,bytemuck::cast_slice(&data));
-        let lights=crate::lighting::select(&self.lights,camera_pos.to_array());
+        let lights=self.light_selection.update(&self.lights,camera_pos.to_array());
         self.queue.write_buffer(&self.local_lights,0,bytemuck::cast_slice(&lights));
         let frustum=visibility::Frustum::new(vp);
         static PORTAL_DIAGNOSTICS:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
@@ -452,15 +472,15 @@ impl State {
                         depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&self.depth,depth_ops:Some(wgpu::Operations{load:if active_deferred.is_some(){wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(1.)},store:wgpu::StoreOp::Discard}),stencil_ops:None}),
                         occlusion_query_set:None,timestamp_writes:None});
                     if active_deferred.is_none(){if let (Some(sky),Some(index))=(&self.sky,sky_index){sky.draw(index,&mut pass,false);}}
-                    pass.set_pipeline(if hdr.is_some(){self.hdr_transparent.as_ref().expect("HDR transparent pipeline")}else{&self.pipeline});pass.set_bind_group(0,&self.camera_group,&[]);pass.set_bind_group(2,&self.shadow.group,&[]);
                     if active_deferred.is_none(){
+                        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,&self.camera_group,&[]);pass.set_bind_group(2,&self.shadow.group,&[]);
                         let (draws,triangles)=self.draw_list.opaque(&mut pass,&self.meshes);submitted.0+=draws;submitted.1+=triangles;
                     }
                     if self.draw_list.counts().1>0{
-                        if let Some((pipeline,group))=self.water_pipeline.as_ref().zip(active_deferred.and_then(|d|d.water_group())){
-                            pass.set_pipeline(pipeline);pass.set_bind_group(3,group,&[]);
-                        }else{pass.set_pipeline(if hdr.is_some(){self.hdr_transparent.as_ref().expect("HDR transparent pipeline")}else{&self.transparent_pipeline});}
-                        let (draws,triangles)=self.draw_list.transparent(&mut pass,&self.meshes);submitted.0+=draws;submitted.1+=triangles;
+                        let pipelines=if hdr.is_some(){self.hdr_transparent.as_ref().expect("HDR transparent pipeline")}else{&self.transparent_pipeline};
+                        let water=self.water_pipeline.as_ref().zip(active_deferred.and_then(|d|d.water_group()));
+                        let (draws,triangles)=self.draw_list.transparent(&mut pass,&self.meshes,pipelines,water,&self.camera_group,&self.shadow.group);
+                        submitted.0+=draws;submitted.1+=triangles;
                     }
                     self.rain.draw(rain_count,&mut pass,hdr.is_some());
                 }

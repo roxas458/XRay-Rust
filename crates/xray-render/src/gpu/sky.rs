@@ -12,7 +12,7 @@ impl SkyRenderer{
     pub fn new(device:&wgpu::Device,queue:&wgpu::Queue,format:wgpu::TextureFormat,assets:SkyAssets)->Option<Self>{
         if assets.cubes.is_empty()||assets.cubes.len()>24{return None;}
         if assets.cubes.iter().any(|c|c.iter().any(|f|f.validate().is_err()||f.width!=f.height||f.width!=c[0].width||f.width>128)){return None;}
-        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("sky camera"),size:128,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+        let uniform=device.create_buffer(&wgpu::BufferDescriptor{label:Some("sky camera"),size:144,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
         let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{label:Some("sky layout"),entries:&[
             wgpu::BindGroupLayoutEntry{binding:0,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Buffer{ty:wgpu::BufferBindingType::Uniform,has_dynamic_offset:false,min_binding_size:None},count:None},
             wgpu::BindGroupLayoutEntry{binding:1,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Texture{sample_type:wgpu::TextureSampleType::Float{filterable:true},view_dimension:wgpu::TextureViewDimension::Cube,multisampled:false},count:None},
@@ -80,7 +80,8 @@ impl SkyRenderer{
         let cb=cloud_index(&self.cloud_frames,s.next,self.cloud_groups.len());
         let (right,up)=super::camera_basis::basis(forward);
         let scale=(35_f32.to_radians()).tan();
-        let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],if a==b{1.}else{0.}],s.clouds,[time,s.blend,s.rain,if atmospheric{1.}else{0.}],[s.direction[0],s.direction[1],s.direction[2],if ca==cb{1.}else{0.}],[s.sun[0],s.sun[1],s.sun[2],0.]];
+        let fog=s.fog.map(crate::world::display_to_linear);
+        let values=[[right.x,right.y,right.z,aspect*scale],[up.x,up.y,up.z,scale],[forward.x,forward.y,forward.z,s.blend],[s.sky[0],s.sky[1],s.sky[2],if a==b{1.}else{0.}],s.clouds,[time,s.blend,s.rain,if atmospheric{1.}else{0.}],[s.direction[0],s.direction[1],s.direction[2],if ca==cb{1.}else{0.}],[s.sun[0],s.sun[1],s.sun[2],0.],[fog[0],fog[1],fog[2],s.fog_density.clamp(0.,1.)]];
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&values));Some((a,b,ca,cb))
     }
     pub(super) fn environment_views(&self,a:usize,b:usize)->Option<(wgpu::TextureView,wgpu::TextureView)>{

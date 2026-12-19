@@ -43,24 +43,51 @@ impl LocalLight{
 }
 /// Fixed uniform layout; unused entries have zero range. Select only nearby
 /// lights, with deterministic tie-breaking in original file order.
-pub fn select(lights:&[LocalLight],eye:[f32;3])->[[[f32;4];4];ACTIVE_LIGHTS]{
+pub type PackedLights=[[[f32;4];4];ACTIVE_LIGHTS];
+fn rank(lights:&[LocalLight],eye:[f32;3],previous:&[usize;ACTIVE_LIGHTS])->[usize;ACTIVE_LIGHTS]{
     let mut selected=[(-1.0_f32,usize::MAX);ACTIVE_LIGHTS];
     if eye.iter().all(|v|v.is_finite()){
         for (i,l) in lights.iter().take(MAX_LEVEL_LIGHTS).enumerate(){
             if !l.valid(){continue;}
-            let score=l.score(eye);if score<=selected[ACTIVE_LIGHTS-1].0{continue;}
+            let mut score=l.score(eye);
+            // Hysteresis only affects ranking, never emitted light power or
+            // spatial eligibility. Stable level-light indices are retained
+            // for the lifetime of this scene.
+            if score>0.&&previous.contains(&i){score*=1.10;}
+            if score<=selected[ACTIVE_LIGHTS-1].0{continue;}
             if let Some(j)=selected.iter().position(|v|score>v.0){
                 for k in (j+1..ACTIVE_LIGHTS).rev(){selected[k]=selected[k-1];}
                 selected[j]=(score,i);
             }
         }
     }
-    std::array::from_fn(|i|lights.get(selected[i].1).and_then(|l|l.validated()).map_or([[0.;4];4],|l|l.packed()))
+    selected.map(|v|v.1)
+}
+fn pack(lights:&[LocalLight],ids:[usize;ACTIVE_LIGHTS])->PackedLights{
+    std::array::from_fn(|i|lights.get(ids[i]).and_then(|l|l.validated()).map_or([[0.;4];4],|l|l.packed()))
+}
+pub fn select(lights:&[LocalLight],eye:[f32;3])->PackedLights{pack(lights,rank(lights,eye,&[usize::MAX;ACTIVE_LIGHTS]))}
+pub struct LightSelection{previous:[usize;ACTIVE_LIGHTS]}
+impl Default for LightSelection{fn default()->Self{Self{previous:[usize::MAX;ACTIVE_LIGHTS]}}}
+impl LightSelection{
+    pub fn update(&mut self,lights:&[LocalLight],eye:[f32;3])->PackedLights{
+        self.previous=rank(lights,eye,&self.previous);pack(lights,self.previous)
+    }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     fn light(x:f32)->LocalLight{LocalLight{position:[x,0.,0.],color:[1.;3],range:5.,direction:[0.,0.,1.],cone:None,attenuation:[1.,0.,0.]}}
+    #[test]fn light_hysteresis_retains_near_tie_but_releases_ineligible_light(){
+        let mut lights=vec![light(0.);9];
+        for (i,l) in lights.iter_mut().enumerate(){l.color=[1.+i as f32*0.001;3];}
+        let mut selected=LightSelection::default();selected.update(&lights,[0.;3]);
+        assert!(!selected.previous.contains(&0));
+        lights[0].color=[1.03;3];selected.update(&lights,[0.;3]);assert!(!selected.previous.contains(&0));
+        lights[0].color=[1.5;3];selected.update(&lights,[0.;3]);assert!(selected.previous.contains(&0));
+        lights[0].position=[1000.,0.,0.];selected.update(&lights,[0.;3]);assert!(!selected.previous.contains(&0));
+        assert!(selected.update(&lights,[f32::NAN,0.,0.]).iter().all(|v|v[0][3]==0.));
+    }
     #[test]fn nearby_light_selection_is_bounded(){
         let lights=(0..20).map(|i|light(i as f32*10.)).collect::<Vec<_>>();
         let p=select(&lights,[100.,0.,0.]);assert_eq!(p[0][0][0],100.);assert_eq!(p.len(),8);

@@ -28,6 +28,11 @@ fn oriented_normal(q:vec2<i32>,p:vec3<f32>)->vec3<f32>{
     let size=vec2<f32>(textureDimensions(depth_tex,0));
     let p=reconstruct(pixel.xy,size,z);
     let n=oriented_normal(q,p);
+    let props=textureLoad(properties_tex,q,0);
+    let bits=u32(round(props.y*255.0));
+    // Emissive, nearly metallic, or degenerate receivers need no diffuse gather.
+    let metal=props.z*max(atmosphere.controls.x,atmosphere.hemi.w);
+    if props.x>0.25||metal>0.95||length(n)<0.001{return vec4<f32>(0.0);}
     let distance=length(p-atmosphere.eye.xyz);
     if distance>50.0{return vec4<f32>(0.0);}
     let radius=clamp(size.y*0.9/max(distance,1.0),4.0,48.0);
@@ -59,11 +64,14 @@ fn oriented_normal(q:vec2<i32>,p:vec3<f32>)->vec3<f32>{
             if md+0.15<clip.w{continue;}
         }
         let sq=clamp(sample_q/2,vec2<i32>(0),snapshot_size-vec2<i32>(1));
-        sum+=min(max(textureLoad(scene,sq,0).rgb,vec3<f32>(0.0)),vec3<f32>(4.0))*weight;
+        let texel=textureLoad(scene,sq,0);
+        let source_depth=(camera.vp*vec4<f32>(sp,1.0)).w;
+        let tolerance=max(0.12,source_depth*0.021);
+        let agreement=1.0-smoothstep(tolerance*0.5,tolerance,abs(texel.a-source_depth));
+        if texel.a<65000.0{sum+=min(max(texel.rgb,vec3<f32>(0.0)),vec3<f32>(4.0))*weight*agreement;}
     }
     let a=textureLoad(albedo_tex,q,0);
-    let props=textureLoad(properties_tex,q,0);
-    let metallic=props.z*atmosphere.controls.x;
-    let bounce=min(sum/12.0*0.85,vec3<f32>(0.45))*a.rgb*(1.0-metallic)*mix(0.3,1.0,floor(a.a/32.0)/31.0)*(1.0-smoothstep(30.0,50.0,distance));
+    let fog=select(0.0,smoothstep(atmosphere.distance.x,max(atmosphere.distance.x+1.0,atmosphere.distance.y),distance),(bits&1u)!=0u);
+    let bounce=min(sum/12.0*0.85,vec3<f32>(0.45))*a.rgb*(1.0-metal)*mix(0.3,1.0,floor(a.a/32.0)/31.0)*(1.0-smoothstep(30.0,50.0,distance))*(1.0-fog);
     return vec4<f32>(bounce,0.0);
 }

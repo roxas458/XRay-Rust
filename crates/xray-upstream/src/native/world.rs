@@ -134,8 +134,10 @@ impl Installation {
                     XraySurfaceDraw::Opaque=>(0,0,false),
                     XraySurfaceDraw::AlphaTested{reference}=>(1,reference,false),
                     XraySurfaceDraw::Blended{reference}=>(2,reference,false),
-                    XraySurfaceDraw::Added{reference,..}=>(2,reference,true),
-                    XraySurfaceDraw::Multiplied{..}=>(2,0,true),
+                    // Preserve descriptor families; exact authored blend factors may differ
+                    // from the independent backend's conventional equations.
+                    XraySurfaceDraw::Added{reference,..}=>(5,reference,true),
+                    XraySurfaceDraw::Multiplied{..}=>(6,0,true),
                     XraySurfaceDraw::Invisible=>(3,0,false),
                     XraySurfaceDraw::Water{..}=>(4,0,false),
                 };

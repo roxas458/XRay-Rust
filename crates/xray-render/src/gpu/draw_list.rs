@@ -1,5 +1,6 @@
 //! Reusable camera draw packets. Culling/LOD happens before pass recording.
-use super::{GpuMesh,Vec3,visibility::Frustum};
+use super::{GpuMesh,Vec3,TransparentPipelines,visibility::Frustum};
+use crate::BlendClass;
 use std::ops::Range;
 struct Packet{mesh:usize,ranges:Range<usize>,distance:f32}
 #[derive(Default)]
@@ -19,16 +20,34 @@ impl DrawList{
         }
         self.transparent.sort_unstable_by(|a,b|b.distance.total_cmp(&a.distance).then(a.mesh.cmp(&b.mesh)));
     }
-    fn encode<'a>(&self,pass:&mut wgpu::RenderPass<'a>,meshes:&'a [GpuMesh],packets:&[Packet])->(usize,u64){
+    fn packet<'a>(&self,pass:&mut wgpu::RenderPass<'a>,m:&'a GpuMesh,p:&Packet)->(usize,u64){
         let mut draws=0;let mut triangles=0;
-        for p in packets{
-            let m=&meshes[p.mesh];
-            pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
-            for range in &self.ranges[p.ranges.clone()]{triangles+=u64::from(range.end-range.start)/3;draws+=1;pass.draw_indexed(range.clone(),0,0..1);}
-        }
+        pass.set_bind_group(1,&m.material,&[]);pass.set_vertex_buffer(0,m.vertices.slice(..));pass.set_index_buffer(m.indices.slice(..),wgpu::IndexFormat::Uint32);
+        for range in &self.ranges[p.ranges.clone()]{triangles+=u64::from(range.end-range.start)/3;draws+=1;pass.draw_indexed(range.clone(),0,0..1);}
         (draws,triangles)
     }
-    pub fn opaque<'a>(&self,pass:&mut wgpu::RenderPass<'a>,meshes:&'a [GpuMesh])->(usize,u64){self.encode(pass,meshes,&self.opaque)}
-    pub fn transparent<'a>(&self,pass:&mut wgpu::RenderPass<'a>,meshes:&'a [GpuMesh])->(usize,u64){self.encode(pass,meshes,&self.transparent)}
+    pub fn opaque<'a>(&self,pass:&mut wgpu::RenderPass<'a>,meshes:&'a [GpuMesh])->(usize,u64){
+        let mut result=(0,0);
+        for p in &self.opaque{let (d,t)=self.packet(pass,&meshes[p.mesh],p);result.0+=d;result.1+=t;}
+        result
+    }
+    /// Preserve the original back-to-front order across different blend families.
+    /// Bind the water snapshot only for water; never group by blend at the
+    /// expense of depth ordering.
+    pub fn transparent<'a>(&self,pass:&mut wgpu::RenderPass<'a>,meshes:&'a [GpuMesh],pipelines:&'a TransparentPipelines,water:Option<(&'a wgpu::RenderPipeline,&'a wgpu::BindGroup)>,camera:&'a wgpu::BindGroup,shadow:&'a wgpu::BindGroup)->(usize,u64){
+        let mut result=(0,0);let mut current=None;
+        for p in &self.transparent{
+            let m=&meshes[p.mesh];
+            let class=if m.blend_class==BlendClass::Water&&water.is_none(){BlendClass::Alpha}else{m.blend_class};
+            if current!=Some(class){
+                if let Some((pipeline,group))=water.filter(|_|class==BlendClass::Water){
+                    pass.set_pipeline(pipeline);pass.set_bind_group(3,group,&[]);
+                }else{pass.set_pipeline(pipelines.pipeline(class));}
+                pass.set_bind_group(0,camera,&[]);pass.set_bind_group(2,shadow,&[]);
+                current=Some(class);
+            }
+            let (d,t)=self.packet(pass,m,p);result.0+=d;result.1+=t;
+        }result
+    }
     pub fn counts(&self)->(usize,usize,usize){(self.opaque.len(),self.transparent.len(),self.ranges.len())}
 }

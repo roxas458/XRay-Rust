@@ -9,7 +9,7 @@ pub fn legacy_profile(name:&str,mode:DrawMode)->[f32;4]{
     match mode{
         DrawMode::Water=>[0.,0.15,0.,0.],
         DrawMode::Blend(_) if is_glass(name)=>[0.,0.18,0.,1.],
-        DrawMode::Blend(_)=>[0.,0.5,0.,0.],
+        DrawMode::Blend(_)|DrawMode::Additive(_)|DrawMode::Multiply=>[0.,0.5,0.,0.],
         DrawMode::Cutout(_)=>[0.,1.,0.,0.],
         DrawMode::Opaque if path.starts_with("foliage:")=>[0.,1.,0.,0.],
         DrawMode::Opaque if metal=>[0.75,0.72,1.,0.],
@@ -40,7 +40,7 @@ mod tests{
         for name in ["","metal_plate","foliage:grass","wall"]{for mode in [DrawMode::Opaque,DrawMode::Cutout(96),DrawMode::Blend(0),DrawMode::Water]{assert!(legacy_profile(name,mode).iter().all(|v|(0.0..=1.0).contains(v)));}}
     }
     #[test]fn non_ground_materials_exclude_puddles(){
-        for mode in [DrawMode::Water,DrawMode::Blend(0),DrawMode::Cutout(96)]{assert_eq!(legacy_profile("metal",mode)[2],0.);}
+        for mode in [DrawMode::Water,DrawMode::Blend(0),DrawMode::Cutout(96),DrawMode::Additive(0),DrawMode::Multiply]{assert_eq!(legacy_profile("metal",mode)[2],0.);}
         assert_eq!(legacy_profile("foliage:tree",DrawMode::Opaque)[2],0.);
     }
 }

@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.87.0 — Advanced Materials, Lighting & Atmospheric Rendering
+
+- Preserve resolved additive/multiply material families in independent ordered blend pipelines, reduce duplicate local lighting work and stabilize eight-light ranking, choose shadow texture resolution with a separate allocation estimate and optional four-tap PCF, integrate bounded exponential height fog, add sky horizon haze, correct water sampling at odd resolutions, refine SSR and reject snapshot depth discontinuities in SSR/SSGI, cache the CPU BRDF LUT and use fixed-size probe selection, bound vegetation base texture and geometry payload. Add eleven regression fixtures and expand existing tests. No compilation, test execution or automatic builds; authored shader factors, actual performance and visual compatibility remain unverified. [Architecture and manual validation](render-0870.md).
+
 ## 0.86.0 — Next-Generation Native Rust Renderer
 
 - Consolidate the Forward/Deferred/HDR camera passes in an ordered logical frame graph, unify screen attachment allocation and fallback with recovery on resize, reuse camera draw packets and coalesce contiguous index ranges, separate opaque snapshots from screen-space effects, add optional HDR FXAA and two-pass quarter-resolution bloom blur, reuse texture-stream candidate/victim arrays and preflight original material extents. Add nine regression fixtures (three old budget fixtures replaced by consolidated coverage). No compilation, tests or automatic builds; timing and image parity remain unverified. [Architecture and manual validation](render-0860.md).

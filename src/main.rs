@@ -513,7 +513,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                     let light=if s.foliage{let bend=((position[1]-min_y)/(max_y-min_y).max(0.01)).clamp(0.,1.);-(1.+(bend*255.).round()+ao*0.5)}else{pack_baked_light(ao,sun)};
                     Vertex{position,uv,light}
                 }).collect();
-                let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,_=>DrawMode::Opaque};
+                let mode=match s.mode{1=>DrawMode::Cutout(s.cutoff),2=>DrawMode::Blend(s.cutoff),4=>DrawMode::Water,5=>DrawMode::Additive(s.cutoff),6=>DrawMode::Multiply,_=>DrawMode::Opaque};
                 parts.push(Part{impostor:impostor_children.get(&entry.visual_id).copied(),sectors:entry.sectors,vertices,indices:m.indices,far_indices:entry.far_indices,texture:if s.terrain{format!("terrain:{}",entry.surface)}else if s.foliage{format!("foliage:{}",entry.surface)}else{entry.surface.to_string()},mode});
             }
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());

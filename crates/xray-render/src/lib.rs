@@ -21,11 +21,14 @@ impl Texture {
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
-pub enum DrawMode { Opaque, Cutout(u8), Blend(u8), Water }
+pub enum DrawMode { Opaque, Cutout(u8), Blend(u8), Water, Additive(u8), Multiply }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BlendClass { Opaque, Alpha, Water, Additive, Multiply }
 impl DrawMode {
-    pub fn transparent(self)->bool{matches!(self,Self::Blend(_)|Self::Water)}
+    pub fn blend_class(self)->BlendClass{match self{Self::Opaque|Self::Cutout(_)=>BlendClass::Opaque,Self::Blend(_)=>BlendClass::Alpha,Self::Water=>BlendClass::Water,Self::Additive(_)=>BlendClass::Additive,Self::Multiply=>BlendClass::Multiply}}
+    pub fn transparent(self)->bool{self.blend_class()!=BlendClass::Opaque}
     pub fn params(self,world:bool)->[f32;4]{
-        let (mode,cutoff)=match self{Self::Opaque=>(0.,0.),Self::Cutout(a)=>(1.,f32::from(a)/255.),Self::Blend(a)=>(2.,f32::from(a)/255.),Self::Water=>(3.,0.)};
+        let (mode,cutoff)=match self{Self::Opaque=>(0.,0.),Self::Cutout(a)=>(1.,f32::from(a)/255.),Self::Blend(a)=>(2.,f32::from(a)/255.),Self::Water=>(3.,0.),Self::Additive(a)=>(4.,f32::from(a)/255.),Self::Multiply=>(5.,0.)};
         [mode,cutoff,if world{1.}else{0.},0.]
     }
 }
@@ -130,6 +133,12 @@ mod tests {
         s.height_maps.insert("height".into(),oversized);assert!(s.validate_texture_limit(2).is_err());s.height_maps.clear();
         assert!(s.validate_texture_limit(1).is_err());
     }
+    #[test]fn material_modes_preserve_shader_and_blend_contract(){
+        for (m,code,class) in [(DrawMode::Opaque,0.,BlendClass::Opaque),(DrawMode::Cutout(96),1.,BlendClass::Opaque),(DrawMode::Blend(32),2.,BlendClass::Alpha),(DrawMode::Water,3.,BlendClass::Water),(DrawMode::Additive(12),4.,BlendClass::Additive),(DrawMode::Multiply,5.,BlendClass::Multiply)]{
+            assert_eq!(m.params(true)[0],code);assert_eq!(m.blend_class(),class);assert_eq!(m.transparent(),class!=BlendClass::Opaque);
+        }
+        assert_eq!(DrawMode::Additive(12).params(true)[1],12./255.);
+    }
     #[test] fn demo_bounds(){let (c,r)=Scene::demo().bounds().unwrap();assert_eq!(c,[0.,0.,0.5]);assert!(r>1.);}
     #[test] fn bad_index(){let mut s=Scene::demo();s.meshes[0].indices[0]=99;assert!(s.bounds().is_err());}
     #[test] fn bad_vertex(){let mut s=Scene::demo();s.meshes[0].vertices[0].position[0]=f32::NAN;assert!(s.bounds().is_err());}
@@ -213,5 +222,53 @@ mod water_contract_tests {
                 }
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod advanced_optics_contracts {
+    // CPU reference of the bounded height integral in preview.wgsl.
+    // These are numeric contract fixtures, not a GPU execution test.
+    fn average(x:f64)->f64{
+        let x=x.clamp(-1.2,3.);
+        if x.abs()<=0.01{1.-0.5*x+x*x/6.}else{(1.-(-x).exp())/x}
+    }
+    fn extinction(gradient:f64,path:f64,density:f64,horizon:f64)->f64{
+        1.-(-average(gradient)*path.max(0.)/horizon.max(10.)*density.clamp(0.,1.)*2.).exp()
+    }
+    #[test]fn height_integral_is_finite_and_agrees_with_midpoint_reference(){
+        for x in [-1.2,-0.5,-0.001,0.,0.001,0.5,3.]{
+            let numeric=(0..1000).map(|i|(-x*(i as f64+0.5)/1000.).exp()).sum::<f64>()/1000.;
+            assert!((average(x)-numeric).abs()<0.00001);
+        }
+    }
+    #[test]fn height_fog_is_bounded_and_density_ordered(){
+        assert_eq!(extinction(0.,50.,0.,100.),0.);
+        assert!(extinction(-1.,80.,0.5,100.)>extinction(1.,80.,0.5,100.));
+        assert!(extinction(0.,80.,0.8,100.)>extinction(0.,80.,0.2,100.));
+        for g in [-100.,0.,100.]{assert!((0.0..=1.0).contains(&extinction(g,500.,1.,100.)));}
+    }
+    #[test]fn additive_and_multiply_are_neutral_in_full_fog(){
+        let dst=0.4_f32;let src=0.25_f32;let alpha=0.5_f32;
+        for transmission in [0.,0.5,1.]{
+            let coverage=alpha*transmission;
+            let add=dst+src*coverage;
+            let multiply=dst*(1.-coverage+src*coverage);
+            assert!(add>=dst&&multiply<=dst);
+            if transmission==0.{assert_eq!(add,dst);assert_eq!(multiply,dst);}
+        }
+    }
+    #[test]fn odd_snapshot_coordinates_cover_source_blocks(){
+        let width=5_u32;let height=9_u32;
+        for y in 0..height{for x in 0..width{
+            let uv=[(x as f32+0.5)/width as f32,(y as f32+0.5)/height as f32];
+            let q=[(uv[0]*width as f32) as u32/2,(uv[1]*height as f32) as u32/2];
+            assert_eq!(q,[x/2,y/2]);assert!(q[0]<width.div_ceil(2)&&q[1]<height.div_ceil(2));
+        }}
+    }
+    #[test]fn snapshot_matching_rejects_foreground_bleed(){
+        fn agree(full:f32,half:f32)->bool{half<65000.&&(half-full).abs()<0.12_f32.max(full*0.021)}
+        assert!(agree(20.,20.1));assert!(!agree(20.,10.));assert!(!agree(20.,65504.));
     }
 }

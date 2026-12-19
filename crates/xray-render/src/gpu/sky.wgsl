@@ -1,4 +1,4 @@
-struct SkyCamera { right:vec4<f32>, up:vec4<f32>, forward:vec4<f32>, tint:vec4<f32>, clouds:vec4<f32>, clock:vec4<f32>, sun_dir:vec4<f32>, sun_color:vec4<f32>, }
+struct SkyCamera { right:vec4<f32>, up:vec4<f32>, forward:vec4<f32>, tint:vec4<f32>, clouds:vec4<f32>, clock:vec4<f32>, sun_dir:vec4<f32>, sun_color:vec4<f32>, fog:vec4<f32>, }
 @group(0) @binding(0) var<uniform> camera:SkyCamera;
 @group(0) @binding(1) var sky:texture_cube<f32>;
 @group(0) @binding(2) var sky_sampler:sampler;
@@ -25,6 +25,11 @@ struct Output { @builtin(position) position:vec4<f32>, @location(0) plane:vec2<f
     if camera.sun_dir.w<0.5{let b=textureSample(next_clouds,cloud_sampler,uv);cloud=mix(cloud,vec4<f32>(b.rgb*b.a,b.a),clamp(camera.clock.y,0.0,1.0));}
     let alpha=clamp(cloud.a*camera.clouds.a,0.0,1.0)*smoothstep(0.03,0.22,direction.y);
     var sky_color=color;
+    if camera.clock.w>0.5{
+        let horizon=exp(-max(direction.y,0.0)*7.0);
+        let haze=clamp(camera.fog.w*(0.45+rain*0.15)*horizon,0.0,0.6);
+        sky_color=mix(sky_color,camera.fog.rgb,haze);
+    }
     if camera.clock.w>0.5&&camera.sun_dir.y< -0.02{
         let facing=max(dot(direction,-normalize(camera.sun_dir.xyz)),0.0);
         let halo=pow(facing,32.0)*0.16;
