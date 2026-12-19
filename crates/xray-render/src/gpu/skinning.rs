@@ -38,7 +38,8 @@ impl Skinning{
                 let Some(weights)=rig.influences(j)else{continue;};
                 let Ok(count)=u32::try_from(rest.len())else{continue;};
                 if count==0||rest.len()!=weights.len()||rest.len()!=mesh.base_vertices.len()||groups(count)>limits.max_compute_workgroups_per_dimension{continue;}
-                let joints=rig.joint_count();if joints==0{continue;}
+                let joints=rig.joint_count();if joints==0||!mesh.vertices.usage().contains(wgpu::BufferUsages::STORAGE){continue;}
+                if rest.iter().flatten().any(|v|!v.is_finite()){continue;}
                 let input_bytes=u64::from(count)*64;let palette_bytes=joints as u64*64;
                 let output_bytes=u64::from(count)*24;
                 let key=(Arc::as_ptr(&visual.model) as usize,j);

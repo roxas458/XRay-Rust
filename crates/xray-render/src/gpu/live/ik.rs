@@ -18,7 +18,7 @@ pub(super) struct IkState{look:f32,pelvis:f32,feet:[FootLock;2]}
 struct FootLock{point:Option<Vec3>,age:f32}
 impl FootLock{
     fn update(&mut self,contact:Option<Vec3>,dt:f32,max_drift:f32,max_age:f32)->Option<Vec3>{
-        let Some(p)=contact else{*self=Self::default();return None;};
+        let Some(p)=contact.filter(|p|p.is_finite()) else{*self=Self::default();return None;};
         self.age+=dt.clamp(0.,0.25);
         if self.point.is_none_or(|old|old.distance(p)>max_drift)||self.age>max_age{self.point=Some(p);self.age=0.;}
         self.point
@@ -27,7 +27,7 @@ impl FootLock{
 struct Contact{upper:usize,lower:usize,tip:usize,target:Vec3,normal:Vec3,dy:f32}
 pub(super) fn apply(rig:&Rig,pose:&mut Vec<Joint>,origin:[f32;3],yaw:f32,observer:[f32;3],world:&CollisionWorld,motion:Motion,dt:f32,state:&mut IkState){
     let origin=Vec3::from_array(origin);let observer=Vec3::from_array(observer);
-    if !origin.is_finite()||!observer.is_finite()||!yaw.is_finite()||!dt.is_finite(){return;}
+    if !origin.is_finite()||!observer.is_finite()||!yaw.is_finite()||!dt.is_finite()||dt<0.{*state=IkState::default();return;}
     let walking=motion!=Motion::Idle;let running=motion==Motion::Run;
     let (s,c)=yaw.sin_cos();
     let Some(current)=rig.world_pose(pose)else{return;};
@@ -88,6 +88,12 @@ mod tests{
         assert_eq!(f.update(Some(Vec3::X*0.04),0.05,0.1,0.2),Some(Vec3::ZERO));
         assert_eq!(f.update(Some(Vec3::X*0.2),0.05,0.1,0.2),Some(Vec3::X*0.2));
         assert_eq!(f.update(None,0.05,0.1,0.2),None);
+    }
+    #[test]fn invalid_contact_releases_lock(){
+        let mut f=FootLock::default();
+        assert!(f.update(Some(Vec3::ZERO),0.05,0.1,0.2).is_some());
+        assert!(f.update(Some(Vec3::splat(f32::NAN)),0.05,0.1,0.2).is_none());
+        assert_eq!(f.age,0.);
     }
     #[test]fn mirrored_space_roundtrip(){
         let origin=Vec3::new(2.,3.,4.);let p=Vec3::new(1.,2.,3.);

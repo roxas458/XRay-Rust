@@ -33,7 +33,7 @@ fn skin(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     var p = v.position.xyz;
-    if valid && total > 0.0 { p = vec3<f32>(sum.x, sum.y, -sum.z)/total; }
+    if valid && total > 0.0 && all(abs(sum) <= vec3<f32>(3.402823e38)) { p = vec3<f32>(sum.x, sum.y, -sum.z)/total; }
     let s = settings.rotation.x;
     let c = settings.rotation.y;
     let world = settings.origin.xyz + vec3<f32>(c*p.x+s*p.z,p.y,-s*p.x+c*p.z);
