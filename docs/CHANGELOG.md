@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.89.0 — Complete UI Runtime
+
+- Add an independent, bounded XML widget runtime with six widget types, local geometry, clipping, typed values, focus traversal, pointer capture and modal input routing. Provide a generic egui adapter and an asset-free example. Expand deterministic grid packing to 2,048 entries, using row bitmasks, per-footprint search cursors and viewport culling in the generic item grid. Add 15 regression tests. Existing game screens still use their current layouts; no build or test execution. [Architecture and manual validation](ui-0890.md).
+
 ## 0.88.0 — Advanced Shader Runtime & GPU Resource Management
 
 - Route camera/shadow material passes through a typed plan, cache validated per-device scene variants by target format, distinguish mip policies and normal-atlas usage, prepare archive and RAM diffuse promotions on a bounded worker, upload complete rows under a per-frame cap before changing the binding, restore coarse bindings on eviction, validate DDS mip extents, resolve explicit bump sampler pairs, and reuse visibility decisions across streaming and camera draw preparation with optional parallel CPU evaluation. Add 15 net regression fixtures. No compilation, test execution or automatic builds; arbitrary legacy material passes, global VRAM accounting and performance remain unverified. [Architecture and manual validation](render-0880.md).

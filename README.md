@@ -7,7 +7,7 @@
 Independent reimplementation of the X-Ray engine for S.T.A.L.K.E.R.  
 First target: **Call of Pripyat 1.6.02**.
 
-![Version](https://img.shields.io/badge/version-0.88.0-8A9B68?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.89.0-8A9B68?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-native-CE795A?style=flat-square&logo=rust&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-426B87?style=flat-square)
 ![Status](https://img.shields.io/badge/status-experimental-C3A36D?style=flat-square)
@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.88.0:** Typed material passes and shader variants, validation-scoped scene pipeline caching, asynchronous texture/mip preparation and bounded incremental uploads, explicit bump sampler resolution, stricter DDS mip validation, optional parallel visibility preparation. No compilation or tests run; runtime compatibility and performance remain unverified. [Renderer audit and manual validation](docs/render-0880.md).
+> **Development status — 0.89.0:** Independent XML widget runtime, typed state, focus, modal input, pointer capture, scaling, an optional egui adapter, and expanded grid capacity. Existing game screens have not migrated to the new runtime. Compilation and tests have not run. [Architecture and manual validation](docs/ui-0890.md).
 
 ## Features
 

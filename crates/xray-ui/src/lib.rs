@@ -219,6 +219,7 @@ mod door_tests{
 pub mod retail;
 pub mod retail_draw;
 pub mod core;
+pub mod runtime;
 pub mod hud;
 pub mod pda;
 pub mod preferences;

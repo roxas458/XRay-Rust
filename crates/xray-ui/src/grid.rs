@@ -1,18 +1,44 @@
 //! Deterministic UI-only item placement; no change to inventory ownership.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Cell{pub id:u32,pub x:usize,pub y:usize,pub w:usize,pub h:usize}
+/// Bound work to the maximum number of entries in one UI view.
+/// Every unique entry within this limit can be placed even in a one-column grid.
+pub const MAX_GRID_ITEMS:usize=2048;
+const MAX_CELL_HEIGHT:usize=16;
+
 pub fn pack(items:&[(u32,usize,usize)],columns:usize)->Vec<Cell>{
-    let columns=columns.clamp(1,16);let rows=items.iter().take(200).map(|v|v.2.clamp(1,16)).sum::<usize>().clamp(1,1024);let mut used=vec![false;columns*rows];let mut out=Vec::new();let mut seen=std::collections::BTreeSet::new();
-    for &(id,w,h) in items.iter().take(200){
+    let columns=columns.clamp(1,16);
+    let items=&items[..items.len().min(MAX_GRID_ITEMS)];
+    let rows=items.iter().map(|v|v.2.clamp(1,MAX_CELL_HEIGHT)).sum::<usize>();
+    let mut used=vec![0u16;rows];
+    let mut out=Vec::with_capacity(items.len());
+    let mut seen=std::collections::BTreeSet::new();
+    // Occupied cells never become free during packing. For each footprint,
+    // rows previously rejected remain rejected, preserving first-fit order.
+    let mut first_row=[[0usize;MAX_CELL_HEIGHT+1];17];
+    for &(id,w,h) in items{
         if !seen.insert(id){continue;}
-        let w=w.clamp(1,columns);let h=h.clamp(1,16);
-        if h>rows{continue;}
-        'search:for y in 0..=rows-h{for x in 0..=columns-w{
-            if (y..y+h).any(|yy|(x..x+w).any(|xx|used[yy*columns+xx])){continue;}
-            for yy in y..y+h{for xx in x..x+w{used[yy*columns+xx]=true;}}
-            out.push(Cell{id,x,y,w,h});break 'search;
-        }}
-    }out
+        let w=w.clamp(1,columns);
+        let h=h.clamp(1,MAX_CELL_HEIGHT);
+        let footprint=(1u32<<w)-1;
+        'search:for y in first_row[w][h]..=rows-h{
+            for x in 0..=columns-w{
+                let mask=(footprint<<x) as u16;
+                if used[y..y+h].iter().any(|row|*row&mask!=0){continue;}
+                for row in &mut used[y..y+h]{*row|=mask;}
+                out.push(Cell{id,x,y,w,h});
+                first_row[w][h]=y;
+                break 'search;
+            }
+        }
+    }
+    out
+}
+
+/// Return only cells intersecting a half-open vertical viewport. Coordinates
+/// are grid rows, allowing callers to skip off-screen painting and interactions.
+pub fn visible_cells(cells:&[Cell],start:usize,end:usize)->impl Iterator<Item=&Cell>{
+    cells.iter().filter(move |c|start<end&&c.y<end&&c.y.saturating_add(c.h)>start)
 }
 #[cfg(test)]
 mod tests{
@@ -80,5 +106,32 @@ mod grouping_tests{
         assert_eq!(representative(&[5,7],Some(7)),Some(7));
         assert_eq!(representative(&[5,7],Some(9)),Some(5));
         assert_eq!(representative(&[],None),None);
+    }
+}
+
+#[cfg(test)]
+mod extended_grid_tests{
+    use super::*;
+    #[test]fn every_entry_fits_single_column(){
+        let items=(0..MAX_GRID_ITEMS as u32).map(|id|(id,16,16)).collect::<Vec<_>>();
+        let cells=pack(&items,1);
+        assert_eq!(cells.len(),MAX_GRID_ITEMS);
+        assert_eq!(cells.last().unwrap().y,(MAX_GRID_ITEMS-1)*16);
+    }
+    #[test]fn bitmask_supports_full_width(){
+        assert_eq!(pack(&[(1,16,1),(2,16,1)],16),vec![Cell{id:1,x:0,y:0,w:16,h:1},Cell{id:2,x:0,y:1,w:16,h:1}]);
+    }
+    #[test]fn mixed_footprints_fill_earlier_gaps(){
+        let cells=pack(&[(1,2,2),(2,2,1),(3,1,1),(4,1,2)],3);
+        assert_eq!(cells[2].x,2);
+        assert_eq!(cells[2].y,0);
+        assert_eq!(cells[3].x,2);
+        assert_eq!(cells[3].y,1);
+    }
+    #[test]fn viewport_intersection_is_half_open(){
+        let c=pack(&[(1,1,2),(2,1,2),(3,1,2)],1);
+        assert_eq!(visible_cells(&c,2,4).map(|c|c.id).collect::<Vec<_>>(),vec![2]);
+        assert_eq!(visible_cells(&c,1,3).map(|c|c.id).collect::<Vec<_>>(),vec![1,2]);
+        assert_eq!(visible_cells(&c,1,1).count(),0);
     }
 }

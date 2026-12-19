@@ -96,9 +96,13 @@ fn item_grid<'a>(ui:&mut egui::Ui, rows:&[&'a Row], selected:Option<u32>,
     let cells=crate::grid::pack(&items,columns);
     let height=cells.iter().map(|c|c.y+c.h).max().unwrap_or(1) as f32*row_height;
     let (area,_)=ui.allocate_exact_size(Vec2::new(width,height),Sense::hover());
-    let mut hits=Vec::with_capacity(cells.len());
-    for cell in cells{
-        let Some(row)=rows.iter().copied().find(|r|r.id==cell.id)else{continue;};
+    let index=rows.iter().map(|row|(row.id,*row)).collect::<std::collections::BTreeMap<_,_>>();
+    let clip=area.intersect(ui.clip_rect());
+    let start=((clip.top()-area.top())/row_height).floor().max(0.) as usize;
+    let end=((clip.bottom()-area.top())/row_height).ceil().max(0.) as usize;
+    let mut hits=Vec::new();
+    for cell in crate::grid::visible_cells(&cells,start,end){
+        let Some(&row)=index.get(&cell.id)else{continue;};
         let rect=Rect::from_min_size(area.min+Vec2::new(cell.x as f32*pitch,cell.y as f32*row_height),
             Vec2::new(cell.w as f32*pitch,cell.h as f32*row_height)).shrink((pitch*0.025).min(3.));
         let response=ui.interact(rect,ui.make_persistent_id((side,row.id)),Sense::click_and_drag());
