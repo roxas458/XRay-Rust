@@ -322,6 +322,12 @@ impl State {
         window.set_cursor_visible(true);
         Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),visibility_prep:Default::default(),parallel_visibility:visibility_prep::enabled(),pipeline,scene_cache,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,light_selection:Default::default(),shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),stream_limits,gpu_timer,archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
+    fn release_optional_gpu_resources(&mut self){
+        let idle=self.grass.as_mut().map_or(0,|g|g.release_idle());
+        let streamed=streaming::release_high(&mut self.meshes,&mut self.stream_scratch);
+        self.stream_stats=Default::default();
+        eprintln!("XRAY_GPU_PRESSURE: released_idle_buffers={idle}; released_streamed_payload={streamed}");
+    }
     fn resize(&mut self,w:u32,h:u32){
         let Some(mut plan)=TargetPlan::choose(w,h,self.device.limits().max_texture_dimension_2d,self.target_plan.budget,self.render_request)else{
             self.drawable=false;return;
@@ -804,9 +810,9 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                             }
                         }else{previous_frame=None;frame_stats.reset();perf_time=now;performance_label.clear();}
                     },
-                    Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
+                    Err(wgpu::SurfaceError::Lost|wgpu::SurfaceError::Outdated)=>{eprintln!("XRAY_GPU_SURFACE: reconfiguring lost or outdated surface");let s=window.inner_size();state.resize(s.width,s.height);window.request_redraw();}
                     Err(wgpu::SurfaceError::Timeout)=>eprintln!("surface timeout"),
-                    Err(wgpu::SurfaceError::OutOfMemory)=>{eprintln!("GPU out of memory");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();}
+                    Err(wgpu::SurfaceError::OutOfMemory)=>{state.release_optional_gpu_resources();eprintln!("XRAY_GPU_FATAL: surface out of memory; exiting safely (device recreation unavailable)");event_fatal.store(true,std::sync::atomic::Ordering::Relaxed);target.exit();}
                 },_=>{}
             }
         }

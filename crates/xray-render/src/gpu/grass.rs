@@ -41,6 +41,7 @@ type Builder=Box<dyn FnMut(&Session)->Result<Vec<Mesh>,String>+Send>;
 pub struct GrassStream{build:Builder,distance:f32,last:Option<[f32;3]>,cooldown:f32,first:usize,textures:BTreeMap<TextureKey,Cached>,flat:Option<Arc<wgpu::Texture>>,pool:BufferPool}
 impl GrassStream{
     pub fn new(distance:f32,build:Builder)->Self{Self{build,distance,last:None,cooldown:0.,first:0,textures:BTreeMap::new(),flat:None,pool:Default::default()}}
+    pub(super) fn release_idle(&mut self)->u64{let bytes=self.pool.bytes;self.pool.free.clear();self.pool.bytes=0;self.textures.retain(|_,v|Arc::strong_count(&v.texture)>1);bytes}
     pub(super) fn set_first(&mut self,first:usize){self.first=first;}
     pub(super) fn advance(&mut self,dt:f32,session:&Session,meshes:&mut Vec<GpuMesh>,device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler){
         if !dt.is_finite()||dt<0.||!self.distance.is_finite()||self.distance<=0.{return;}

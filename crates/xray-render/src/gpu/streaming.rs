@@ -104,6 +104,11 @@ fn make_room(meshes:&mut [GpuMesh],victims:&mut Vec<(Instant,usize,usize)>,recla
     }
     true
 }
+pub(super) fn release_high(meshes:&mut [GpuMesh],scratch:&mut Scratch)->usize{
+    let mut bytes=scratch.upload.take().map_or(0,|p|p.prepared.bytes());
+    for m in meshes{if let Some(mut entry)=m.stream.take(){if entry.high{bytes=bytes.saturating_add(entry.cost());entry.demote(m);}m.stream=Some(entry);}}
+    bytes
+}
 pub(super) fn update(meshes:&mut [GpuMesh],device:&wgpu::Device,queue:&wgpu::Queue,layout:&wgpu::BindGroupLayout,sampler:&wgpu::Sampler,clamp:&wgpu::Sampler,visible:&[Decision],eye:Vec3,mut archive:Option<&mut crate::archive::Client>,scratch:&mut Scratch,limits:Limits)->Stats{
     let now=Instant::now();let mut stats=Stats::default();
     let Scratch{candidates,victims,requested,upload}=scratch;candidates.clear();victims.clear();let mut reclaimable=0usize;
