@@ -20,3 +20,7 @@ A queued/running/failed workflow is not a validated binary. Consult the exact co
 Use a successful experimental package and separately installed Call of Pripyat 1.6.02. See windows-runtime-validation.md and scripts/Test-RetailPerformance.ps1. Run a fresh Zaton session, verify menu responsiveness, CPU/GPU loading progress, cold/warm DDS caches, NPC animation and movement, collisions, inventory and authored dialogues, audio, save/reload and exit. Capture complete logs and repeat the same route at fixed resolution for FPS and sampled RAM. Do not compare loading or menu frames with gameplay.
 
 Limitations: no interactive GPU/audio or retail installation in CI; full campaign, inter-level player transfer, original .sav compatibility and exact retail parity remain incomplete. No measured FPS, RAM or leak-free claim. This is an experimental engine candidate, not a finished replacement for the original game.
+
+## Subsequent manually requested validations
+
+- 0.88.0 (2026-12-19): requested one Windows x64 validation run for the shader runtime and GPU resource management milestone. This entry triggers the existing release-specific workflow; it does not change automatic build policy or engine source code.
