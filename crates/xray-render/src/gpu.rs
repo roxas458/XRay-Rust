@@ -1,7 +1,8 @@
 use crate::{Scene, Vertex,material_runtime::{MaterialPlan,Variant,PipelineCache,Pending},texture_prepare::{MipPolicy,TextureKey}};
 use xray_physics::{Session,Input as PlayerInput};
+use xray_core::time::FrameClock;
 use glam::{Mat4, Vec3};
-use std::{sync::Arc, collections::HashSet, time::Instant};
+use std::{sync::Arc, collections::HashSet, time::{Duration,Instant}};
 use wgpu::util::DeviceExt;
 use winit::{event::{Event, WindowEvent, ElementState, MouseButton, DeviceEvent}, event_loop::EventLoop,
     keyboard::{KeyCode, PhysicalKey}, window::{Window, WindowBuilder}};
@@ -45,9 +46,9 @@ struct State {
     surface: wgpu::Surface<'static>, device: wgpu::Device, queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration, depth: wgpu::TextureView,deferred:Option<deferred::Deferred>,
     render_shader:wgpu::ShaderModule,render_request:Request,target_plan:TargetPlan,schedule:Schedule,forward_schedule:Schedule,draw_list:draw_list::DrawList,visibility_prep:visibility_prep::Scratch,parallel_visibility:bool,
-    pipeline: Arc<wgpu::RenderPipeline>,scene_cache:SceneCache, transparent_pipeline:TransparentPipelines,hdr_transparent:Option<TransparentPipelines>,water_pipeline:Option<Arc<wgpu::RenderPipeline>>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,weather_last:Instant, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,light_selection:crate::lighting::LightSelection,
+    pipeline: Arc<wgpu::RenderPipeline>,scene_cache:SceneCache, transparent_pipeline:TransparentPipelines,hdr_transparent:Option<TransparentPipelines>,water_pipeline:Option<Arc<wgpu::RenderPipeline>>,water_layout:wgpu::BindGroupLayout, camera: wgpu::Buffer, camera_group: wgpu::BindGroup,camera_layout:wgpu::BindGroupLayout,env_pair:Option<(usize,usize)>,env_fallback:wgpu::TextureView,env_sampler:wgpu::Sampler,brdf_lut:wgpu::TextureView,probes:wgpu::Buffer,wetness:f32,visual_clock:FrameClock, atmosphere:wgpu::Buffer,local_lights:wgpu::Buffer,lights:Vec<crate::lighting::LocalLight>,light_selection:crate::lighting::LightSelection,
     shadow:shadow::Shadow,rain:rain::Rain,topology:Option<crate::portal::Topology>,hom:Vec<[[f32;3];3]>,hom_stats:(usize,usize,f64),portal_enabled:bool,portal_stats:(Option<u16>,usize,usize),stream_stats:streaming::Stats,stream_scratch:streaming::Scratch,stream_limits:streaming::Limits,gpu_timer:Option<gpu_timer::Timer>,archive:Option<crate::archive::Client>,submitted:(usize,u64,u64),perf_cull:(u64,f64),tick_ms:f64,sky:Option<sky::SkyRenderer>,grass:Option<grass::GrassStream>,material_layout:wgpu::BindGroupLayout,sampler:wgpu::Sampler,clamp_sampler:wgpu::Sampler,wind_time:f32,
-    skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, third_person:bool, held:HashSet<KeyCode>, looking:bool, last:Instant, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
+    skinning:Option<skinning::Skinning>, meshes: Vec<GpuMesh>, center: Vec3, radius:f32, yaw:f32, pitch:f32, zoom:f32, drawable:bool, free:bool, eye:Vec3, third_person:bool, held:HashSet<KeyCode>, looking:bool, focused:bool, frame_clock:FrameClock, player:Option<Session>, jump:bool, animation:Option<Playback>, doors:Vec<DoorPreview>, live:Option<live::LivePreview>, inventory:Option<inventory::InventoryView>, environment:Option<environment::EnvironmentView>, ui:Option<ui::GameUi>, pending_present:Option<wgpu::PresentMode>,
 }
 fn upload_normal(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture)->wgpu::Texture{upload_aux(device,queue,t,wgpu::TextureFormat::Rgba8Unorm)}
 fn upload_normal_mips(device:&wgpu::Device,queue:&wgpu::Queue,t:&crate::Texture,budget:usize)->(wgpu::Texture,usize){
@@ -320,7 +321,7 @@ impl State {
         if let Some(g)=grass.as_mut(){g.set_first(meshes.len());}
         let ui=ui_config.map(|c|ui::GameUi::new(&window,&device,config.format,c));
         window.set_cursor_visible(true);
-        Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),visibility_prep:Default::default(),parallel_visibility:visibility_prep::enabled(),pipeline,scene_cache,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,weather_last:Instant::now(),atmosphere,local_lights,lights:scene.lights,light_selection:Default::default(),shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),stream_limits,gpu_timer,archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,third_person:false,held:HashSet::new(),looking:false,last:Instant::now(),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
+        Ok(Self{surface,device,queue,config,depth:d,deferred,render_shader:shader,render_request,target_plan,schedule,forward_schedule:Schedule::new(Layout::FORWARD),draw_list:Default::default(),visibility_prep:Default::default(),parallel_visibility:visibility_prep::enabled(),pipeline,scene_cache,transparent_pipeline,hdr_transparent,water_pipeline,water_layout,camera,camera_group,camera_layout,env_pair:None,env_fallback,env_sampler,brdf_lut,probes,wetness:0.,visual_clock:FrameClock::new(Duration::from_millis(250)).expect("constant visual clock limit"),atmosphere,local_lights,lights:scene.lights,light_selection:Default::default(),shadow,rain,topology:scene.topology,hom:scene.hom,hom_stats:(0,0,0.),portal_enabled:free&&(match std::env::var("XRAY_PORTAL_CULL").as_deref(){Ok("1")=>true,Ok("0")=>false,_=>std::env::var("XRAY_FAST_RENDER").as_deref()==Ok("1")}),portal_stats:(None,0,0),stream_stats:Default::default(),stream_scratch:Default::default(),stream_limits,gpu_timer,archive,submitted:(0,0,0),perf_cull:(0,0.),tick_ms:0.,sky,grass,material_layout,sampler,clamp_sampler,wind_time:0.,skinning,meshes,center:Vec3::from_array(center),radius,yaw:if free{0.}else{0.6},pitch:if playing{0.}else if free{0.46}else{0.25},zoom:3.5,drawable:size.width>0&&size.height>0,free,eye,third_person:false,held:HashSet::new(),looking:false,focused:window.has_focus(),frame_clock:FrameClock::new(Duration::from_millis(100)).expect("constant frame clock limit"),player,jump:false,animation,doors,live,inventory,environment,ui,pending_present:None})
     }
     fn release_optional_gpu_resources(&mut self){
         let idle=self.grass.as_mut().map_or(0,|g|g.release_idle());
@@ -330,7 +331,7 @@ impl State {
     }
     fn resize(&mut self,w:u32,h:u32){
         let Some(mut plan)=TargetPlan::choose(w,h,self.device.limits().max_texture_dimension_2d,self.target_plan.budget,self.render_request)else{
-            self.drawable=false;return;
+            self.drawable=false;self.suspend_simulation();return;
         };
         self.drawable=true;
         self.config.width=w;self.config.height=h;
@@ -362,9 +363,22 @@ impl State {
     fn forward(&self)->Vec3{
         camera_basis::forward(self.yaw,self.pitch)
     }
+    fn simulation_active(&self)->bool{
+        self.drawable&&self.focused&&!self.ui.as_ref().is_some_and(|u|u.panels.paused())
+    }
+    /// Drop stale input edges and time baselines at a lifecycle transition.
+    /// Rendering the UI remains independent of advancing the simulation.
+    fn suspend_simulation(&mut self){
+        self.frame_clock.suspend();
+        self.visual_clock.suspend();
+        self.held.clear();self.looking=false;self.jump=false;
+        if let Some(session)=self.player.as_mut(){session.suspend_timing();}
+    }
     fn tick(&mut self){
-        let now=Instant::now();let dt=(now-self.last).as_secs_f32().min(0.1);self.last=now;
-        if !self.drawable||self.ui.as_ref().is_some_and(|u|u.panels.paused()){return;}
+        if !self.simulation_active(){self.suspend_simulation();return;}
+        let elapsed=self.frame_clock.sample(Instant::now(),true);
+        if elapsed.is_zero(){return;}
+        let dt=elapsed.as_secs_f32();
         self.wind_time=(self.wind_time+dt).rem_euclid(3600.);
         if let Some(a)=self.animation.as_mut(){
             a.elapsed=(a.elapsed+dt).rem_euclid(a.seconds);
@@ -387,7 +401,7 @@ impl State {
                 if self.held.contains(&key){direction+=axis;}
             }
             if let Some(i)=self.inventory.as_ref(){session.player.set_carried_weight(i.inventory.mass(xray_game::inventory::Owner::Player),i.inventory.capacity());}
-            session.advance(dt,PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight),crouch:self.held.contains(&KeyCode::ControlLeft)||self.held.contains(&KeyCode::ControlRight),jump:std::mem::take(&mut self.jump)});
+            session.advance_precise(elapsed.as_secs_f64(),PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight),crouch:self.held.contains(&KeyCode::ControlLeft)||self.held.contains(&KeyCode::ControlRight),jump:std::mem::take(&mut self.jump)});
             self.eye=Vec3::from_array(session.player.eye());
             if let Some(e)=self.environment.as_mut(){e.advance_with_surface(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded,||session.world.ground_material(session.player.feet));}
             if let Some(live)=self.live.as_mut(){if let Some(i)=self.inventory.as_mut(){for (id,signal) in i.story.drain_npc_signals(){if !live.sim.queue_signal(id,&signal){eprintln!("XRAY_NPC_SIGNAL_SKIP: {id}: {signal}");}}live.sim.update_logic_at(dt,self.environment.as_ref().map(|e|e.seconds()),|k|i.story.has(k));}live.advance(dt,session.player.feet,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref(),&mut session.world);}
@@ -434,6 +448,8 @@ impl State {
     fn apply_door_visuals(&mut self){for door in &self.doors{for &index in &door.meshes{if let Some(m)=self.meshes.get_mut(index){m.hidden=door.open;}}}}
     fn draw(&mut self,window:&Window)->Result<(),wgpu::SurfaceError>{
         if !self.drawable{return Ok(());}
+        let simulation_active=self.simulation_active();
+        if !simulation_active{self.suspend_simulation();}
         let draw_start=Instant::now();
         let frame=self.surface.get_current_texture()?;
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
@@ -475,7 +491,7 @@ impl State {
             self.camera_group=make_camera_group(&self.device,&self.camera_layout,&self.camera,&self.atmosphere,&self.local_lights,a,b,&self.env_sampler,&self.brdf_lut,&self.probes);
             self.env_pair=pair;
         }
-        let now=Instant::now();let dt=now.duration_since(std::mem::replace(&mut self.weather_last,now)).as_secs_f32();
+        let dt=self.visual_clock.sample(Instant::now(),simulation_active).as_secs_f32();
         self.wetness=approach_wetness(self.wetness,env[1][2],dt);
         env[3][3]=if pair.is_some(){1.}else{0.};env[4][3]=sky_blend;
         if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){if let Some(e)=&self.environment{env[4][..3].copy_from_slice(&e.global_ambient());}}
@@ -577,6 +593,7 @@ impl State {
         let capture=self.ui.as_mut().and_then(|u|u.capture_slot.take()).and_then(|slot|thumbnail::encode(&self.device,&mut enc,&frame.texture,&self.config).map(|b|(slot,b)));
         let mut commands=Vec::new();
         if let Some(mut ui)=self.ui.take(){commands=ui.frame(self,window,&view,&mut enc);self.ui=Some(ui);}
+        if simulation_active!=self.simulation_active(){self.suspend_simulation();}
         commands.push(enc.finish());self.queue.submit(commands);
         if timed{if let Some(timer)=self.gpu_timer.as_mut(){timer.submitted();}}
         frame.present();
@@ -727,7 +744,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
         let Some(state)=state_slot.as_mut()else{return;};
         if state.free || state.animation.is_some() || state.ui.is_some() {
             match &event {
-                Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if state.looking&&!state.ui.as_ref().is_some_and(|u|u.panels.paused())=>{
+                Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if state.looking&&state.simulation_active()=>{
                     let sensitivity=state.ui.as_ref().map_or(1.,|u|u.panels.settings.sensitivity);
                     state.yaw=(state.yaw+delta.0 as f32*0.003*sensitivity).rem_euclid(std::f32::consts::TAU);
                     state.pitch=(state.pitch+delta.1 as f32*0.003*sensitivity).clamp(-1.45,1.45);
@@ -750,19 +767,30 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
             if let Some(u)=state.ui.as_mut(){u.event(&window,&event);}
             match event{
                 WindowEvent::CloseRequested=>target.exit(),
-                WindowEvent::Resized(s)=>{state.resize(s.width,s.height);window.request_redraw();}
-                WindowEvent::Focused(false)=>{state.held.clear();state.looking=false;state.jump=false;if let Some(u)=state.ui.as_mut(){u.panels.cancel_inventory_gesture();if !u.panels.paused(){u.panels.screen=xray_ui::panels::Screen::Pause;}}}
-                WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed&&!state.ui.as_ref().is_some_and(|u|u.panels.paused());}
+                WindowEvent::Resized(s)=>{
+                    state.resize(s.width,s.height);
+                    if !state.drawable{previous_frame=None;frame_stats.reset();perf_time=Instant::now();performance_label.clear();}
+                    window.request_redraw();
+                }
+                WindowEvent::Focused(focused)=>{
+                    state.focused=focused;
+                    if !focused{
+                        state.suspend_simulation();
+                        previous_frame=None;frame_stats.reset();perf_time=Instant::now();performance_label.clear();
+                        if let Some(u)=state.ui.as_mut(){u.panels.cancel_inventory_gesture();if !u.panels.paused(){u.panels.screen=xray_ui::panels::Screen::Pause;}}
+                    }
+                }
+                WindowEvent::MouseInput{state:s,button:MouseButton::Right,..}=>{state.looking=s==ElementState::Pressed&&state.simulation_active();}
                 WindowEvent::KeyboardInput{event,..}=>{
                     if let PhysicalKey::Code(k)=event.physical_key{
                         if event.state==ElementState::Pressed{
                             if k==KeyCode::Escape{
-                                if let Some(u)=state.ui.as_mut(){if !event.repeat{u.panels.escape();state.held.clear();state.looking=false;state.jump=false;}}else{target.exit();}
+                                if let Some(u)=state.ui.as_mut(){if !event.repeat{u.panels.escape();state.suspend_simulation();}}else{target.exit();}
                             }else if state.ui.as_ref().is_some_and(|u|u.panels.paused()){
-                                if !event.repeat{if let Some(u)=state.ui.as_mut(){let screen=u.panels.screen;if !u.wants_keyboard()&&((k==KeyCode::KeyI&&screen==xray_ui::panels::Screen::Inventory)||(k==KeyCode::KeyP&&screen==xray_ui::panels::Screen::Pda)){u.panels.escape();state.held.clear();state.looking=false;state.jump=false;}}}
+                                if !event.repeat{if let Some(u)=state.ui.as_mut(){let screen=u.panels.screen;if !u.wants_keyboard()&&((k==KeyCode::KeyI&&screen==xray_ui::panels::Screen::Inventory)||(k==KeyCode::KeyP&&screen==xray_ui::panels::Screen::Pda)){u.panels.escape();state.suspend_simulation();}}}
                             } 
-                            else if state.free{
-                                if matches!(k,KeyCode::KeyI|KeyCode::KeyP)&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=if k==KeyCode::KeyP{xray_ui::panels::Screen::Pda}else{xray_ui::panels::Screen::Inventory};state.held.clear();state.looking=false;return;}}
+                            else if state.free&&state.simulation_active(){
+                                if matches!(k,KeyCode::KeyI|KeyCode::KeyP)&&!event.repeat{if let Some(u)=state.ui.as_mut(){u.panels.screen=if k==KeyCode::KeyP{xray_ui::panels::Screen::Pda}else{xray_ui::panels::Screen::Inventory};state.suspend_simulation();return;}}
                                 if !event.repeat{if let Some(slot)=match k{KeyCode::F1=>Some(0),KeyCode::F2=>Some(1),KeyCode::F3=>Some(2),KeyCode::F4=>Some(3),_=>None}{if let (Some(u),Some(i),Some(p))=(state.ui.as_mut(),state.inventory.as_mut(),state.player.as_mut()){if u.quick_action(slot,p,i){i.refresh(&mut state.meshes,&state.queue);}state.held.clear();state.looking=false;state.jump=false;return;}}}
                                 let fresh=state.held.insert(k);
                                 if fresh && state.player.is_some(){
@@ -777,7 +805,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                     if k==KeyCode::KeyR{if let Some(s)=state.player.as_mut(){s.reset();state.eye=Vec3::from_array(s.player.eye());}}
                                 }
                             }
-                            else{state.key(k);window.request_redraw();}
+                            else if !state.free&&state.simulation_active(){state.key(k);window.request_redraw();}
                         }else{state.held.remove(&k);}
                     }
                 }
@@ -785,7 +813,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                     Ok(())=>{
                         if state.ui.as_ref().is_some_and(|u|u.quit){target.exit();}
                         if first_frame && state.drawable { eprintln!("XRAY_RENDER: first frame presented"); first_frame=false; }
-                        let active=state.drawable&&!state.ui.as_ref().is_some_and(|u|u.panels.paused());
+                        let active=state.simulation_active();
                         let now=Instant::now();
                         if active{
                             if let Some(last)=previous_frame.replace(now){frame_stats.record(now.duration_since(last).as_secs_f64());}
@@ -804,6 +832,12 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                     println!("XRAY_HOM_RUNTIME: candidates={}; hidden_batches={}; cpu_visibility_ms={:.2}",state.hom_stats.0,state.hom_stats.1,state.hom_stats.2);
                                     println!("XRAY_PORTAL_RUNTIME: enabled={}; sector={:?}; reachable={}/{}",state.portal_enabled,state.portal_stats.0,state.portal_stats.1,state.portal_stats.2);
                                     println!("XRAY_CPU_TIME: tick_ms={:.2}; draw_present_ms={:.2}; visibility_ms={:.2}",state.tick_ms,state.perf_cull.1,state.hom_stats.2);
+                                    let clock=state.frame_clock.stats();let visual=state.visual_clock.stats();
+                                    println!("XRAY_FRAME_CLOCK: samples={}; clamped={}; discarded_ms={:.3}; regressions={}; visual_clamped={}; visual_discarded_ms={:.3}",clock.samples,clock.clamped_samples,clock.dropped.as_secs_f64()*1000.,clock.regressions,visual.clamped_samples,visual.dropped.as_secs_f64()*1000.);
+                                    if let Some(session)=state.player.as_ref(){
+                                        let timing=session.timing_stats();
+                                        println!("XRAY_FIXED_CLOCK: batches={}; steps={}; discarded_ms={:.3}; phase={:.6}",timing.batches,timing.total_steps,timing.dropped_seconds*1000.,timing.interpolation);
+                                    }
                                     println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
                                     let (opaque,transparent,ranges)=state.draw_list.counts();
                                     println!("XRAY_DRAW_LIST: opaque_meshes={opaque}; transparent_meshes={transparent}; ranges={ranges}; merged_ranges={}",state.draw_list.merged);

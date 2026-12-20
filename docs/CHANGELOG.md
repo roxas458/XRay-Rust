@@ -1,5 +1,13 @@
 # XRay-Rust — historical development notes
 
+## 0.97.0 — Unified Engine Clock & Simulation Lifecycle
+
+- Introduce dependency-free frame and fixed-step clocks in xray-core and use them in physics and the renderer. Bound simulation batches, preserve fractional time, reject invalid deltas, suspend transient input on lifecycle interruptions, and record clock diagnostics. Workspace version and README badges updated; 16 synthetic regression tests authored. No compilation or tests executed. [Notes](runtime-0970.md).
+
+## 0.96.0 — Character Rendering & Skeletal Pose Validation (development series)
+
+- Recorded in [character development notes](character-0960.md). Generic numerical pose validation, bounded atomic layer blending, hierarchy and palette finite checks. No build or test run for that stage.
+
 ## 0.94.0 — Advanced Graphics Resource Management & Rendering Stability
 
 - Bounded vegetation geometry buffer reuse, streaming reservation revalidation, shared CPU payload accounting and explicit optional resource cleanup. Full device recreation remains outstanding; Windows compilation and tests pending. [Notes](render-0940.md).

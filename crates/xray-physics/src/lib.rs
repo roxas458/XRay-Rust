@@ -2,7 +2,11 @@
 //! Static collision geometry and a fixed-step kinematic character.
 use rapier3d::{prelude::*, control::{KinematicCharacterController, CharacterAutostep, CharacterLength}, parry::shape::Capsule};
 
-pub const DT:f32=1.0/60.0;
+use xray_core::time::{FixedStepClock, StepClockStats};
+
+const PHYSICS_HZ:u32=60;
+const MAX_FRAME_STEPS:u32=6;
+pub const DT:f32=1.0/PHYSICS_HZ as f32;
 const RADIUS:f32=0.28;
 const STAND:f32=1.78;
 const CROUCH:f32=1.15;
@@ -229,22 +233,33 @@ impl Player{
         if self.grounded || (self.vertical>0.&&movement.translation.y<desired.y*0.5){self.vertical=0.;}
     }
 }
-pub struct Session{pub world:CollisionWorld,pub player:Player,accumulator:f32,pending_jump:bool}
+pub struct Session{pub world:CollisionWorld,pub player:Player,clock:FixedStepClock,pending_jump:bool}
 impl Session{
     pub fn new(world:CollisionWorld,candidates:&[[f32;3]])->Result<Self,String>{
         let spawn=world.spawn(candidates)?;
-        Ok(Self{world,player:Player::new(spawn),accumulator:0.,pending_jump:false})
+        let clock=FixedStepClock::new(PHYSICS_HZ,MAX_FRAME_STEPS).expect("constant physics clock configuration");
+        Ok(Self{world,player:Player::new(spawn),clock,pending_jump:false})
     }
-    pub fn reset(&mut self){self.player.reset();self.accumulator=0.;self.pending_jump=false;self.world.clear_character_registry();}
-    pub fn advance(&mut self,elapsed:f32,mut input:Input){
-        if !elapsed.is_finite()||elapsed<0.{return;}
+    pub fn reset(&mut self){self.player.reset();self.clock.reset();self.pending_jump=false;self.world.clear_character_registry();}
+    /// A pause or focus loss discards unconsumed fractional time and input
+    /// edges without touching the simulated world or already completed steps.
+    pub fn suspend_timing(&mut self){
+        self.clock.discard_pending();
+        self.pending_jump=false;
+    }
+    pub fn timing_stats(&self)->StepClockStats{self.clock.stats()}
+    /// Keep the existing f32 API for callers outside the renderer.
+    pub fn advance(&mut self,elapsed:f32,input:Input){
+        self.advance_precise(f64::from(elapsed),input);
+    }
+    /// Real frame delta from the shared monotonic frame clock.
+    pub fn advance_precise(&mut self,elapsed:f64,mut input:Input){
+        let Some(batch)=self.clock.advance(elapsed)else{return;};
         self.world.sync_player(self.player.feet,self.player.crouched);
         self.pending_jump|=input.jump;
-        self.accumulator=(self.accumulator+elapsed.min(0.1)).min(0.1);
-        while self.accumulator>=DT{
+        for _ in 0..batch.steps{
             input.jump=std::mem::take(&mut self.pending_jump);
             self.player.step(&self.world,input);
-            self.accumulator-=DT;
         }
         self.world.sync_player(self.player.feet,self.player.crouched);
     }
@@ -369,7 +384,7 @@ impl Session{
     pub fn restore(&mut self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
         self.validate_restore(feet,health,stamina)?;
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.vertical=0.;self.player.grounded=false;self.player.crouched=false;
-        self.accumulator=0.;self.pending_jump=false;self.world.sync_player(feet,false);Ok(())
+        self.clock.reset();self.pending_jump=false;self.world.sync_player(feet,false);Ok(())
     }
 }
 
@@ -385,7 +400,7 @@ impl Session{
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;
         self.player.vertical=0.;self.player.grounded=false;self.player.crouched=crouched;
         self.player.condition_flags=Default::default();if let Some(p)=self.player.condition{self.player.condition_flags.update(p,stamina);}
-        self.accumulator=0.;self.pending_jump=false;self.world.sync_player(feet,crouched);Ok(())
+        self.clock.reset();self.pending_jump=false;self.world.sync_player(feet,crouched);Ok(())
     }
 }
 #[cfg(test)]
@@ -419,5 +434,68 @@ impl CollisionWorld{
         let vertices=vec![[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[4.,0.,0.],[4.,0.,2.],[6.,0.,0.]];
         let world=CollisionWorld::new_with_sectors(vertices,vec![[0,0,0],[0,1,2],[3,4,5]],vec![99,7,9]).unwrap();
         assert_eq!(world.camera_sector([0.3,1.,0.3]),Some(7));assert_eq!(world.camera_sector([4.3,1.,0.3]),Some(9));assert_eq!(world.camera_sector([100.,1.,100.]),None);
+    }
+}
+
+#[cfg(test)]
+mod session_clock_tests{
+    use super::*;
+    fn session()->Session{
+        let floor=CollisionWorld::new(
+            vec![[-10.,0.,-10.],[-10.,0.,10.],[10.,0.,10.],[10.,0.,-10.]],
+            vec![[0,1,2],[0,2,3]]
+        ).unwrap();
+        Session::new(floor,&[[0.,1.,0.]]).unwrap()
+    }
+    #[test]fn fractional_time_and_edge_survive_until_next_step(){
+        let mut s=session();
+        s.advance_precise(0.5/60.,Input{jump:true,..Default::default()});
+        assert_eq!(s.timing_stats().total_steps,0);
+        assert!(s.pending_jump);
+        s.advance_precise(0.5/60.,Input::default());
+        assert_eq!(s.timing_stats().total_steps,1);
+        assert!(!s.pending_jump);
+    }
+    #[test]fn suspend_discards_unconsumed_time_and_edges(){
+        let mut s=session();
+        s.advance_precise(1.5/60.,Input::default());
+        s.advance_precise(0.1/60.,Input{jump:true,..Default::default()});
+        assert!(s.pending_jump);
+        let feet=s.player.feet;
+        s.suspend_timing();
+        assert_eq!(s.player.feet,feet);
+        assert_eq!(s.timing_stats().total_steps,1);
+        assert_eq!(s.timing_stats().interpolation,0.);
+        assert!(!s.pending_jump);
+        s.advance_precise(0.5/60.,Input::default());
+        assert_eq!(s.timing_stats().total_steps,1);
+    }
+    #[test]fn stall_is_capped_and_reset_starts_new_timeline(){
+        let mut s=session();
+        s.advance_precise(5.,Input::default());
+        assert_eq!(s.timing_stats().total_steps,6);
+        assert!(s.timing_stats().dropped_seconds>4.8);
+        s.reset();
+        assert_eq!(s.timing_stats(),StepClockStats::default());
+        assert!(!s.pending_jump);
+    }
+    #[test]fn invalid_delta_does_not_latch_input_or_change_pose(){
+        let mut s=session();
+        let feet=s.player.feet;
+        let before=s.timing_stats();
+        s.advance(f32::NAN,Input{jump:true,..Default::default()});
+        assert!(!s.pending_jump);
+        assert_eq!(s.player.feet,feet);
+        assert_eq!(s.timing_stats(),before);
+    }
+    #[test]fn successful_restore_discards_old_timeline(){
+        let mut s=session();
+        let spawn=s.player.feet;
+        s.advance_precise(1.5/60.,Input::default());
+        s.advance_precise(0.,Input{jump:true,..Default::default()});
+        s.restore_pose(spawn,1.,1.,false).unwrap();
+        assert_eq!(s.timing_stats(),StepClockStats::default());
+        assert!(!s.pending_jump);
+        assert_eq!(s.player.feet,spawn);
     }
 }
