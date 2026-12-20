@@ -403,9 +403,11 @@ impl State {
             if let Some(i)=self.inventory.as_ref(){session.player.set_carried_weight(i.inventory.mass(xray_game::inventory::Owner::Player),i.inventory.capacity());}
             session.advance_precise(elapsed.as_secs_f64(),PlayerInput{move_x:direction.x,move_z:direction.z,sprint:self.held.contains(&KeyCode::ShiftLeft)||self.held.contains(&KeyCode::ShiftRight),crouch:self.held.contains(&KeyCode::ControlLeft)||self.held.contains(&KeyCode::ControlRight),jump:std::mem::take(&mut self.jump)});
             self.eye=Vec3::from_array(session.player.eye());
-            if let Some(e)=self.environment.as_mut(){e.advance_with_surface(dt,self.eye.to_array(),self.yaw,session.player.feet,session.player.grounded,||session.world.ground_material(session.player.feet));}
+            if let Some(e)=self.environment.as_mut(){
+                let feet=session.player.feet;let grounded=session.player.grounded;
+                e.advance_with_surface(dt,self.eye.to_array(),self.yaw,feet,grounded,||session.ground_material());
+            }
             if let Some(live)=self.live.as_mut(){if let Some(i)=self.inventory.as_mut(){for (id,signal) in i.story.drain_npc_signals(){if !live.sim.queue_signal(id,&signal){eprintln!("XRAY_NPC_SIGNAL_SKIP: {id}: {signal}");}}live.sim.update_logic_at(dt,self.environment.as_ref().map(|e|e.seconds()),|k|i.story.has(k));}live.advance(dt,session.player.feet,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref(),&mut session.world);}
-            if let Some(v)=self.live.as_mut().and_then(|l|l.player_visual.as_mut()){v.update(dt,session.player.feet,self.yaw,self.third_person,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref());}
             if let Some(i)=self.inventory.as_mut(){i.campaign_tick(dt,session.player.feet,self.live.as_ref().map(|l|&l.sim));}
             if let Some(g)=self.grass.as_mut(){g.advance(dt,session,&mut self.meshes,&self.device,&self.queue,&self.material_layout,&self.sampler);}
             return;
@@ -452,10 +454,18 @@ impl State {
         if !simulation_active{self.suspend_simulation();}
         let draw_start=Instant::now();
         let frame=self.surface.get_current_texture()?;
+        let dt=self.visual_clock.sample(Instant::now(),simulation_active).as_secs_f32();
+        // Both camera and visible/shadow body use the same presentation pose.
+        // Game logic, collisions and saved positions keep the current fixed pose.
+        let presentation=self.player.as_ref().map(|p|(p.presentation_pose(),p.player.motion_sample()));
+        if let (Some((pose,motion)),Some(v))=(presentation,self.live.as_mut().and_then(|l|l.player_visual.as_mut())){
+            v.update(dt,pose.feet,motion,self.yaw,self.third_person,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref());
+        }
+        let presentation_eye=presentation.map_or(self.eye,|(pose,_)|Vec3::from_array(pose.eye()));
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
         let aspect=self.config.width as f32/self.config.height as f32;
         let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
-        let view_eye=if self.third_person {self.player.as_ref().map_or(self.eye,|p|camera_basis::chase_eye(self.eye,self.forward(),|a,b|p.world.interaction_clear(a.to_array(),b.to_array())))}else{self.eye};
+        let view_eye=if self.third_person {self.player.as_ref().map_or(presentation_eye,|p|camera_basis::chase_eye(presentation_eye,self.forward(),|a,b|p.world.interaction_clear(a.to_array(),b.to_array())))}else{presentation_eye};
         let vp=if self.free {
             camera_basis::perspective(view_eye,view_eye+self.forward(),70f32.to_radians(),aspect,if self.player.is_some(){0.06}else{0.2},(self.radius*8.).max(2000.))
         }else{
@@ -491,7 +501,6 @@ impl State {
             self.camera_group=make_camera_group(&self.device,&self.camera_layout,&self.camera,&self.atmosphere,&self.local_lights,a,b,&self.env_sampler,&self.brdf_lut,&self.probes);
             self.env_pair=pair;
         }
-        let dt=self.visual_clock.sample(Instant::now(),simulation_active).as_secs_f32();
         self.wetness=approach_wetness(self.wetness,env[1][2],dt);
         env[3][3]=if pair.is_some(){1.}else{0.};env[4][3]=sky_blend;
         if std::env::var("XRAY_LIGHT_PROBES").as_deref()==Ok("1"){if let Some(e)=&self.environment{env[4][..3].copy_from_slice(&e.global_ambient());}}
@@ -837,6 +846,8 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                     if let Some(session)=state.player.as_ref(){
                                         let timing=session.timing_stats();
                                         println!("XRAY_FIXED_CLOCK: batches={}; steps={}; discarded_ms={:.3}; phase={:.6}",timing.batches,timing.total_steps,timing.dropped_seconds*1000.,timing.interpolation);
+                                        let motion=session.player.motion_sample();let support=session.player.support_stats();
+                                        println!("XRAY_CHARACTER_MOTION: horizontal_speed={:.3}; vertical_speed={:.3}; grounded={}; support_rays={}; support_cache_hits={}; presentation_offset={:.6}",motion.horizontal_speed(),motion.velocity[1],motion.grounded,support.rays,support.cache_hits,Vec3::from_array(session.presentation_pose().feet).distance(Vec3::from_array(session.player.feet)));
                                     }
                                     println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
                                     let (opaque,transparent,ranges)=state.draw_list.counts();

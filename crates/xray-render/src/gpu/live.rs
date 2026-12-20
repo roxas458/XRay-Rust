@@ -374,13 +374,24 @@ mod tests{
 }
 
 /// Player body is independent of the NPC slot allocator and A-Life IDs.
-pub struct PlayerVisual{pub(super) first:usize,pub(super) model:Arc<Model>,elapsed:f32,last_feet:Option<[f32;3]>,blend:Crossfade}
+#[derive(Clone,Copy,Debug,PartialEq)]
+struct PlayerVisualStamp{feet:[f32;3],yaw:f32,visible:bool,mode:usize,epoch:u64}
+pub struct PlayerVisual{pub(super) first:usize,pub(super) model:Arc<Model>,elapsed:f32,last_upload:Option<PlayerVisualStamp>,blend:Crossfade}
 impl PlayerVisual{
-    pub fn new(first:usize,model:Arc<Model>)->Self{Self{first,model,elapsed:0.,last_feet:None,blend:Default::default()}}
-    pub(super) fn update(&mut self,dt:f32,feet:[f32;3],yaw:f32,visible:bool,meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>){
-        let distance=self.last_feet.replace(feet).map_or(0.,|p|((p[0]-feet[0]).powi(2)+(p[2]-feet[2]).powi(2)).sqrt());
-        let mode=player_motion(distance,dt);
-        self.elapsed=(self.elapsed+if dt.is_finite(){dt.clamp(0.,0.1)}else{0.}).rem_euclid(3600.);
+    pub fn new(first:usize,model:Arc<Model>)->Self{Self{first,model,elapsed:0.,last_upload:None,blend:Default::default()}}
+    pub(super) fn update(&mut self,dt:f32,feet:[f32;3],motion:xray_physics::MotionSample,yaw:f32,visible:bool,meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>){
+        if !yaw.is_finite()||feet.iter().any(|v|!v.is_finite()){return;}
+        let dt=if dt.is_finite(){dt.clamp(0.,0.1)}else{0.};
+        // Use the last resolved physics tick, not frame-to-frame graphics
+        // distances (which alternate between zero and a full step at high FPS).
+        let mode=player_motion(motion.horizontal_speed());
+        let stamp=PlayerVisualStamp{feet,yaw,visible,mode,epoch:motion.epoch};
+        if dt==0.&&self.last_upload==Some(stamp){return;}
+        if self.last_upload.is_some_and(|last|last.epoch!=stamp.epoch){
+            self.elapsed=0.;self.blend.reset();
+        }
+        self.last_upload=Some(stamp);
+        self.elapsed=(self.elapsed+dt).rem_euclid(3600.);
         let sample=fallback_slot(mode,std::array::from_fn(|i|self.model.clips[i].as_ref().is_some_and(Clip::valid))).map_or(Sample{key:ClipKey::Rest,frame:0.,wrap:false},|i|{
             let c=self.model.clips[i].as_ref().unwrap();Sample{key:ClipKey::Motion(i),frame:self.elapsed.rem_euclid(c.seconds)/c.seconds*c.len() as f32,wrap:true}
         });
@@ -412,9 +423,12 @@ impl PlayerVisual{
         if dispatched{if let Some(enc)=encoder{queue.submit(std::iter::once(enc.finish()));}}
     }
 }
-fn player_motion(distance:f32,dt:f32)->usize{
-    if !distance.is_finite()||!dt.is_finite()||dt<=0.||distance<0.||distance>2.{return 0;}
-    let speed=distance/dt;if speed>3.5{2}else if speed>0.15{1}else{0}
+fn player_motion(speed:f32)->usize{
+    if !speed.is_finite()||!(0.0..=120.).contains(&speed){return 0;}
+    if speed>3.5{2}else if speed>0.15{1}else{0}
 }
 #[cfg(test)]
-#[test]fn player_motion_rejects_teleport_and_invalid_time(){assert_eq!(player_motion(20.,0.05),0);assert_eq!(player_motion(0.2,0.),0);assert_eq!(player_motion(f32::NAN,0.05),0);assert_eq!(player_motion(0.1,0.05),1);assert_eq!(player_motion(0.3,0.05),2);}
+#[test]fn player_motion_is_selected_from_measured_speed(){
+    assert_eq!(player_motion(f32::NAN),0);assert_eq!(player_motion(-1.),0);assert_eq!(player_motion(1000.),0);
+    assert_eq!(player_motion(0.),0);assert_eq!(player_motion(2.),1);assert_eq!(player_motion(6.),2);
+}

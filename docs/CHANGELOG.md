@@ -1,5 +1,9 @@
 # XRay-Rust — historical development notes
 
+## 0.98.0 — Advanced Character Controller & Physics Architecture
+
+- Add validated generic character-controller tuning, collision-resolved horizontal velocity, fixed-step pose history, support-query reuse keyed by collision-world identity/revision, and a shared camera/body presentation pose. Character animation samples measured physics speed rather than frame-to-frame graphics displacement. Author 28 new synthetic regression tests and revise one animation test. Existing dependency versions and save payload format retained. No build, test execution or performance measurement. [Notes](controller-0980.md).
+
 ## 0.97.0 — Unified Engine Clock & Simulation Lifecycle
 
 - Introduce dependency-free frame and fixed-step clocks in xray-core and use them in physics and the renderer. Bound simulation batches, preserve fractional time, reject invalid deltas, suspend transient input on lifecycle interruptions, and record clock diagnostics. Workspace version and README badges updated; 16 synthetic regression tests authored. No compilation or tests executed. [Notes](runtime-0970.md).

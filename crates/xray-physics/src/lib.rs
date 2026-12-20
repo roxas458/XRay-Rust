@@ -14,15 +14,23 @@ const GAP:f32=0.025;
 const NPC_TAG:u128=0x5852524e5043;
 const PLAYER_TAG:u128=0x585252504c52;
 mod npc;
+mod support;
+pub mod controller;
 pub mod material;
 pub use npc::NpcContact;
+pub use controller::{CharacterPose,ControllerConfig,MotionSample};
+pub use support::{GroundSupport,SupportQueryStats};
+use controller::{PlanarMotion,PoseHistory,MAX_TICK_TRAVEL};
+use support::SupportCache;
+
+static NEXT_WORLD_ID:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
 
 pub struct CollisionWorld {
     bodies:RigidBodySet,
     colliders:ColliderSet,
     queries:QueryPipeline,
     static_mesh:ColliderHandle,face_sectors:Vec<u16>,face_materials:Vec<u16>,materials:material::Library,
-    npc:npc::Registry,static_revision:u64,
+    npc:npc::Registry,world_id:u64,static_revision:u64,
     min:[f32;3],
     max:[f32;3],
     pub triangles:usize,
@@ -58,19 +66,34 @@ impl CollisionWorld {
         let mut colliders=ColliderSet::new();
         let static_mesh=colliders.insert(ColliderBuilder::trimesh(points,valid).build());
         let mut queries=QueryPipeline::new();queries.update(&colliders);
-        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,face_materials,materials:Default::default(),npc:Default::default(),static_revision:0,min,max,triangles,rejected:count-triangles})
+        let world_id=NEXT_WORLD_ID.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        Ok(Self{bodies,colliders,queries,static_mesh,face_sectors,face_materials,materials:Default::default(),npc:Default::default(),world_id,static_revision:0,min,max,triangles,rejected:count-triangles})
     }
     pub fn install_materials(&mut self,library:material::Library){self.materials=library;}
-    /// Short ground query against the real collider, never a texture name.
-    /// Dynamic/door contacts have no CFORM material and return None.
-    pub fn ground_material(&self,feet:[f32;3])->Option<u16>{
-        if !finite(feet)||self.face_materials.is_empty(){return None;}
+    /// Local support surface; character proxies are excluded and non-static
+    /// supports have no triangle material. The shape sweep remains the
+    /// authority for grounded state.
+    pub fn support_at(&self,feet:[f32;3])->Option<GroundSupport>{
+        if !finite(feet){return None;}
         let ray=Ray::new(point![feet[0],feet[1]+0.15,feet[2]],vector![0.,-1.,0.]);
         let (handle,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,0.5,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))?;
-        if handle!=self.static_mesh||hit.normal.y<0.65{return None;}
-        let rapier3d::parry::shape::FeatureId::Face(id)=hit.feature else{return None;};
-        let n=self.face_materials.len();let id=id as usize;
-        if id<n.saturating_mul(2){self.face_materials.get(id%n).copied()}else{None}
+        let normal=[hit.normal.x,hit.normal.y,hit.normal.z];
+        if normal.iter().any(|v|!v.is_finite())||normal[1]<0.65||!(0.0..=0.5).contains(&hit.time_of_impact){return None;}
+        let material=if handle==self.static_mesh&&!self.face_materials.is_empty(){
+            match hit.feature{
+                rapier3d::parry::shape::FeatureId::Face(id)=>{
+                    let n=self.face_materials.len();let id=id as usize;
+                    if id<n.saturating_mul(2){self.face_materials.get(id%n).copied()}else{None}
+                },
+                _=>None,
+            }
+        }else{None};
+        Some(GroundSupport{ray_distance:hit.time_of_impact,normal,material})
+    }
+    /// Short material query, maintaining the existing public API.
+    pub fn ground_material(&self,feet:[f32;3])->Option<u16>{
+        if self.face_materials.is_empty(){return None;}
+        self.support_at(feet)?.material
     }
     pub fn ground_speed_factor(&self,feet:[f32;3])->f32{
         self.ground_material(feet).and_then(|id|self.materials.get(id)).map_or(1.,|m|m.flotation)
@@ -109,9 +132,11 @@ impl CollisionWorld {
         sector
     }
     fn clear(&self,feet:[f32;3],height:f32)->bool{
+        if !finite(feet)||!(RADIUS*2.0..=3.0).contains(&height){return false;}
         self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG)).is_none()
     }
     fn clear_static(&self,feet:[f32;3],height:f32)->bool{
+        if !finite(feet)||!(RADIUS*2.0..=3.0).contains(&height){return false;}
         self.queries.intersection_with_shape(&self.bodies,&self.colliders,&pose(feet,height),&capsule(height),QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG)).is_none()
     }
     /// Static world and enabled object occlusion; character proxies do not block their own interaction.
@@ -123,6 +148,7 @@ impl CollisionWorld {
         self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,length,true,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG)).is_none()
     }
     fn ground(&self,origin:[f32;3],distance:f32)->Option<[f32;3]>{
+        if !finite(origin)||!distance.is_finite()||distance<=0.||distance>2_000_010.{return None;}
         let ray=Ray::new(point![origin[0],origin[1],origin[2]],vector![0.,-1.,0.]);
         let (_,hit)=self.queries.cast_ray_and_get_normal(&self.bodies,&self.colliders,&ray,distance,false,QueryFilter::default().predicate(&|_,c|c.user_data!=NPC_TAG&&c.user_data!=PLAYER_TAG))?;
         if hit.normal.y<0.65{return None;}
@@ -185,13 +211,45 @@ fn pose(feet:[f32;3],height:f32)->Isometry<Real>{Isometry::translation(feet[0],f
 
 #[derive(Clone,Copy,Debug,Default)]
 pub struct Input{pub move_x:f32,pub move_z:f32,pub sprint:bool,pub crouch:bool,pub jump:bool}
-pub struct Player{pub vitals:xray_game::inventory::Vitals,pub feet:[f32;3],pub grounded:bool,pub crouched:bool,vertical:f32,spawn:[f32;3],condition:Option<xray_game::actor::ConditionProfile>,condition_flags:xray_game::actor::ConditionFlags,carried_ratio:f32}
+pub struct Player{
+    pub vitals:xray_game::inventory::Vitals,pub feet:[f32;3],pub grounded:bool,pub crouched:bool,
+    vertical:f32,spawn:[f32;3],condition:Option<xray_game::actor::ConditionProfile>,
+    condition_flags:xray_game::actor::ConditionFlags,carried_ratio:f32,
+    controller:ControllerConfig,planar:PlanarMotion,actual_velocity:[f32;3],motion_epoch:u64,support:SupportCache,
+}
 impl Player{
-    pub fn new(feet:[f32;3])->Self{Self{vitals:Default::default(),feet,grounded:false,crouched:false,vertical:0.,spawn:feet,condition:None,condition_flags:Default::default(),carried_ratio:0.}}
-    pub fn reset(&mut self){let vitals=self.vitals;let condition=self.condition;let flags=self.condition_flags;let carried=self.carried_ratio;*self=Self::new(self.spawn);self.vitals=vitals;self.condition=condition;self.condition_flags=flags;self.carried_ratio=carried;}
+    pub fn new(feet:[f32;3])->Self{Self{
+        vitals:Default::default(),feet,grounded:false,crouched:false,vertical:0.,spawn:feet,
+        condition:None,condition_flags:Default::default(),carried_ratio:0.,
+        controller:Default::default(),planar:Default::default(),actual_velocity:[0.;3],motion_epoch:0,support:Default::default(),
+    }}
+    pub fn reset(&mut self){
+        let vitals=self.vitals;let condition=self.condition;let flags=self.condition_flags;let carried=self.carried_ratio;
+        let controller=self.controller;let epoch=self.motion_epoch.wrapping_add(1);
+        *self=Self::new(self.spawn);self.vitals=vitals;self.condition=condition;self.condition_flags=flags;
+        self.carried_ratio=carried;self.controller=controller;self.motion_epoch=epoch;
+    }
+    fn reset_kinematics(&mut self){
+        self.vertical=0.;self.grounded=false;self.planar.reset();self.actual_velocity=[0.;3];
+        self.motion_epoch=self.motion_epoch.wrapping_add(1);self.support.clear();
+    }
+    pub fn controller_config(&self)->ControllerConfig{self.controller}
+    pub fn set_controller_config(&mut self,config:ControllerConfig)->Result<(),String>{
+        if !config.valid(){return Err("invalid character controller configuration".into());}
+        self.controller=config;Ok(())
+    }
+    pub fn motion_sample(&self)->MotionSample{
+        MotionSample{velocity:self.actual_velocity,grounded:self.grounded,crouched:self.crouched,epoch:self.motion_epoch}
+    }
+    pub fn pose(&self)->CharacterPose{CharacterPose{feet:self.feet,eye_height:if self.crouched{1.02}else{1.62}}}
+    pub fn support_stats(&self)->SupportQueryStats{self.support.stats()}
+    fn cached_ground_material(&mut self,world:&CollisionWorld)->Option<u16>{
+        if world.face_materials.is_empty(){return None;}
+        self.support.query(world,self.feet)?.material
+    }
     pub fn set_condition_profile(&mut self,p:xray_game::actor::ConditionProfile){self.condition=Some(p);self.condition_flags=Default::default();self.condition_flags.update(p,self.vitals.stamina());}
     pub fn set_carried_weight(&mut self,grams:u64,capacity:u64){self.carried_ratio=if capacity>0{(grams as f32/capacity as f32).clamp(0.,100.)}else{0.};}
-    pub fn eye(&self)->[f32;3]{[self.feet[0],self.feet[1]+if self.crouched{1.02}else{1.62},self.feet[2]]}
+    pub fn eye(&self)->[f32;3]{self.pose().eye()}
     pub fn step(&mut self,world:&CollisionWorld,input:Input){
         if world.below_world(self.feet){self.reset();return;}
         if input.crouch{self.crouched=true;}
@@ -203,8 +261,10 @@ impl Player{
         let peak=horizontal.x.abs().max(horizontal.z.abs());
         if peak>1.{horizontal/=peak;}
         if horizontal.norm_squared()>1.{horizontal=horizontal.normalize();}
-        if let Some(p)=self.condition{self.condition_flags.update(p,self.vitals.stamina());if self.condition_flags.cant_walk{horizontal=Vector::zeros();}}
-        let moving=horizontal.norm_squared()>0.01&&self.vitals.health()>0.;
+        if let Some(p)=self.condition{self.condition_flags.update(p,self.vitals.stamina());}
+        let blocked=self.vitals.health()<=0.||self.condition.is_some()&&self.condition_flags.cant_walk;
+        if blocked{horizontal=Vector::zeros();self.planar.reset();}
+        let moving=horizontal.norm_squared()>0.01&&!blocked;
         let can_sprint=if self.condition.is_some(){self.vitals.health()>0.&&!self.condition_flags.cant_sprint}else{self.vitals.can_sprint()};
         let sprinting=!self.crouched&&self.grounded&&input.sprint&&moving&&can_sprint;
         if let Some(p)=self.condition{
@@ -216,50 +276,93 @@ impl Player{
             if jumped{self.vertical=self.condition.map_or(4.5,|p|p.jump_speed);self.grounded=false;}
         }
         self.vertical=(self.vertical-9.81*DT).max(-35.);
-        let surface=if self.grounded&&moving{world.ground_speed_factor(self.feet)}else{1.};
-        let desired=horizontal*(speed*DT*surface)+vector![0.,self.vertical*DT,0.];
-        let controller=KinematicCharacterController{
-            offset:CharacterLength::Absolute(GAP),
-            slide:true,
-            autostep:if self.grounded&&self.vertical<=0.{Some(CharacterAutostep{max_height:CharacterLength::Absolute(0.30),min_width:CharacterLength::Absolute(0.20),include_dynamic_bodies:false})}else{None},
-            max_slope_climb_angle:45f32.to_radians(),
-            min_slope_slide_angle:50f32.to_radians(),
-            snap_to_ground:if self.vertical<=0.{Some(CharacterLength::Absolute(0.18))}else{None},
-            ..Default::default()
-        };
+        let surface=if self.grounded&&moving{
+            self.cached_ground_material(world).and_then(|id|world.materials.get(id)).map_or(1.,|m|m.flotation)
+        }else{1.};
+        self.planar.drive([horizontal.x*speed*surface,horizontal.z*speed*surface],self.grounded,DT,self.controller);
+        let planar=self.planar.velocity();
+        let desired=vector![planar[0]*DT,self.vertical*DT,planar[1]*DT];
+        let controller=self.controller.traversal(self.grounded,planar[0].hypot(planar[1])>0.01,self.vertical<=0.,GAP);
         let movement=controller.move_shape(DT,&world.bodies,&world.colliders,&world.queries,&shape,&position,desired,QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG),|_|{});
-        for i in 0..3{self.feet[i]+=movement.translation[i];}
+        let next=std::array::from_fn(|i|self.feet[i]+movement.translation[i]);
+        if !finite(next)||!movement.translation.iter().all(|v|v.is_finite())||movement.translation.norm_squared()>MAX_TICK_TRAVEL*MAX_TICK_TRAVEL{
+            self.reset_kinematics();return;
+        }
+        let measured=std::array::from_fn(|i|(next[i]-self.feet[i])/DT);
+        self.feet=next;
+        self.actual_velocity=measured;
+        self.planar.resolve([measured[0],measured[2]]);
         self.grounded=movement.grounded&&self.vertical<=0.;
         if self.grounded || (self.vertical>0.&&movement.translation.y<desired.y*0.5){self.vertical=0.;}
     }
 }
-pub struct Session{pub world:CollisionWorld,pub player:Player,clock:FixedStepClock,pending_jump:bool}
+pub struct Session{pub world:CollisionWorld,pub player:Player,clock:FixedStepClock,pending_jump:bool,presentation:PoseHistory,presentation_epoch:u64}
 impl Session{
     pub fn new(world:CollisionWorld,candidates:&[[f32;3]])->Result<Self,String>{
         let spawn=world.spawn(candidates)?;
         let clock=FixedStepClock::new(PHYSICS_HZ,MAX_FRAME_STEPS).expect("constant physics clock configuration");
-        Ok(Self{world,player:Player::new(spawn),clock,pending_jump:false})
+        let player=Player::new(spawn);
+        let presentation=PoseHistory::new(player.pose()).ok_or("invalid initial presentation pose")?;
+        let presentation_epoch=player.motion_epoch;
+        Ok(Self{world,player,clock,pending_jump:false,presentation,presentation_epoch})
     }
-    pub fn reset(&mut self){self.player.reset();self.clock.reset();self.pending_jump=false;self.world.clear_character_registry();}
+    pub fn reset(&mut self){
+        self.player.reset();self.clock.reset();self.pending_jump=false;
+        self.snap_presentation();self.world.clear_character_registry();
+    }
     /// A pause or focus loss discards unconsumed fractional time and input
     /// edges without touching the simulated world or already completed steps.
     pub fn suspend_timing(&mut self){
+        self.reconcile_external_pose();
         self.clock.discard_pending();
         self.pending_jump=false;
+        self.snap_presentation();
+    }
+    fn snap_presentation(&mut self){
+        self.presentation.snap(self.player.pose());self.presentation_epoch=self.player.motion_epoch;
+    }
+    fn reconcile_external_pose(&mut self){
+        let current=self.player.pose();
+        if current!=self.presentation.current()||self.player.motion_epoch!=self.presentation_epoch{
+            // A direct reset already cleared velocity. External writes to
+            // the public feet/stance fields must also clear old kinematics.
+            if self.player.motion_epoch==self.presentation_epoch{self.player.reset_kinematics();}
+            self.snap_presentation();self.clock.discard_pending();self.pending_jump=false;
+        }
     }
     pub fn timing_stats(&self)->StepClockStats{self.clock.stats()}
+    /// Visual position is one fixed tick behind at most. Direct edits of
+    /// the public authoritative pose never get blended across the world.
+    pub fn presentation_pose(&self)->CharacterPose{
+        let current=self.player.pose();
+        if current.valid()&&(current!=self.presentation.current()||self.player.motion_epoch!=self.presentation_epoch){current}
+        else if !current.valid(){self.presentation.current()}
+        else{self.presentation.sample(self.clock.stats().interpolation)}
+    }
+    /// Share a local support query with the physics controller.
+    pub fn ground_material(&mut self)->Option<u16>{
+        self.player.cached_ground_material(&self.world)
+    }
+    pub fn ground_support(&mut self)->Option<GroundSupport>{
+        self.player.support.query(&self.world,self.player.feet)
+    }
     /// Keep the existing f32 API for callers outside the renderer.
     pub fn advance(&mut self,elapsed:f32,input:Input){
         self.advance_precise(f64::from(elapsed),input);
     }
     /// Real frame delta from the shared monotonic frame clock.
     pub fn advance_precise(&mut self,elapsed:f64,mut input:Input){
+        if !elapsed.is_finite()||elapsed<0.{return;}
+        self.reconcile_external_pose();
         let Some(batch)=self.clock.advance(elapsed)else{return;};
         self.world.sync_player(self.player.feet,self.player.crouched);
         self.pending_jump|=input.jump;
         for _ in 0..batch.steps{
             input.jump=std::mem::take(&mut self.pending_jump);
+            let epoch=self.player.motion_epoch;
             self.player.step(&self.world,input);
+            self.presentation.push(self.player.pose(),self.player.motion_epoch!=epoch);
+            self.presentation_epoch=self.player.motion_epoch;
         }
         self.world.sync_player(self.player.feet,self.player.crouched);
     }
@@ -383,7 +486,8 @@ impl Session{
     }
     pub fn restore(&mut self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
         self.validate_restore(feet,health,stamina)?;
-        self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.vertical=0.;self.player.grounded=false;self.player.crouched=false;
+        self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.crouched=false;self.player.reset_kinematics();
+        self.snap_presentation();
         self.clock.reset();self.pending_jump=false;self.world.sync_player(feet,false);Ok(())
     }
 }
@@ -398,8 +502,9 @@ impl Session{
     pub fn restore_pose(&mut self,feet:[f32;3],health:f32,stamina:f32,crouched:bool)->Result<(),String>{
         self.validate_pose(feet,health,stamina,crouched)?;
         self.player.feet=feet;self.player.vitals.restore(health,stamina)?;
-        self.player.vertical=0.;self.player.grounded=false;self.player.crouched=crouched;
+        self.player.crouched=crouched;self.player.reset_kinematics();
         self.player.condition_flags=Default::default();if let Some(p)=self.player.condition{self.player.condition_flags.update(p,stamina);}
+        self.snap_presentation();
         self.clock.reset();self.pending_jump=false;self.world.sync_player(feet,crouched);Ok(())
     }
 }
@@ -497,5 +602,129 @@ mod session_clock_tests{
         assert_eq!(s.timing_stats(),StepClockStats::default());
         assert!(!s.pending_jump);
         assert_eq!(s.player.feet,spawn);
+    }
+}
+
+#[cfg(test)]
+mod controller_integration_tests{
+    use super::*;
+    fn floor()->CollisionWorld{
+        CollisionWorld::new(vec![[-20.,0.,-20.],[-20.,0.,20.],[20.,0.,20.],[20.,0.,-20.]],vec![[0,1,2],[0,2,3]]).unwrap()
+    }
+    fn settled()->Session{
+        let mut s=Session::new(floor(),&[[0.,1.,0.]]).unwrap();
+        for _ in 0..120{s.advance_precise(1./60.,Input::default());}
+        assert!(s.player.grounded);
+        s
+    }
+    fn walk()->Input{Input{move_x:1.,..Default::default()}}
+    #[test]fn controller_tuning_is_validated_and_survives_reset(){
+        let mut s=settled();let d=s.player.controller_config();
+        assert!(s.player.set_controller_config(ControllerConfig{step_height:f32::NAN,..d}).is_err());
+        assert_eq!(s.player.controller_config(),d);
+        let custom=ControllerConfig{ground_acceleration:20.,..d};
+        s.player.set_controller_config(custom).unwrap();
+        s.reset();assert_eq!(s.player.controller_config(),custom);
+    }
+    #[test]fn movement_accelerates_and_brakes_using_fixed_tick_result(){
+        let mut s=settled();
+        s.advance_precise(1./60.,walk());
+        let initial=s.player.motion_sample().horizontal_speed();
+        for _ in 0..30{s.advance_precise(1./60.,walk());}
+        let cruising=s.player.motion_sample().horizontal_speed();
+        assert!(initial>0.&&initial<cruising&&cruising>2.5);
+        s.advance_precise(1./60.,Input::default());
+        let slowing=s.player.motion_sample().horizontal_speed();
+        assert!(slowing>0.&&slowing<cruising);
+        for _ in 0..30{s.advance_precise(1./60.,Input::default());}
+        assert!(s.player.motion_sample().horizontal_speed()<0.05);
+    }
+    #[test]fn same_fixed_steps_give_same_motion_at_different_frame_rates(){
+        let mut a=settled();let mut b=settled();
+        for _ in 0..60{a.advance_precise(1./60.,walk());}
+        for _ in 0..120{b.advance_precise(1./120.,walk());}
+        assert_eq!(a.timing_stats().total_steps,b.timing_stats().total_steps);
+        for (u,v) in a.player.feet.iter().zip(b.player.feet){assert!((*u-v).abs()<0.0001);}
+    }
+    #[test]fn camera_pose_interpolates_without_changing_physics_state(){
+        let mut s=settled();
+        let before=s.player.feet;
+        s.advance_precise(1./60.,walk());
+        let after=s.player.feet;
+        assert!(after[0]>before[0]);
+        assert!((s.presentation_pose().feet[0]-before[0]).abs()<0.0001);
+        s.advance_precise(0.5/60.,walk());
+        let halfway=s.presentation_pose().feet[0];
+        assert!((halfway-(before[0]+after[0])*0.5).abs()<0.0001);
+        assert_eq!(s.player.feet,after);
+        assert!(s.player.motion_sample().horizontal_speed()>0.);
+    }
+    #[test]fn suspend_snaps_presentation_but_preserves_motion_state(){
+        let mut s=settled();s.advance_precise(1./60.,walk());
+        let motion=s.player.motion_sample();
+        s.suspend_timing();
+        assert_eq!(s.presentation_pose(),s.player.pose());
+        assert_eq!(s.player.motion_sample(),motion);
+    }
+    #[test]fn restore_and_external_position_change_do_not_blend_or_carry_velocity(){
+        let mut s=settled();let initial=s.player.feet;
+        for _ in 0..20{s.advance_precise(1./60.,walk());}
+        let epoch=s.player.motion_sample().epoch;
+        s.restore_pose(initial,1.,1.,false).unwrap();
+        assert_eq!(s.presentation_pose(),s.player.pose());
+        assert_eq!(s.player.motion_sample().velocity,[0.;3]);
+        assert_ne!(s.player.motion_sample().epoch,epoch);
+        s.player.feet[0]+=2.;
+        assert_eq!(s.presentation_pose(),s.player.pose());
+        s.advance_precise(0.,Input::default());
+        assert_eq!(s.presentation_pose(),s.player.pose());
+        assert_eq!(s.player.motion_sample().velocity,[0.;3]);
+    }
+    #[test]fn pause_after_external_position_edit_clears_stale_kinematics(){
+        let mut s=settled();
+        s.advance_precise(1./60.,walk());
+        assert!(s.player.motion_sample().horizontal_speed()>0.);
+        s.player.feet[0]+=2.;
+        s.suspend_timing();
+        assert_eq!(s.presentation_pose(),s.player.pose());
+        assert_eq!(s.player.motion_sample().velocity,[0.;3]);
+    }
+    #[test]fn blocked_motion_reports_resolved_speed_not_input_speed(){
+        let mut s=settled();
+        s.world.add_object_box([1.5,0.,-2.],[2.,3.,2.]).unwrap();
+        for _ in 0..120{s.advance_precise(1./60.,walk());}
+        assert!(s.player.feet[0]<1.4);
+        assert!(s.player.motion_sample().horizontal_speed()<0.25);
+    }
+    #[test]fn low_step_is_traversable_on_synthetic_floor(){
+        let mut s=settled();
+        s.world.add_object_box([1.,0.,-2.],[3.,0.20,2.]).unwrap();
+        for _ in 0..50{s.advance_precise(1./60.,walk());}
+        // The controller should be on the low platform rather than blocked at its face.
+        assert!(s.player.feet[0]>1.1&&s.player.feet[1]>0.15);
+        assert!(s.player.feet[1]<0.5&&s.player.grounded);
+    }
+    #[test]fn gentle_incline_preserves_bounded_authoritative_motion(){
+        let world=CollisionWorld::new(
+            vec![[-5.,0.,-5.],[-5.,0.,5.],[5.,2.5,5.],[5.,2.5,-5.]],vec![[0,1,2],[0,2,3]]
+        ).unwrap();
+        let mut s=Session::new(world,&[[-2.,2.,0.]]).unwrap();
+        for _ in 0..120{s.advance_precise(1./60.,Input::default());}
+        let before=s.player.feet;
+        assert!(s.player.grounded);
+        for _ in 0..60{s.advance_precise(1./60.,walk());}
+        assert!(s.player.feet[0]>before[0]+1.0&&s.player.feet[1]>before[1]+0.2);
+        assert!(s.player.feet.iter().all(|v|v.is_finite()));
+        assert!(s.player.motion_sample().horizontal_speed()<=5.0);
+    }
+    #[test]fn support_query_is_shared_at_the_same_authoritative_pose(){
+        let floor=CollisionWorld::new_with_materials(
+            vec![[-5.,0.,-5.],[-5.,0.,5.],[5.,0.,5.],[5.,0.,-5.]],
+            vec![[0,1,2],[0,2,3]],vec![],vec![3,3]
+        ).unwrap();
+        let mut s=Session::new(floor,&[[0.,1.,0.]]).unwrap();
+        assert!(s.ground_support().is_some());
+        assert_eq!(s.ground_material(),Some(3));
+        assert_eq!(s.player.support_stats(),SupportQueryStats{rays:1,cache_hits:1});
     }
 }
