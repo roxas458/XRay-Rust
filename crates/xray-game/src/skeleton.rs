@@ -5,7 +5,7 @@ use glam::{Mat4,Quat,Vec3};
 pub struct Joint{rotation:Quat,translation:Vec3}
 impl Joint{
     fn from_matrix(m:Mat4)->Option<Self>{
-        if !m.is_finite()||m.determinant()<0.5||m.determinant()>1.5{return None;}
+        if !m.is_finite()||!(0.5..=1.5).contains(&m.determinant()){return None;}
         // Reject shear and projective matrices before decomposing. XRF
         // motion keys are rigid transforms, not arbitrary affine matrices.
         let x=m.x_axis.truncate();let y=m.y_axis.truncate();let z=m.z_axis.truncate();
@@ -13,10 +13,28 @@ impl Joint{
             m.x_axis.w.abs()>0.001||m.y_axis.w.abs()>0.001||m.z_axis.w.abs()>0.001||(m.w_axis.w-1.).abs()>0.001{return None;}
         let (scale,rotation,translation)=m.to_scale_rotation_translation();
         if !rotation.is_finite()||!translation.is_finite()||(scale-Vec3::ONE).abs().max_element()>0.02{return None;}
-        Some(Self{rotation:rotation.normalize(),translation})
+        let norm=rotation.length_squared();
+        if !norm.is_finite()||norm<0.5{return None;}
+        let joint=Self{rotation:rotation.normalize(),translation};
+        joint.valid().then_some(joint)
+    }
+    fn valid(self)->bool{
+        self.translation.is_finite()&&self.rotation.is_finite()&&
+            self.rotation.is_normalized()
     }
     fn matrix(self)->Mat4{Mat4::from_rotation_translation(self.rotation,self.translation)}
-    fn mix(self,b:Self,t:f32)->Self{Self{rotation:self.rotation.slerp(b.rotation,t).normalize(),translation:self.translation.lerp(b.translation,t)}}
+    fn mix(self,b:Self,t:f32)->Option<Self>{
+        if !self.valid()||!b.valid()||!t.is_finite()||!(0.0..=1.0).contains(&t){return None;}
+        if t==0.{return Some(self);}
+        if t==1.{return Some(b);}
+        // Weighted endpoints avoid overflowing the subtraction of opposite
+        // large finite translations before interpolation.
+        let joint=Self{
+            rotation:self.rotation.slerp(b.rotation,t).normalize(),
+            translation:self.translation*(1.-t)+b.translation*t,
+        };
+        joint.valid().then_some(joint)
+    }
 }
 #[derive(Clone,Copy,Debug)]
 pub struct Influence{pub indices:[u16;4],pub weights:[f32;4]}
@@ -65,14 +83,14 @@ pub fn sample_indices(count:usize,frame:f32,wrap:bool)->Option<(usize,usize,f32)
 }
 pub fn blend(a:&[Joint],b:&[Joint],t:f32)->Option<Vec<Joint>>{
     if a.len()!=b.len()||!t.is_finite(){return None;}
-    if t<=0.{return Some(a.to_vec());}if t>=1.{return Some(b.to_vec());}
-    Some(a.iter().zip(b).map(|(a,b)|a.mix(*b,t)).collect())
+    let t=t.clamp(0.,1.);
+    a.iter().zip(b).map(|(a,b)|a.mix(*b,t)).collect()
 }
 /// Ordered override layers in local joint space. Missing masks affect all
 /// joints; a zero mask preserves the underlying pose.
 pub struct PoseLayer<'a>{pub pose:&'a [Joint],pub weight:f32,pub mask:Option<&'a [f32]>}
 pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>>{
-    if base.is_empty()||base.len()>256||layers.len()>8{return None;}
+    if base.is_empty()||base.len()>256||layers.len()>8||base.iter().any(|j|!j.valid()){return None;}
     let mut result=base.to_vec();
     for layer in layers{mix_layer(&mut result,layer)?;}
     Some(result)
@@ -80,16 +98,19 @@ pub fn evaluate_layers(base:&[Joint],layers:&[PoseLayer<'_>])->Option<Vec<Joint>
 /// In-place validated override layer; useful when composing several channels.
 pub fn mix_layer(result:&mut [Joint],layer:&PoseLayer<'_>)->Option<()>{
     if result.is_empty()||result.len()>256{return None;}
-    {
-        if layer.pose.len()!=result.len()||!layer.weight.is_finite()||!(0.0..=1.0).contains(&layer.weight){return None;}
-        if let Some(mask)=layer.mask{
-            if mask.len()!=result.len()||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
-        }
-        for (i,(joint,target)) in result.iter_mut().zip(layer.pose).enumerate(){
-            let w=layer.weight*layer.mask.map_or(1.,|m|m[i]);
-            if w>0.{*joint=if w>=1.{*target}else{joint.mix(*target,w)};}
-        }
+    if layer.pose.len()!=result.len()||!layer.weight.is_finite()||!(0.0..=1.0).contains(&layer.weight){return None;}
+    if let Some(mask)=layer.mask{
+        if mask.len()!=result.len()||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
     }
+    // Stage at most 256 joints on the stack. A rejected layer must not
+    // partially overwrite the caller's current pose (no heap allocation).
+    let mut staged=[result[0];256];
+    for (i,(joint,target)) in result.iter().zip(layer.pose).enumerate(){
+        let w=layer.weight*layer.mask.map_or(1.,|m|m[i]);
+        staged[i]=joint.mix(*target,w)?;
+    }
+    let len=result.len();
+    result.copy_from_slice(&staged[..len]);
     Some(())
 }
 /// Metadata retained from the original OMF definition. Rates are engine
@@ -167,10 +188,17 @@ impl MotionMeta{
 pub fn apply_additive(base:&[Joint],reference:&[Joint],pose:&[Joint],mask:&[f32],weight:f32)->Option<Vec<Joint>>{
     if base.is_empty()||base.len()>256||reference.len()!=base.len()||pose.len()!=base.len()||mask.len()!=base.len()||
         !weight.is_finite()||!(0.0..=1.0).contains(&weight)||mask.iter().any(|w|!w.is_finite()||!(0.0..=1.0).contains(w)){return None;}
-    Some(base.iter().zip(reference).zip(pose).zip(mask).map(|(((b,r),p),m)|{
-        let w=weight* *m;if w==0.{return *b;}let delta=(r.rotation.inverse()*p.rotation).normalize();
-        Joint{rotation:(b.rotation*Quat::IDENTITY.slerp(delta,w)).normalize(),translation:b.translation+(p.translation-r.translation)*w}
-    }).collect())
+    base.iter().zip(reference).zip(pose).zip(mask).map(|(((b,r),p),m)|{
+        if !b.valid()||!r.valid()||!p.valid(){return None;}
+        let w=weight* *m;
+        if w==0.{return Some(*b);}
+        let delta=(r.rotation.inverse()*p.rotation).normalize();
+        let joint=Joint{
+            rotation:(b.rotation*Quat::IDENTITY.slerp(delta,w)).normalize(),
+            translation:b.translation+(p.translation-r.translation)*w,
+        };
+        joint.valid().then_some(joint)
+    }).collect()
 }
 impl Rig{
     fn single_root(&self)->Option<usize>{
@@ -273,7 +301,12 @@ impl Rig{
     pub fn world_pose(&self,local:&[Joint])->Option<Vec<Mat4>>{
         if local.len()!=self.joint_count(){return None;}
         let mut world=vec![Mat4::IDENTITY;local.len()];
-        for &i in &self.order{world[i]=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();}
+        for &i in &self.order{
+            if !local[i].valid(){return None;}
+            let matrix=self.parents[i].map(|p|world[p]).unwrap_or(Mat4::IDENTITY)*local[i].matrix();
+            if !matrix.is_finite(){return None;}
+            world[i]=matrix;
+        }
         Some(world)
     }
     /// Offset a joint in skeleton space; conversion uses its parent's rotation.
@@ -354,7 +387,8 @@ impl Rig{
             if sum>0.{for w in &mut v.weights{*w/=sum;}}
             for (index,w) in v.indices.iter_mut().zip(v.weights){if w==0.{*index=0;}}
         }}
-        let inverse_bind=world.iter().map(|m|m.inverse()).collect();
+        let inverse_bind=world.iter().map(|m|m.inverse()).collect::<Vec<_>>();
+        if inverse_bind.iter().any(|m|!m.is_finite()){return Err("nonfinite inverse bind transform".into());}
         let bind=Self::localize(&parents,&world).ok_or("invalid local bind")?;
         let bind_heights=world.iter().map(|m|m.w_axis.y).collect();
         Ok(Self{parents,order,inverse_bind,bind,skins,names:Vec::new(),bind_heights,physics:Vec::new()})
@@ -367,6 +401,7 @@ impl Rig{
         }).collect()
     }
     pub fn local_pose(&self,world:&[[f32;16]])->Option<Vec<Joint>>{
+        if world.len()!=self.joint_count(){return None;}
         let matrices=world.iter().map(Mat4::from_cols_array).collect::<Vec<_>>();
         if matrices.iter().any(|m|Joint::from_matrix(*m).is_none()){return None;}
         Self::localize(&self.parents,&matrices)
@@ -376,7 +411,15 @@ impl Rig{
         self.skins.iter().flatten().map(|s|s.len()*std::mem::size_of::<Influence>()).sum::<usize>()+self.bind.len()*(std::mem::size_of::<Joint>()+std::mem::size_of::<Mat4>()+2*std::mem::size_of::<usize>())+self.names.iter().map(|n|n.len()+std::mem::size_of::<String>()).sum::<usize>()+self.bind_heights.len()*std::mem::size_of::<f32>()+self.physics.len()*std::mem::size_of::<BonePhysics>()
     }
     pub fn palette(&self,local:&[Joint])->Option<Vec<Mat4>>{
-        Some(self.world_pose(local)?.into_iter().zip(&self.inverse_bind).map(|(w,b)|w* *b).collect())
+        // Model-space joints and deformation matrices have distinct meanings.
+        // Validate the final products as well as the evaluated world pose.
+        let mut palette=self.world_pose(local)?;
+        for (matrix,inverse) in palette.iter_mut().zip(&self.inverse_bind){
+            let next=*matrix* *inverse;
+            if !next.is_finite(){return None;}
+            *matrix=next;
+        }
+        Some(palette)
     }
     pub fn skin_vertex(&self,part:usize,index:usize,point:[f32;3],palette:&[Mat4])->[f32;3]{
         let Some(v)=self.skins.get(part).and_then(Option::as_ref).and_then(|v|v.get(index))else{return point;};
@@ -386,7 +429,9 @@ impl Rig{
             result+=m.transform_point3(p)*w;total+=w;
         }
         if total<=0.||!result.is_finite(){return point;}
-        result/=total;[result.x,result.y,-result.z]
+        result/=total;
+        if !result.is_finite(){return point;}
+        [result.x,result.y,-result.z]
     }
 }
 #[cfg(test)]
@@ -546,5 +591,95 @@ mod tests{
         assert_eq!(sample_indices(4,4.,false),Some((3,3,0.)));
         assert_eq!(sample_indices(1,8.,true),Some((0,0,0.)));
         assert!(sample_indices(0,0.,true).is_none());assert!(sample_indices(4,f32::NAN,true).is_none());
+    }
+}
+
+#[cfg(test)]
+mod finite_pose_tests{
+    use super::*;
+    fn rig()->Rig{
+        Rig::new(vec![None,Some(0)],&[
+            Mat4::IDENTITY.to_cols_array(),
+            Mat4::from_translation(Vec3::X).to_cols_array(),
+        ],vec![]).unwrap()
+    }
+    #[test]
+    fn rejects_nonfinite_and_nonunit_pose_at_blend_endpoints(){
+        let base=rig().bind_pose();
+        let mut invalid=base.clone();
+        invalid[0].translation.x=f32::NAN;
+        assert!(blend(&base,&invalid,0.).is_none());
+        assert!(blend(&invalid,&base,1.).is_none());
+        invalid=base.clone();
+        invalid[1].rotation=Quat::from_xyzw(0.,0.,0.,0.);
+        assert!(blend(&base,&invalid,0.5).is_none());
+        assert!(evaluate_layers(&invalid,&[]).is_none());
+    }
+    #[test]
+    fn large_opposite_translations_can_be_interpolated(){
+        let mut a=rig().bind_pose();
+        let mut b=a.clone();
+        a[0].translation.x=f32::MAX;
+        b[0].translation.x=-f32::MAX;
+        let result=blend(&a,&b,0.5).unwrap();
+        assert_eq!(result[0].translation.x,0.);
+    }
+    #[test]
+    fn rejected_layer_leaves_entire_pose_unchanged(){
+        let mut current=rig().bind_pose();
+        let before=current.clone();
+        let mut target=before.clone();
+        target[0].translation=Vec3::Y;
+        target[1].translation.z=f32::INFINITY;
+        assert!(mix_layer(&mut current,&PoseLayer{pose:&target,weight:1.,mask:None}).is_none());
+        for (a,b) in current.iter().zip(&before){
+            assert_eq!(a.translation,b.translation);
+            assert_eq!(a.rotation,b.rotation);
+        }
+    }
+    #[test]
+    fn additive_translation_overflow_is_rejected(){
+        let mut base=rig().bind_pose();
+        let reference=base.clone();
+        let mut target=base.clone();
+        base[0].translation.x=f32::MAX;
+        target[0].translation.x=f32::MAX;
+        assert!(apply_additive(&base,&reference,&target,&[1.,0.],1.).is_none());
+    }
+    #[test]
+    fn hierarchy_cannot_publish_overflowed_world_matrices(){
+        let r=rig();
+        let mut pose=r.bind_pose();
+        pose[0].translation.x=f32::MAX;
+        pose[1].translation.x=f32::MAX;
+        assert!(r.world_pose(&pose).is_none());
+        assert!(r.palette(&pose).is_none());
+    }
+    #[test]
+    fn palette_rejects_overflow_after_finite_world_pose(){
+        let mut r=rig();
+        let mut pose=r.bind_pose();
+        pose[0].translation.x=f32::MAX*0.75;
+        r.inverse_bind[0]=Mat4::from_translation(Vec3::new(f32::MAX*0.75,0.,0.));
+        assert!(r.world_pose(&pose).is_some());
+        assert!(r.palette(&pose).is_none());
+    }
+    #[test]
+    fn mismatched_world_input_is_rejected(){
+        let r=rig();
+        assert!(r.local_pose(&[]).is_none());
+        assert!(r.local_pose(&[Mat4::IDENTITY.to_cols_array();3]).is_none());
+    }
+    #[test]
+    fn child_before_parent_order_remains_supported(){
+        let r=Rig::new(vec![Some(1),None],&[
+            Mat4::from_translation(Vec3::X).to_cols_array(),
+            Mat4::IDENTITY.to_cols_array(),
+        ],vec![]).unwrap();
+        let mut pose=r.bind_pose();
+        pose[1].translation=Vec3::Y;
+        let world=r.world_pose(&pose).unwrap();
+        assert_eq!(world[0].w_axis.truncate(),Vec3::X+Vec3::Y);
+        assert!(r.palette(&pose).is_some());
     }
 }
