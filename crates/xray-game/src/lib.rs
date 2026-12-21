@@ -34,12 +34,17 @@ impl Registry{
     pub fn iter(&self)->impl Iterator<Item=&Entity>{self.objects.values()}
     pub fn activate(&mut self,center:[f32;3],radius:f32){
         if radius<=0.||!radius.is_finite()||center.iter().any(|v|!v.is_finite()){return;}
+        // Finite f32 inputs can still overflow squared-distance arithmetic.
+        // Widen before subtraction so a distant object never becomes online
+        // because both the squared distance and radius turned into infinity.
+        let radius2=f64::from(radius).powi(2);
         for e in self.objects.values_mut(){
             if e.life==Life::Removed{continue;}
-            let d=e.position.iter().zip(center).map(|(x,y)|(x-y).powi(2)).sum::<f32>();
-            e.life=if d<=radius*radius{Life::Online}else{Life::Offline};
+            let d=e.position.iter().zip(center).map(|(x,y)|(f64::from(*x)-f64::from(y)).powi(2)).sum::<f64>();
+            e.life=if d<=radius2{Life::Online}else{Life::Offline};
         }
     }
+    /// Tombstones survive activation and prevent ID reuse within this registry.
     pub fn remove(&mut self,id:u32)->bool{
         if let Some(e)=self.objects.get_mut(&id){e.life=Life::Removed;true}else{false}
     }
@@ -72,6 +77,26 @@ mod tests{
     fn entity(id:u32)->Entity{Entity{id,spawn_id:0,section:"prop".into(),name:"a".into(),kind:Kind::Prop,position:[0.;3],transform:[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,3.,4.,5.,1.],visual:Some("a.ogf".into()),health:None,attached:false,life:Life::Offline}}
     #[test]fn unique_ids(){let mut r=Registry::default();r.insert(entity(1)).unwrap();assert!(r.insert(entity(1)).is_err());}
     #[test]fn lifecycle(){let mut r=Registry::default();r.insert(entity(1)).unwrap();r.activate([0.;3],1.);assert!(r.iter().next().unwrap().drawable());r.activate([10.;3],1.);assert!(!r.iter().next().unwrap().drawable());r.remove(1);r.activate([0.;3],1.);assert_eq!(r.iter().next().unwrap().life,Life::Removed);}
+    #[test]fn activation_comparison_does_not_overflow(){
+        let mut r=Registry::default();r.insert(entity(1)).unwrap();
+        r.activate([f32::MAX,0.,0.],f32::MAX/2.);
+        assert_eq!(r.iter().next().unwrap().life,Life::Offline);
+        r.activate([f32::MAX,0.,0.],f32::MAX);
+        assert_eq!(r.iter().next().unwrap().life,Life::Online);
+    }
+    #[test]fn removed_identity_cannot_be_reused_or_reactivated(){
+        let mut r=Registry::default();r.insert(entity(1)).unwrap();
+        assert!(r.remove(1));assert!(r.insert(entity(1)).is_err());
+        r.activate([0.;3],f32::MAX);
+        assert_eq!(r.iter().next().unwrap().life,Life::Removed);
+    }
+    #[test]fn invalid_activation_preserves_existing_state(){
+        let mut r=Registry::default();r.insert(entity(1)).unwrap();
+        r.activate([0.;3],1.);
+        for radius in [f32::NAN,f32::INFINITY,0.,-1.] { r.activate([100.;3],radius); }
+        r.activate([f32::NAN,0.,0.],1.);
+        assert_eq!(r.iter().next().unwrap().life,Life::Online);
+    }
     #[test]fn attachment(){let mut e=entity(1);e.life=Life::Online;e.attached=true;assert!(!e.drawable());}
     #[test]fn transform(){assert_eq!(entity(1).transform_point([1.,2.,3.]),[4.,6.,8.]);}
     #[test]fn motion_selection(){let names=vec!["idle_0".into(),"walk_fwd".into(),"run_fwd".into()];assert_eq!(select_clip(&names,locomotion(2.)),Some("walk_fwd"));assert_eq!(select_clip(&names,locomotion(5.)),Some("run_fwd"));}

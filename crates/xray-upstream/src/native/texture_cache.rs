@@ -2,7 +2,8 @@
 //! Fixed slots cap committed disk usage; corrupt/stale records are misses.
 use super::{RgbaTexture,decode_texture};
 use sha2::{Digest,Sha256};
-use std::{collections::VecDeque,fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
+use xray_core::cache::BudgetCache;
+use std::{fs::{self,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
 const RAM:usize=32*1024*1024;
 const SLOT:usize=4*1024*1024;
 const HEADER:usize=80;
@@ -90,16 +91,16 @@ fn write_slot(dir:&Path,id:&[u8;32],t:&RgbaTexture)->std::io::Result<()>{
     })();
     let _=fs::remove_file(&temp);result
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
 enum Request{Mip(u32),Side(u32)}
-pub(super) struct Cache{dir:Option<PathBuf>,ram:VecDeque<((String,Request),RgbaTexture)>,bytes:usize,ram_hits:u64,disk_hits:u64,decoded:u64,slow_logs:u64,source_ms:u128,decode_ms:u128,disk_ms:u128}
+pub(super) struct Cache{dir:Option<PathBuf>,ram:BudgetCache<(String,Request),RgbaTexture>,ram_hits:u64,disk_hits:u64,decoded:u64,slow_logs:u64,source_ms:u128,decode_ms:u128,disk_ms:u128}
 impl Cache{
     pub fn new()->Self{
         let dir=if std::env::var("XRAY_DISABLE_DISK_CACHE").as_deref()==Ok("1"){None}else{
             std::env::var_os("LOCALAPPDATA").or_else(||std::env::var_os("XDG_CACHE_HOME")).map(PathBuf::from)
                 .map(|p|p.join("XRay-Rust").join("dds-v3")).filter(|p|fs::create_dir_all(p).is_ok())
         };
-        Self{dir,ram:VecDeque::new(),bytes:0,ram_hits:0,disk_hits:0,decoded:0,slow_logs:0,source_ms:0,decode_ms:0,disk_ms:0}
+        Self{dir,ram:BudgetCache::new(RAM,1024),ram_hits:0,disk_hits:0,decoded:0,slow_logs:0,source_ms:0,decode_ms:0,disk_ms:0}
     }
     pub fn get(&mut self,path:&str,mip:u32,read:impl FnOnce()->Result<Vec<u8>,String>)->Result<RgbaTexture,String>{
         self.get_request(path,Request::Mip(mip),read)
@@ -110,14 +111,14 @@ impl Cache{
     }
     fn get_request(&mut self,path:&str,request:Request,read:impl FnOnce()->Result<Vec<u8>,String>)->Result<RgbaTexture,String>{
         let index=(path.replace('/',"\\").to_ascii_lowercase(),request);
-        if let Some(i)=self.ram.iter().position(|(k,_)|k==&index){
-            let row=self.ram.remove(i).unwrap();let t=row.1.clone();self.ram.push_back(row);self.ram_hits+=1;return Ok(t);
+        if let Some(t)=self.ram.get(&index){
+            self.ram_hits=self.ram_hits.saturating_add(1);return Ok(t.clone());
         }
         if let Request::Side(side)=request{
             let full=(index.0.clone(),Request::Mip(0));
-            if let Some(i)=self.ram.iter().position(|(k,_)|k==&full){
-                let row=self.ram.remove(i).unwrap();let result=resize_ref(&row.1,side);
-                self.ram.push_back(row);let t=result?;self.ram_hits+=1;
+            if let Some(original)=self.ram.get(&full){
+                let t=resize_ref(original,side)?;
+                self.ram_hits=self.ram_hits.saturating_add(1);
                 self.remember(index,&t);return Ok(t);
             }
         }
@@ -154,15 +155,9 @@ impl Cache{
     }
     fn remember(&mut self,index:(String,Request),t:&RgbaTexture){
         if t.pixels.len()>RAM/2{return;}
-        if let Some(i)=self.ram.iter().position(|(k,_)|k==&index){
-            if let Some((_,old))=self.ram.remove(i){self.bytes-=old.pixels.len();}
-        }
-        while self.bytes+t.pixels.len()>RAM||self.ram.len()>=1024{
-            let Some((_,old))=self.ram.pop_front()else{break;};self.bytes-=old.pixels.len();
-        }
-        self.bytes+=t.pixels.len();self.ram.push_back((index,t.clone()));
+        self.ram.insert(index,t.clone(),t.pixels.len());
     }
-    pub fn report(&self){println!("XRAY_DDS_CACHE: ram_hits={}; disk_hits={}; decoded={}; ram_bytes={}; disk_enabled={}",self.ram_hits,self.disk_hits,self.decoded,self.bytes,self.dir.is_some());println!("XRAY_DDS_TIMING: source_ms={}; decode_resize_ms={}; disk_hash_io_ms={}; slow_logs={}",self.source_ms,self.decode_ms,self.disk_ms,self.slow_logs); }
+    pub fn report(&self){println!("XRAY_DDS_CACHE: ram_hits={}; disk_hits={}; decoded={}; ram_bytes={}; disk_enabled={}; ram_evictions={}",self.ram_hits,self.disk_hits,self.decoded,self.ram.used_bytes(),self.dir.is_some(),self.ram.stats().evictions);println!("XRAY_DDS_TIMING: source_ms={}; decode_resize_ms={}; disk_hash_io_ms={}; slow_logs={}",self.source_ms,self.decode_ms,self.disk_ms,self.slow_logs); }
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -194,10 +189,26 @@ impl Cache{
         c.remember(("textures\\test.dds".into(),Request::Mip(0)),&RgbaTexture{width:4,height:2,pixels:(0..32).collect()});
         let t=c.get_sized("Textures/test.dds",2,||panic!("unexpected source read")).unwrap();
         assert_eq!(t.pixels,vec![0,1,2,3,8,9,10,11]);
-        assert_eq!(c.ram_hits,1);assert_eq!(c.bytes,40);
+        assert_eq!(c.ram_hits,1);assert_eq!(c.ram.used_bytes(),40);
     }
     #[test]fn ram_hit_does_not_read_source_again(){
-        let mut c=Cache{dir:None,ram:VecDeque::from([(("test".into(),Request::Mip(0)),RgbaTexture{width:1,height:1,pixels:vec![0;4]})]),bytes:4,ram_hits:0,disk_hits:0,decoded:0,slow_logs:0,source_ms:0,decode_ms:0,disk_ms:0};
+        let mut c=Cache::new();c.dir=None;
+        c.remember(("test".into(),Request::Mip(0)),&RgbaTexture{width:1,height:1,pixels:vec![0;4]});
         assert_eq!(c.get("test",0,||panic!("unexpected source read")).unwrap().pixels.len(),4);assert_eq!(c.ram_hits,1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn decoded_payloads_share_bounded_recency_index(){
+    let mut c=Cache::new();c.dir=None;c.ram.set_limits(8,2);
+    let tex=RgbaTexture{width:1,height:1,pixels:vec![7;4]};
+    c.remember(("a".into(),Request::Mip(0)),&tex);
+    c.remember(("b".into(),Request::Mip(0)),&tex);
+    c.get("a",0,||panic!("unexpected source read")).unwrap();
+    c.remember(("c".into(),Request::Mip(0)),&tex);
+    assert!(c.ram.peek(&("b".into(),Request::Mip(0))).is_none());
+    assert!(c.ram.peek(&("a".into(),Request::Mip(0))).is_some());
+    assert_eq!(c.ram.used_bytes(),8);
+    assert_eq!(c.ram.stats().evictions,1);
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+xray-core = { path = "../xray-core", optional = true }
 sha2 = { version = "0.10", optional = true }
 xrf-archive = { git = "https://github.com/xray-forge/xrf-tools", rev = "fdf3e918bf42819250881fe12a6335ae63340d9b", optional = true }
 xrf-vfs = { git = "https://github.com/xray-forge/xrf-tools", rev = "fdf3e918bf42819250881fe12a6335ae63340d9b", optional = true }
@@ -35,4 +36,4 @@ xray-audio = { path = "../xray-audio", optional = true }
 
 [features]
 default = []
-native-xrf = ["dep:sha2", "dep:xrf-archive", "dep:xrf-vfs", "dep:xrf-dds", "dep:xrf-ogf", "dep:xrf-omf", "dep:xrf-level", "dep:xrf-material", "dep:xrf-gamemtl", "dep:xrf-spawn", "dep:xrf-chunk", "dep:xrf-visual", "dep:xray-game", "dep:xrf-ltx-project", "dep:xray-alife", "dep:xrf-dialog", "dep:xrf-xml", "dep:xray-script", "dep:xrf-environment", "dep:xrf-engine-target", "dep:xray-audio"]
+native-xrf = ["dep:xray-core", "dep:sha2", "dep:xrf-archive", "dep:xrf-vfs", "dep:xrf-dds", "dep:xrf-ogf", "dep:xrf-omf", "dep:xrf-level", "dep:xrf-material", "dep:xrf-gamemtl", "dep:xrf-spawn", "dep:xrf-chunk", "dep:xrf-visual", "dep:xray-game", "dep:xrf-ltx-project", "dep:xray-alife", "dep:xrf-dialog", "dep:xrf-xml", "dep:xray-script", "dep:xrf-environment", "dep:xrf-engine-target", "dep:xray-audio"]

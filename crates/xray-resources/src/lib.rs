@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-use std::{collections::{BTreeMap, BTreeSet}, path::Path, sync::Arc};
-use xray_core::ltx::{self, Sections};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
+use xray_core::{cache::{BudgetCache, CacheStats}, ltx::{self, Sections}};
 use xray_vfs::vfs::{relative_path, Vfs, DEFAULT_LIMIT};
 
 pub trait ResourceSource {
@@ -16,28 +16,30 @@ impl ResourceSource for xray_upstream::native::Installation {
 
 pub struct ResourceManager<S> {
     source: S,
-    cache: BTreeMap<String, Arc<[u8]>>,
-    used: usize,
-    budget: usize,
+    cache: BudgetCache<String, Arc<[u8]>>,
 }
 impl<S: ResourceSource> ResourceManager<S> {
     pub fn new(source: S, budget: usize) -> Self {
-        Self { source, cache: BTreeMap::new(), used: 0, budget: budget.min(DEFAULT_LIMIT) }
+        Self { source, cache: BudgetCache::new(budget.min(DEFAULT_LIMIT), 4096) }
     }
     pub fn load(&mut self, name: &str) -> Result<Arc<[u8]>, String> {
         let key = normalized(name)?;
         if let Some(bytes) = self.cache.get(&key) { return Ok(Arc::clone(bytes)); }
         let bytes: Arc<[u8]> = self.source.read(&key, DEFAULT_LIMIT)?.into();
         if bytes.len() > DEFAULT_LIMIT { return Err("resource exceeds size limit".into()); }
-        if self.budget > 0 && bytes.len() <= self.budget {
-            if self.cache.len() >= 4096 || bytes.len() > self.budget - self.used { self.clear(); }
-            self.used += bytes.len();
-            self.cache.insert(key, Arc::clone(&bytes));
-        }
+        self.cache.insert(key, Arc::clone(&bytes), bytes.len());
         Ok(bytes)
     }
-    pub fn clear(&mut self) { self.cache.clear(); self.used = 0; }
-    pub fn cached_bytes(&self) -> usize { self.used }
+    pub fn clear(&mut self) { self.cache.clear(); }
+    pub fn cached_bytes(&self) -> usize { self.cache.used_bytes() }
+    pub fn cache_stats(&self) -> CacheStats { self.cache.stats() }
+    /// Invalidate a changed source entry without dropping unrelated assets.
+    pub fn invalidate(&mut self, name: &str) -> Result<bool, String> {
+        Ok(self.cache.remove(&normalized(name)?).is_some())
+    }
+    pub fn set_cache_budget(&mut self, bytes: usize) {
+        self.cache.set_limits(bytes.min(DEFAULT_LIMIT), 4096);
+    }
     pub fn ltx(&self, name: &str) -> Result<Sections, String> { load_ltx(&self.source, name) }
 }
 impl ResourceManager<Vfs> {
@@ -115,6 +117,7 @@ pub fn load_ltx(source: &impl ResourceSource, name: &str) -> Result<Sections, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     struct Memory(BTreeMap<String, Vec<u8>>);
     impl ResourceSource for Memory {
         fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
@@ -167,10 +170,73 @@ mod validation_tests {
         assert_eq!(r.cached_bytes(), 0);
         assert!(r.cache.is_empty());
     }
-    #[test] fn full_entry_table_is_reclaimed() {
+    #[test] fn full_entry_table_evicts_only_oldest() {
         let mut r = ResourceManager::new(Source, 8192);
         for i in 0..4097 { r.load(&format!("asset{i}")).unwrap(); }
-        assert_eq!(r.cache.len(),1);
-        assert_eq!(r.cached_bytes(),1);
+        assert_eq!(r.cache.len(),4096);
+        assert_eq!(r.cached_bytes(),4096);
+        assert_eq!(r.cache_stats().evictions,1);
+        assert!(r.cache.peek("asset0").is_none());
+        assert!(r.cache.peek("asset4096").is_some());
+    }
+}
+
+#[cfg(test)]
+mod resource_lru_tests {
+    use super::*;
+    use std::cell::Cell;
+    struct Counting(Cell<u32>);
+    impl ResourceSource for Counting {
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(vec![self.0.get() as u8; 3])
+        }
+    }
+
+    #[test]
+    fn hot_resource_survives_pressure_and_reuses_allocation() {
+        let mut r = ResourceManager::new(Counting(Cell::new(0)), 6);
+        let a = r.load("a").unwrap();
+        let b = r.load("b").unwrap();
+        assert!(Arc::ptr_eq(&a, &r.load("a").unwrap()));
+        r.load("c").unwrap();
+        assert!(Arc::ptr_eq(&a, &r.load("a").unwrap()));
+        assert!(!Arc::ptr_eq(&b, &r.load("b").unwrap()));
+        assert_eq!(r.source.0.get(), 4);
+        assert_eq!(r.cache_stats().evictions, 2);
+    }
+
+    #[test]
+    fn invalidation_and_budget_change_preserve_live_handles() {
+        let mut r = ResourceManager::new(Counting(Cell::new(0)), 6);
+        let a = r.load("dir/a").unwrap();
+        let b = r.load("b").unwrap();
+        assert!(r.invalidate("dir\\a").unwrap());
+        assert_eq!(r.cached_bytes(), 3);
+        assert!(r.invalidate("../bad").is_err());
+        assert!(Arc::ptr_eq(&b, &r.load("b").unwrap()));
+        let next = r.load("dir/a").unwrap();
+        assert!(!Arc::ptr_eq(&a, &next));
+        r.set_cache_budget(0);
+        assert_eq!(r.cached_bytes(), 0);
+        assert_eq!(&*a, &[1,1,1]);
+        assert_eq!(&*b, &[2,2,2]);
+        assert_eq!(&*next, &[3,3,3]);
+        assert_eq!(r.cache_stats().evictions, 2);
+    }
+
+    #[test]
+    fn oversized_payload_bypasses_cache_without_eviction() {
+        struct Mixed;
+        impl ResourceSource for Mixed {
+            fn read(&self, name: &str, _: usize) -> Result<Vec<u8>, String> {
+                Ok(vec![1; if name == "large" { 7 } else { 3 }])
+            }
+        }
+        let mut r = ResourceManager::new(Mixed, 6);
+        let a = r.load("small").unwrap();
+        assert_eq!(r.load("large").unwrap().len(), 7);
+        assert!(Arc::ptr_eq(&a, &r.load("small").unwrap()));
+        assert_eq!(r.cache_stats().evictions, 0);
     }
 }

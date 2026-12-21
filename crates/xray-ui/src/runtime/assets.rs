@@ -40,48 +40,31 @@ impl TextureInfo{
         (w as usize).checked_mul(h as usize)?.checked_mul(4)
     }
 }
-struct Entry<T>{value:T,info:TextureInfo,bytes:usize,last_use:u64}
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub struct CacheStats{pub hits:u64,pub misses:u64,pub evictions:u64,pub inserts:u64,pub bytes:usize,pub entries:usize}
-pub struct Cache<T>{entries:BTreeMap<String,Entry<T>>,budget:usize,limit:usize,used:usize,clock:u64,stats:CacheStats}
+pub use xray_core::cache::CacheStats;
+use xray_core::cache::BudgetCache;
+pub struct Cache<T>{entries:BudgetCache<String,(T,TextureInfo)>}
 impl<T> Cache<T>{
     pub fn new(byte_budget:usize,entry_limit:usize)->Self{
-        Self{entries:BTreeMap::new(),budget:byte_budget,limit:entry_limit.min(4096),used:0,clock:0,stats:CacheStats::default()}
+        Self{entries:BudgetCache::new(byte_budget,entry_limit.min(4096))}
     }
-    pub fn used_bytes(&self)->usize{self.used}
-    pub fn stats(&self)->CacheStats{CacheStats{bytes:self.used,entries:self.entries.len(),..self.stats}}
-    pub fn clear(&mut self){self.entries.clear();self.used=0;}
+    pub fn used_bytes(&self)->usize{self.entries.used_bytes()}
+    pub fn stats(&self)->CacheStats{self.entries.stats()}
+    pub fn clear(&mut self){self.entries.clear();}
     pub fn len(&self)->usize{self.entries.len()}
     pub fn is_empty(&self)->bool{self.entries.is_empty()}
-    pub fn info(&self,key:&str)->Option<TextureInfo>{self.entries.get(key).map(|e|e.info)}
+    pub fn info(&self,key:&str)->Option<TextureInfo>{self.entries.peek(key).map(|(_,info)|*info)}
     pub fn get(&mut self,key:&str)->Option<(&T,TextureInfo)>{
-        let Some(e)=self.entries.get_mut(key)else{self.stats.misses=self.stats.misses.saturating_add(1);return None;};
-        self.stats.hits=self.stats.hits.saturating_add(1);
-        self.clock=self.clock.saturating_add(1);e.last_use=self.clock;
-        Some((&e.value,e.info))
+        self.entries.get(key).map(|(value,info)|(value,*info))
     }
-    pub fn remove(&mut self,key:&str)->bool{
-        if let Some(e)=self.entries.remove(key){self.used-=e.bytes;true}else{false}
-    }
-    fn evict_one(&mut self)->bool{
-        let Some(victim)=self.entries.iter().min_by_key(|(_,e)|e.last_use).map(|(k,_)|k.clone())else{return false;};
-        self.remove(&victim);
-        self.stats.evictions=self.stats.evictions.saturating_add(1);true
-    }
+    pub fn remove(&mut self,key:&str)->bool{self.entries.remove(key).is_some()}
     pub fn set_limits(&mut self,byte_budget:usize,entry_limit:usize){
-        self.budget=byte_budget;self.limit=entry_limit.min(4096);
-        while self.used>self.budget||self.entries.len()>self.limit{if !self.evict_one(){break;}}
+        self.entries.set_limits(byte_budget,entry_limit.min(4096));
     }
     /// Validate and evict before creating the new texture. A failed
     /// size validation never disturbs existing entries.
     pub fn prepare(&mut self,key:&str,info:TextureInfo)->bool{
         let Some(bytes)=info.bytes()else{return false;};
-        if !valid_id(key)||bytes>self.budget||self.limit==0{return false;}
-        self.remove(key);
-        while self.used>self.budget-bytes||self.entries.len()>=self.limit{
-            if !self.evict_one(){return false;}
-        }
-        true
+        valid_id(key)&&self.entries.prepare(key,bytes)
     }
     pub fn insert(&mut self,key:&str,info:TextureInfo,value:T)->bool{
         if !self.prepare(key,info){return false;}
@@ -89,10 +72,7 @@ impl<T> Cache<T>{
     }
     fn store_prepared(&mut self,key:&str,info:TextureInfo,value:T)->bool{
         let Some(bytes)=info.bytes()else{return false;};
-        if self.entries.contains_key(key)||self.entries.len()>=self.limit||bytes>self.budget.saturating_sub(self.used){return false;}
-        self.stats.inserts=self.stats.inserts.saturating_add(1);
-        self.clock=self.clock.saturating_add(1);self.used+=bytes;
-        self.entries.insert(key.to_owned(),Entry{value,info,bytes,last_use:self.clock});true
+        valid_id(key)&&self.entries.insert_prepared(key.to_owned(),(value,info),bytes)
     }
 }
 /// Upload throttling limits transient CPU allocations and GPU transfers.
@@ -135,7 +115,7 @@ pub mod gui{
         pub fn clear_textures(&mut self){self.textures.clear();}
         pub fn set_device_limit(&mut self,max_side:u32){
             self.max_side=max_side.min(8192);
-            let too_large=self.textures.entries.iter().filter(|(_,e)|e.info.size.iter().any(|v|*v>self.max_side)).map(|(k,_)|k.clone()).collect::<Vec<_>>();
+            let too_large=self.textures.entries.iter().filter(|(_,(_,info))|info.size.iter().any(|v|*v>self.max_side)).map(|(k,_)|k.clone()).collect::<Vec<_>>();
             for k in too_large{self.textures.remove(&k);}
         }
         /// Name a family already registered with the egui context. Font
@@ -158,11 +138,10 @@ pub mod gui{
             if self.textures.info(key).is_some_and(|old|old.size==info.size){
                 // Same dimensions: queue a bounded sub-image update on the
                 // existing texture ID, rather than freeing the atlas handle.
-                let _=self.textures.get(key);
-                if let Some(entry)=self.textures.entries.get_mut(key){
+                if let Some((handle,stored_info))=self.textures.entries.get_mut(key){
                     let image=ColorImage::from_rgba_unmultiplied([w as usize,h as usize],rgba);
-                    entry.value.set_partial([0,0],image,TextureOptions::LINEAR);
-                    entry.info=info;self.uploads.charge(rgba.len());
+                    handle.set_partial([0,0],image,TextureOptions::LINEAR);
+                    *stored_info=info;self.uploads.charge(rgba.len());
                     self.in_place_updates=self.in_place_updates.saturating_add(1);return true;
                 }
             }
@@ -252,4 +231,18 @@ mod gui_upload_tests{
         assert!(!resources.upload(&ctx,"shared",TextureInfo{revision:3,..info},&[128;16]));
         assert_eq!(resources.sprite("icon",rect).unwrap().0,first);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_cache_peek_does_not_refresh_atlas_recency() {
+    let mut c = Cache::new(32, 2);
+    let info=TextureInfo{size:[2,2],revision:0};
+    c.insert("a",info,1);
+    c.insert("b",info,2);
+    assert_eq!(c.info("a"),Some(info));
+    c.insert("c",info,3);
+    assert!(c.info("a").is_none());
+    assert_eq!(c.get("b").map(|(v,_)|*v),Some(2));
+    assert_eq!(c.stats().hits,1);
 }

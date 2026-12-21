@@ -105,6 +105,8 @@ fn make_room(meshes:&mut [GpuMesh],victims:&mut Vec<(Instant,usize,usize)>,recla
     true
 }
 pub(super) fn release_high(meshes:&mut [GpuMesh],scratch:&mut Scratch)->usize{
+    // Caller closes the scene worker before discarding its outstanding ID.
+    scratch.requested=None;
     let mut bytes=scratch.upload.take().map_or(0,|p|p.prepared.bytes());
     for m in meshes{if let Some(mut entry)=m.stream.take(){if entry.high{bytes=bytes.saturating_add(entry.cost());entry.demote(m);}m.stream=Some(entry);}}
     bytes

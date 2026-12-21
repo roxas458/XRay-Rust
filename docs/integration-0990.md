@@ -1,0 +1,46 @@
+# 0.99.0 — Shared Resource Runtime & Engine Lifecycle Audit
+
+Baseline: XRay-Rust [9c228b540](https://github.com/roxas458/XRay-Rust/commit/9c228b5402892779ee54b5f7a77ecaeb7ce2ad6a), workspace 0.98.0.
+Architecture reference: [OpenXRay 6ed63c07](https://github.com/OpenXRay/xray-16/tree/6ed63c076168a0763c57822ff9ed9982554be636/src).
+The reference source directory tree and selected header declarations were reviewed. This is a subsystem-level inventory and targeted audit, not a complete class-by-class/source-code review or claim of behavioral equivalence. The new implementation is independent Rust with synthetic test fixtures.
+
+## Integration map
+
+| Reference area / representative declaration | Existing Rust components | 0.99.0 status and next validation gate |
+| --- | --- | --- |
+| xrCore, xrCommon / xr_resource | xray-core, xray-vfs, xray-formats, xray-resources | New generic weighted cache; measure retained and transient payloads separately. |
+| xrEngine / CRenderDevice | xray-core::time, root session, xray-render::gpu | Existing fixed-step and session clocks retained; shared worker shutdown integrated with renderer. Verify input and frame transitions. |
+| xrGame, xrServerEntities / CALifeObjectRegistry | xray-game::objects, xray-game::lifecycle, Registry, xray-alife | Existing catalogs, snapshots and trackers retained; distance arithmetic corrected in Registry. Full object lifecycle validation outstanding. |
+| xrAICore | xray-alife navigation and simulation | Inventory only; simulation and animation rules unchanged. |
+| xrCDB, xrPhysics / CPHWorld | xray-physics, Rapier3D | Existing controller, support cache and fixed-step interpolation retained. No new physics behavior assumed. |
+| xrScriptEngine | xray-script, mlua/LuaJIT | Existing scripting contracts retained; no new APIs or copied scripts. |
+| xrUICore / CUIWindow, CUITextureMaster | xray-ui runtime, atlas/cache, optional egui/wgpu | Common eviction and byte accounting; keep existing dimensions/revision checks, upload throttling and texture IDs. Validate both GUI and headless modes. |
+| Layers / CResourceManager, xrMaterialSystem, xrParticles | xray-render, xray-upstream, xray-resources | Shared decoded-image CPU cache and worker cancellation; no new shader effects, content or GPU-device recovery. |
+| xrSound / CSoundRender_Core | xray-audio, Kira | Existing bounded audio bank and playback; unchanged here. |
+| xrNetServer, xrGameSpy, xr_3da, tools and editors | Host/platform and external tool boundaries | Inventory only; no full network or editor implementation. |
+
+Reference headers inspected: `src/xrCore/xr_resource.h`, `src/xrEngine/device.h`, `src/Layers/xrRender/ResourceManager.h`, `src/xrGame/alife_object_registry.h`, `src/xrPhysics/PHWorld.h`, `src/xrUICore/Windows/UIWindow.h`, `src/xrUICore/XML/UITextureMaster.h`, `src/xrSound/SoundRender_Core.h`. These establish subsystem ownership concepts, not implementation instructions; no upstream code or game assets copied.
+
+## Shared runtime contracts
+
+- `xray_core::cache::BudgetCache` uses a key index and recency index, both ordered maps. Access and each eviction are logarithmic in entry count (key comparison costs excluded). Zero byte or entry budgets disable retention; oversized admission leaves existing entries intact; shrinking limits evicts least-recently-used entries only. Explicit removal/clear is distinct from pressure eviction in diagnostics. Saturating counters and stamp rebasing avoid timestamp wrap errors.
+- `ResourceManager` uses the common cache for bounded Arc byte payloads instead of clearing every record on pressure. Explicit invalidation and budget changes do not revoke client-held references.
+- UI texture cache retains existing public interface and byte estimates, revision-based reuse, upload budgets and dimension checks. Same-size image changes keep the current handle.
+- Decoded-image cache keeps its original RAM cap, maximum per-image admission size, request variants and disk-cache format, but no longer scans the full RAM cache on lookup. Existing decode return values still own pixels; no zero-copy claim. Disk cache behavior and source invalidation policy unchanged.
+- Renderer archive worker close drops request and response channels, clears pending state, and cooperatively cancels between source read, preparation and response phases. In-progress I/O or mip generation cannot be forcibly interrupted. GPU memory failure remains a safe-exit path, not device recovery.
+- Registry distance checks widen finite coordinate inputs before squaring. Removed identities remain tombstones. No gameplay parameters or rules changed.
+- All existing save fields, format version and external dependency versions are preserved. No new third-party dependencies, original runtime DLLs or copied upstream implementations. The additional dependency edges are between workspace crates.
+
+Each cache retains its own budget rather than imposing a global process budget. Accounting covers charged payloads, not metadata, GPU driver allocations, live client handles, or temporary decode allocations. Index metadata increases; actual CPU/RAM/VRAM impact requires profiling.
+
+## Regression tests and manual build gate
+
+20 new synthetic tests cover cache admission, recency, counters, replacement, byte/entry caps, overflow, invalidation, handle lifetime, cross-module consistency, registry distance validation and worker shutdown. Existing tests updated to the same API and eviction contract.
+
+No Rust compiler, cargo build, test execution, GPU timing, game-content validation or automatic workflow dispatch was performed for this update. No claim of complete engine or specific game equivalence.
+
+Before distributing Windows x64:
+1. Manually dispatch existing `windows-validation.yml` at the intended commit, or run its pinned-toolchain workspace checks/tests locally (including all features and native UI).
+2. Review generated lockfile, resolved dependency graph and applicable third-party notices. Existing `THIRD_PARTY_NOTICES.md` governs upstream attribution. A complete resolved transitive license review remains outstanding.
+3. Exercise the engine on original/synthetic test scenes: resource churn, repeated scene close, renderer memory pressure, pause/resume, physics interpolation and save round trip.
+4. Measure CPU time, memory payload and actual RAM/VRAM on the target machine. Verify the executable version and package manifest before publication.

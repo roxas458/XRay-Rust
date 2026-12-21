@@ -29,3 +29,34 @@ pub use xray_script as script;
 pub use xray_audio as audio;
 
 pub use xray_ui as ui;
+
+#[cfg(test)]
+mod shared_resource_contract {
+    use super::*;
+    use std::sync::Arc;
+    struct SyntheticSource;
+    impl resources::ResourceSource for SyntheticSource {
+        fn read(&self, _: &str, _: usize) -> Result<Vec<u8>, String> { Ok(vec![255;16]) }
+    }
+
+    #[test]
+    fn resources_and_ui_obey_same_recency_and_budget_contract() {
+        let mut source=resources::ResourceManager::new(SyntheticSource,32);
+        let mut ui=ui::runtime::assets::Cache::new(32,2);
+        let info=ui::runtime::assets::TextureInfo{size:[2,2],revision:0};
+        for key in ["a","b"] {
+            assert!(ui.get(key).is_none());
+            assert!(ui.insert(key,info,source.load(key).unwrap()));
+        }
+        let hot=source.load("a").unwrap();
+        assert!(Arc::ptr_eq(&hot,ui.get("a").unwrap().0));
+        assert!(ui.get("c").is_none());
+        assert!(ui.insert("c",info,source.load("c").unwrap()));
+        assert_eq!(source.cache_stats(),ui.stats());
+        assert!(ui.info("b").is_none());
+        source.set_cache_budget(16);
+        ui.set_limits(16,2);
+        assert_eq!(source.cache_stats(),ui.stats());
+        assert_eq!(&*hot,&[255;16]);
+    }
+}

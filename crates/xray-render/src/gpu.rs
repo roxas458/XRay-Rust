@@ -325,6 +325,7 @@ impl State {
     }
     fn release_optional_gpu_resources(&mut self){
         let idle=self.grass.as_mut().map_or(0,|g|g.release_idle());
+        if let Some(mut worker)=self.archive.take(){worker.close();}
         let streamed=streaming::release_high(&mut self.meshes,&mut self.stream_scratch);
         self.stream_stats=Default::default();
         eprintln!("XRAY_GPU_PRESSURE: released_idle_buffers={idle}; released_streamed_payload={streamed}");
