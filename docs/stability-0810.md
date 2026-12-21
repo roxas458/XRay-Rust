@@ -31,3 +31,5 @@ Limitations: no interactive GPU/audio or retail installation in CI; full campaig
 
 
 Windows x64 validation requested for 0.99.0 runtime stabilization (2026-12-21).
+
+Retry 0.99.0 Windows validation after bounded post-step support sweep.

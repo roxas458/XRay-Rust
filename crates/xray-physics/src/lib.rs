@@ -286,6 +286,21 @@ impl Player{
         let desired=vector![planar[0]*DT,self.vertical*DT,planar[1]*DT];
         let controller=self.controller.traversal(self.grounded,planar[0].hypot(planar[1])>0.01,self.vertical<=0.,GAP);
         let movement=controller.move_shape(DT,&world.bodies,&world.colliders,&world.queries,&shape,&position,desired,QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG),|_|{});
+        // Autostep may finish above the new support without reporting ground.
+        // Recheck the final capsule with a bounded downward sweep, never a ray
+        // or an unconditional position correction. Do not snap during jumps.
+        let mut movement=movement;
+        if self.grounded && self.vertical<=0. && !movement.grounded && self.controller.ground_snap>0. {
+            let end=position.translation.vector+movement.translation;
+            let mut probe_pose=position;
+            probe_pose.translation.vector=end;
+            let probe=self.controller.traversal(false,false,true,GAP);
+            let contact=probe.move_shape(DT,&world.bodies,&world.colliders,&world.queries,&shape,&probe_pose,vector![0.,-self.controller.ground_snap,0.],QueryFilter::default().predicate(&|_,c|c.user_data!=PLAYER_TAG),|_|{});
+            if contact.grounded && contact.translation.iter().all(|v|v.is_finite()) && contact.translation.y<=0. && contact.translation.norm()<=self.controller.ground_snap+GAP {
+                movement.translation+=contact.translation;
+                movement.grounded=true;
+            }
+        }
         let next=std::array::from_fn(|i|self.feet[i]+movement.translation[i]);
         if !finite(next)||!movement.translation.iter().all(|v|v.is_finite())||movement.translation.norm_squared()>MAX_TICK_TRAVEL*MAX_TICK_TRAVEL{
             self.reset_kinematics();return;
@@ -771,7 +786,7 @@ mod controller_integration_tests{
         for _ in 0..50{s.advance_precise(1./60.,walk());}
         // The controller should be on the low platform rather than blocked at its face.
         assert!(s.player.feet[0]>1.1&&s.player.feet[1]>0.15);
-        assert!(s.player.feet[1]<0.5&&s.player.grounded);
+        assert!(s.player.feet[1]<0.5&&s.player.grounded,"step result: feet={:?}, grounded={}",s.player.feet,s.player.grounded);
     }
     #[test]fn gentle_incline_preserves_bounded_authoritative_motion(){
         let world=CollisionWorld::new(
