@@ -28,3 +28,6 @@ Limitations: no interactive GPU/audio or retail installation in CI; full campaig
 - 0.88.0 retry (2026-12-19): run #22 failed during native target checking with seven E0599 diagnostics. Restored six previously existing State methods from 0.85.0 in the renderer; requested a fresh validation of the corrected revision. Test and package status remain pending.
 
 - 0.88.0 retry after run #23: fixed E0689 by explicitly typing the UI byte budget as usize; request validation of the corrected revision. Results pending.
+
+
+Windows x64 validation requested for 0.99.0 runtime stabilization (2026-12-21).
