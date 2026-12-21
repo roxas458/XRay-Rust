@@ -44,3 +44,18 @@ Before distributing Windows x64:
 2. Review generated lockfile, resolved dependency graph and applicable third-party notices. Existing `THIRD_PARTY_NOTICES.md` governs upstream attribution. A complete resolved transitive license review remains outstanding.
 3. Exercise the engine on original/synthetic test scenes: resource churn, repeated scene close, renderer memory pressure, pause/resume, physics interpolation and save round trip.
 4. Measure CPU time, memory payload and actual RAM/VRAM on the target machine. Verify the executable version and package manifest before publication.
+
+## Follow-up within 0.99.0 — Engine Object Lifecycle & Subsystem Integration
+
+### Implemented
+
+- `xray-game::lifecycle::Tracker` now reuses two bounded sorted observation vectors. Validate the entire incoming snapshot before replacing current state. Preserve the existing deterministic contract (removals before additions/updates, stable ID ordering) via two merge passes. There is no new simulation or authored behavior.
+- `xray-core::event_queue::EventQueue` provides bounded FIFO batch admission, explicit discard/reset, and diagnostic counts. The existing renderer lifecycle consumer admits an entire observed transition batch or rejects it and stops that consumer, while native lifecycle projection continues. This does not make executed callbacks transactional. The Lua UI event wrapper shares the queue storage and preserves its adjacent-change coalescing policy. A queue delivery count means removal from the FIFO, not successful callback completion.
+- A single `Session::presentation_sample` returns the presentation pose and measured-motion metadata. Renderer camera and skeletal body use the same sample. External position edits and invalid poses suppress stale velocity before the next physics step; explicit restore and reset clear the relevant timing/kinematics. The standing restore API delegates to the existing pose-aware restore. Successful UI load clears input edges and presentation time baselines.
+- `xray-core::bounded_io` centralizes capped reading, capped serialization buffers and same-directory staged file replacement. Save/preferences serialization fails before exceeding its buffer limit. The VFS loose-file read consumes the existing bounded helper. Temp-name collisions are retried; failed writes clean up only the temp created by this call, without deleting the prior destination. Files are synced before rename; directory-entry durability after power loss is not guaranteed.
+- The save payload and format version 2 stay unchanged. Existing session load validation remains; the entire multi-subsystem restore is not a new fully atomic transaction.
+- Added 23 new synthetic tests for snapshot ordering and reuse, queue admission and reset, typed Lua dispatch, finite presentation samples, equivalent restore paths, bounded I/O, save wire-format stability and preserving a previous slot after validation or staging failures.
+
+### Validation limits
+
+No new third-party dependencies, copied upstream implementations, game content or original runtime DLLs. No Cargo build, compilation, test execution, Windows artifact, or GPU/CPU/RAM/VRAM benchmarks were performed. The source-level reuse and bounds are not measured performance gains. The existing toolchain and manual build instructions apply. The changes above address a subset of this integration milestone, not complete engine or game equivalence.

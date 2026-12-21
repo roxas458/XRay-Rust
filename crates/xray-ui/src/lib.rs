@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 use serde::{Serialize,Deserialize};
-use std::{fs,io::Read,path::Path};
+use std::{fs,path::Path};
+use xray_core::bounded_io::{BoundedBytes,read_bounded};
 use xray_game::inventory::InventorySave;
 use xray_script::StorySave;
 #[cfg(feature="gui")]
@@ -86,17 +87,16 @@ impl Save{
     }
     pub fn read(path:&Path)->Result<Self,String>{
         let file=fs::File::open(path).map_err(|e|e.to_string())?;
-        let mut bytes=Vec::new();file.take((MAX_SAVE+1) as u64).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-        if bytes.len()>MAX_SAVE{return Err("save exceeds byte budget".into());}
+        let bytes=read_bounded(file,MAX_SAVE).map_err(|e|format!("save read: {e}"))?;
         let s:Self=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;s.validate()?;Ok(s)
     }
     /// Write to a new file in the same directory, sync it, then replace the named slot.
     /// No original game save file is read or written by this format.
     pub fn write(&self,path:&Path)->Result<(),String>{
         self.validate()?;
-        let bytes=serde_json::to_vec(self).map_err(|e|e.to_string())?;
-        if bytes.len()>MAX_SAVE{return Err("save exceeds byte budget".into());}
-        preferences::write_bytes(path,&bytes)
+        let mut bytes=BoundedBytes::new(MAX_SAVE);
+        serde_json::to_writer(&mut bytes,self).map_err(|e|e.to_string())?;
+        preferences::write_bytes(path,bytes.as_slice())
     }
 }
 #[cfg(test)]
@@ -133,6 +133,27 @@ mod tests{
         let r=Save::read(&path).unwrap();assert_eq!(r.doors,vec![(17,true)]);
         s.time=123.;s.write(&path).unwrap();assert_eq!(Save::read(&path).unwrap().time,123.);
         std::fs::remove_file(path).unwrap();
+    }
+    #[test]fn rejected_snapshot_does_not_replace_valid_slot(){
+        let dir=std::env::temp_dir().join(format!("xray-save-atomic-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let path=dir.join("state.xrsave");
+        let mut s=sample();s.level="fixture".into();s.time=123.;
+        s.write(&path).unwrap();let before=fs::read(&path).unwrap();
+        s.time=f32::NAN;assert!(s.write(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(),before);
+        assert_eq!(Save::read(&path).unwrap().time,123.);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]fn bounded_save_serialization_matches_existing_wire_format(){
+        let mut s=sample();s.level="fixture".into();
+        let expected=serde_json::to_vec(&s).unwrap();
+        let mut bytes=BoundedBytes::new(expected.len());
+        serde_json::to_writer(&mut bytes,&s).unwrap();
+        assert_eq!(bytes.as_slice(),expected.as_slice());
+        let mut too_small=BoundedBytes::new(expected.len()-1);
+        assert!(serde_json::to_writer(&mut too_small,&s).is_err());
+        assert!(too_small.as_slice().len()<expected.len());
     }
     #[test]fn all_eight_slots_roundtrip(){
         let dir=std::env::temp_dir().join(format!("xray-eight-slots-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

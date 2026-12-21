@@ -2,9 +2,10 @@
 use super::{GpuMesh,Vec3};
 use xray_game::inventory::{Inventory,Id,Owner,nearby};
 use xray_script::Story;
+use xray_core::event_queue::{EventQueue,QueueStats};
 
 pub struct ItemMesh{pub id:Id,pub meshes:Vec<usize>,pub position:[f32;3]}
-pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:xray_game::lifecycle::Tracker,npc_events:std::collections::VecDeque<xray_game::lifecycle::Event>,task_elapsed:f32,task_paused:bool}
+pub struct InventoryView{pub(super) inventory:Inventory,visuals:Vec<ItemMesh>,pub(super) story:Story,pub(super) campaign:xray_script::campaign::Runtime,last:Option<Id>,lua_program:Option<xray_script::lua::persistent::Program>,lua_vm:Option<xray_script::lua::persistent::SessionVm>,lua_attempted:bool,lua_update:Option<String>,lua_elapsed:f32,npc_callback:Option<String>,npc_state:xray_game::lifecycle::Tracker,npc_events:EventQueue<xray_game::lifecycle::Event>,task_elapsed:f32,task_paused:bool}
 /// Sendable startup state; Lua VM and event trackers are created on the
 /// window thread. Only use this conversion before any gameplay ticks.
 pub struct PreparedInventory{
@@ -23,13 +24,14 @@ impl InventoryView{
         if self.lua_attempted||self.lua_vm.is_some(){return Err("cannot transfer active Lua session".into());}
         Ok(PreparedInventory{inventory:self.inventory,visuals:self.visuals,story:self.story,campaign:self.campaign,lua_program:self.lua_program,lua_update:self.lua_update,npc_callback:self.npc_callback})
     }
-    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:Default::default(),task_elapsed:0.,task_paused:false}}
+    pub fn new(inventory:Inventory,visuals:Vec<ItemMesh>)->Self{Self{inventory,visuals,story:Story::default(),campaign:Default::default(),last:None,lua_program:None,lua_vm:None,lua_attempted:false,lua_update:None,lua_elapsed:0.,npc_callback:None,npc_state:Default::default(),npc_events:EventQueue::new(xray_game::lifecycle::MAX_PENDING),task_elapsed:0.,task_paused:false}}
     pub fn validate_object_catalog(&self,catalog:&mut xray_game::objects::Catalog)->Result<(),String>{catalog.register_supplies(&self.inventory)?;catalog.validate_inventory(&self.inventory)}
     pub fn set_campaign(&mut self,mut campaign:xray_script::campaign::Runtime){campaign.validate_task_plans();let skipped=campaign.npc_dialogues.prune_invalid();if skipped>0{eprintln!("XRAY_DIALOGUE_SKIP: invalid_graphs={skipped}");}self.story.install_info_disables(campaign.info_disables.clone());self.campaign=campaign;}
     pub fn set_lua_program(&mut self,program:xray_script::lua::persistent::Program){self.lua_program=Some(program);self.reset_lua();}
     pub fn set_lua_update(&mut self,path:String){self.lua_update=Some(path);}
     pub fn set_npc_callback(&mut self,path:String){self.npc_callback=Some(path);}
-    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;self.npc_state.clear();self.npc_events.clear();self.task_elapsed=0.;self.task_paused=false;}
+    pub(super) fn reset_lua(&mut self){self.lua_vm=None;self.lua_attempted=false;self.lua_elapsed=0.;self.npc_state.clear();self.npc_events.reset();self.task_elapsed=0.;self.task_paused=false;}
+    pub(super) fn event_queue_stats(&self)->QueueStats{self.npc_events.stats()}
     pub(super) fn gate_candidate(&self,gate:&xray_script::dialogue::Gate)->bool{
         gate.permits_callbacks(&self.story,|path|self.lua_vm.as_ref().is_some_and(|v|v.has_callback(path)))
     }
@@ -83,7 +85,7 @@ impl InventoryView{
                 let elapsed=std::mem::take(&mut self.lua_elapsed);
                 let npcs=sim.map(xray_script::lua::snapshot).unwrap_or_default();
                 if let Err(e)=vm.update(path,&mut self.story,&self.campaign,&npcs,feet,elapsed){
-                    eprintln!("XRAY_LUA_UPDATE_STOP: {e}");self.lua_vm=None;
+                    eprintln!("XRAY_LUA_UPDATE_STOP: {e}");self.lua_vm=None;self.npc_events.clear();
                 }
             }
         }
@@ -99,6 +101,12 @@ impl InventoryView{
         if let Some(sim)=sim{
             match self.npc_state.observe(sim.lifecycle_observations()){
                 Ok(events)=>{
+                    // A snapshot's transition batch is admitted as a whole,
+                    // or the script consumer stops. Native projection continues.
+                    if self.npc_callback.is_some()&&self.lua_vm.is_some()&&!self.npc_events.try_extend(&events){
+                        eprintln!("XRAY_NPC_CALLBACK_STOP: lifecycle queue overflow; pending={}; batch={}",self.npc_events.len(),events.len());
+                        self.npc_events.clear();self.lua_vm=None;
+                    }
                     for e in events{
                         // Simulation owns the live NPC roster. Retire the server
                         // binding only after its actual unregister edge.
@@ -110,13 +118,6 @@ impl InventoryView{
                             }else{eprintln!("XRAY_SERVER_UNREGISTER_BLOCKED: npc={}",e.id);}
                         }
                         if let Err(err)=self.story.signal(&format!("npc_{}:{}",e.kind.as_str(),e.id)){eprintln!("XRAY_NPC_EVENT_SKIP: {err}");}
-                        if self.npc_callback.is_some()&&self.lua_vm.is_some(){
-                            if self.npc_events.len()>=xray_game::lifecycle::MAX_PENDING{
-                                // Never silently drop a lifecycle transition and continue
-                                // executing a script with an inconsistent object history.
-                                eprintln!("XRAY_NPC_CALLBACK_STOP: lifecycle queue overflow");self.npc_events.clear();self.lua_vm=None;
-                            }else{self.npc_events.push_back(e);}
-                        }
                     }
                 },
                 Err(e)=>{eprintln!("XRAY_LIFECYCLE_REJECT: {e}");self.npc_events.clear();self.lua_vm=None;},
@@ -125,7 +126,7 @@ impl InventoryView{
                 if !self.npc_events.is_empty(){
                     let npcs=xray_script::lua::snapshot(sim);
                     for _ in 0..8{
-                        let Some(event)=self.npc_events.pop_front()else{break;};
+                        let Some(event)=self.npc_events.pop()else{break;};
                         if let Err(e)=vm.npc_event(path,&mut self.story,&self.campaign,&npcs,feet,event.id,event.kind.as_str()){
                             eprintln!("XRAY_NPC_CALLBACK_STOP: {e}");self.npc_events.clear();self.lua_vm=None;break;
                         }

@@ -25,7 +25,7 @@ XRay-Rust is a standalone engine project that recreates the architecture and beh
 
 The engine has a native experimental game-session startup path: load the original main-menu resources first, select a new game or a saved session, then initialize the world, collision, player, environment and supported gameplay systems. The current development milestone reconstructs the original Call of Pripyat main menu, inventory, HUD, PDA and dialogue windows using mounted XML, DDS textures and other retail resources.
 
-> **Development status — 0.99.0 (unvalidated):** Shared weighted LRU for resource payloads, UI texture handles and decoded texture CPU caching; cancellable background texture preparation and overflow-safe entity activation. 20 new synthetic regression tests authored. No compilation, test execution or performance validation yet. [Audit](docs/integration-0990.md).
+> **Development status — 0.99.0 (unvalidated):** Shared weighted resource caches and cancellable texture preparation; follow-up lifecycle integration with reusable observation buffers, bounded event queues, unified pose/motion handoff and bounded save/preferences I/O. 23 additional synthetic regression tests authored in this follow-up. Compilation, test execution and performance validation remain pending. [Audit](docs/integration-0990.md).
 
 ## Features
 

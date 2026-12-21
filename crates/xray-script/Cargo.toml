@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+xray-core = { path = "../xray-core" }
 mlua = { version = "=0.9.9", features = ["luajit", "vendored"] }
 xray-alife = { path = "../xray-alife" }
 xray-game = { path = "../xray-game" }

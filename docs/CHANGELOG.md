@@ -4,6 +4,10 @@
 
 - Unify independently bounded resource, UI and decoded-texture CPU caches on a common ordered-index LRU with byte and entry limits, deterministic eviction, explicit invalidation and diagnostics. Close texture preparation channels on shutdown and GPU memory failure without blocking the render thread; reject overflowing entity-distance calculations. Author 20 new synthetic tests and revise cache/worker tests. Existing dependency versions, data formats and saves unchanged; manual validation pending. [Audit and build gates](integration-0990.md).
 
+### Follow-up: Engine Object Lifecycle & Subsystem Integration
+
+- Reuse bounded lifecycle snapshot buffers and merge ordered transitions; use a common bounded event FIFO for script consumers with all-or-none capacity admission and reset diagnostics. Pair presentation pose with motion metadata and reset old timing/input on successful restore. Share bounded reads, serialization and staged replacement across save, preferences and VFS paths. Author 23 additional synthetic regression tests. Save format and external dependencies unchanged; compile/test/benchmark pending. [Integration audit](integration-0990.md).
+
 ## 0.98.0 — Advanced Character Controller & Physics Architecture
 
 - Add validated generic character-controller tuning, collision-resolved horizontal velocity, fixed-step pose history, support-query reuse keyed by collision-world identity/revision, and a shared camera/body presentation pose. Character animation samples measured physics speed rather than frame-to-frame graphics displacement. Author 28 new synthetic regression tests and revise one animation test. Existing dependency versions and save payload format retained. No build, test execution or performance measurement. [Notes](controller-0980.md).

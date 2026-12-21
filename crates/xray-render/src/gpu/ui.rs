@@ -123,7 +123,9 @@ impl GameUi{
         if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());
-        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.reset_session_ui();self.notices.clear();self.capture_slot=None;self.task_states=s.inventory.as_ref().map(|i|i.story.tasks().map(|(key,state)|(key.to_owned(),state)).collect()).unwrap_or_default();self.panels.screen=xray_ui::panels::Screen::Game;Ok(())
+        self.current=None;self.active_dialog=None;self.speaker=None;self.dialogue_history.clear();self.finished=false;self.panels.reset_session_ui();self.notices.clear();self.capture_slot=None;self.task_states=s.inventory.as_ref().map(|i|i.story.tasks().map(|(key,state)|(key.to_owned(),state)).collect()).unwrap_or_default();self.panels.screen=xray_ui::panels::Screen::Game;
+        // A restored session starts with fresh presentation clocks and no old input edges.
+        s.suspend_simulation();Ok(())
     }
     fn start_dialogue(&mut self,s:&mut State)->Result<(),String>{
         let (speaker,first)=self.dialogue_candidate(s).ok_or("no available authored dialogue with nearby NPC")?;

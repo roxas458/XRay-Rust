@@ -1,7 +1,8 @@
 //! Explicit event bridge for trusted, application-provided Lua handlers.
 //! No XML-driven execution, mutable game references or filesystem access.
 use mlua::{Lua,RegistryKey,Function,HookTriggers,ChunkMode,Value};
-use std::{cell::Cell,rc::Rc,collections::VecDeque};
+use std::{cell::Cell,rc::Rc};
+use xray_core::event_queue::{EventQueue as BoundedQueue,QueueStats};
 #[derive(Clone,Debug,PartialEq)]
 pub enum UiValue{None,Bool(bool),Number(f32),Index(Option<u32>),Text(String),Key(u64)}
 #[derive(Clone,Debug,PartialEq)]
@@ -19,11 +20,13 @@ impl UiEvent{
 }
 /// Bounded FIFO. Only adjacent compatible changes to the same widget are
 /// coalesced; activation events form ordering boundaries.
-pub struct EventQueue{events:VecDeque<UiEvent>,limit:usize}
+pub struct EventQueue{events:BoundedQueue<UiEvent>}
 impl EventQueue{
-    pub fn new(limit:usize)->Self{Self{events:VecDeque::new(),limit:limit.clamp(1,128)}}
+    pub fn new(limit:usize)->Self{Self{events:BoundedQueue::new(limit.clamp(1,128))}}
     pub fn len(&self)->usize{self.events.len()}
     pub fn is_empty(&self)->bool{self.events.is_empty()}
+    pub fn stats(&self)->QueueStats{self.events.stats()}
+    pub fn reset(&mut self){self.events.reset();}
     pub fn push(&mut self,event:UiEvent)->Result<(),String>{
         event.validate()?;
         let merge=self.events.back().is_some_and(|last|match (last,&event){
@@ -32,10 +35,9 @@ impl EventQueue{
             _=>false,
         });
         if merge{if let Some(last)=self.events.back_mut(){*last=event;}return Ok(());}
-        if self.events.len()>=self.limit{return Err("UI event queue full".into());}
-        self.events.push_back(event);Ok(())
+        self.events.try_push(event).map_err(|_|"UI event queue full".into())
     }
-    pub fn pop(&mut self)->Option<UiEvent>{self.events.pop_front()}
+    pub fn pop(&mut self)->Option<UiEvent>{self.events.pop()}
     /// Host-defined frame budget, capped at 16 handler invocations per call.
     /// Errors are reported with the original event, not silently discarded.
     pub fn dispatch(&mut self,handler:&Handler,budget:usize)->Vec<(UiEvent,Result<bool,String>)>{
@@ -134,4 +136,19 @@ mod queue_tests{
         assert_eq!(q.dispatch(&h,1)[0].1,Ok(true));assert_eq!(q.len(),1);
         assert_eq!(q.dispatch(&h,1)[0].1,Ok(true));assert!(q.is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ui_queue_reset_discards_old_session_work(){
+    let mut q=EventQueue::new(1);
+    q.push(UiEvent::Activated{name:"old".into()}).unwrap();
+    assert!(q.push(UiEvent::Activated{name:"overflow".into()}).is_err());
+    assert_eq!(q.stats().rejected,1);
+    q.reset();
+    assert_eq!(q.stats(),QueueStats::default());
+    q.push(UiEvent::Activated{name:"new".into()}).unwrap();
+    let handler=Handler::new("local event=...; return event.id=='new'").unwrap();
+    assert_eq!(q.dispatch(&handler,16)[0].1,Ok(true));
+    assert_eq!(q.stats().delivered,1);
 }

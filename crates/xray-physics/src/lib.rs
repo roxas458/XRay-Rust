@@ -10,6 +10,8 @@ pub const DT:f32=1.0/PHYSICS_HZ as f32;
 const RADIUS:f32=0.28;
 const STAND:f32=1.78;
 const CROUCH:f32=1.15;
+const CROUCH_EYE:f32=1.02;
+const STAND_EYE:f32=1.62;
 const GAP:f32=0.025;
 const NPC_TAG:u128=0x5852524e5043;
 const PLAYER_TAG:u128=0x585252504c52;
@@ -18,7 +20,7 @@ mod support;
 pub mod controller;
 pub mod material;
 pub use npc::NpcContact;
-pub use controller::{CharacterPose,ControllerConfig,MotionSample};
+pub use controller::{CharacterPose,ControllerConfig,MotionSample,PresentationSample};
 pub use support::{GroundSupport,SupportQueryStats};
 use controller::{PlanarMotion,PoseHistory,MAX_TICK_TRAVEL};
 use support::SupportCache;
@@ -241,7 +243,7 @@ impl Player{
     pub fn motion_sample(&self)->MotionSample{
         MotionSample{velocity:self.actual_velocity,grounded:self.grounded,crouched:self.crouched,epoch:self.motion_epoch}
     }
-    pub fn pose(&self)->CharacterPose{CharacterPose{feet:self.feet,eye_height:if self.crouched{1.02}else{1.62}}}
+    pub fn pose(&self)->CharacterPose{CharacterPose{feet:self.feet,eye_height:if self.crouched{CROUCH_EYE}else{STAND_EYE}}}
     pub fn support_stats(&self)->SupportQueryStats{self.support.stats()}
     fn cached_ground_material(&mut self,world:&CollisionWorld)->Option<u16>{
         if world.face_materials.is_empty(){return None;}
@@ -309,6 +311,7 @@ impl Session{
     pub fn reset(&mut self){
         self.player.reset();self.clock.reset();self.pending_jump=false;
         self.snap_presentation();self.world.clear_character_registry();
+        self.world.sync_player(self.player.feet,self.player.crouched);
     }
     /// A pause or focus loss discards unconsumed fractional time and input
     /// edges without touching the simulated world or already completed steps.
@@ -323,21 +326,46 @@ impl Session{
     }
     fn reconcile_external_pose(&mut self){
         let current=self.player.pose();
-        if current!=self.presentation.current()||self.player.motion_epoch!=self.presentation_epoch{
+        if !current.valid(){
+            // Reject invalid public pose edits at the boundary, even when
+            // no fixed step is due. Recover using the existing reset policy.
+            let fallback=self.presentation.current();
+            self.player.reset();
+            // The public Player can itself be replaced by a caller. If its
+            // stored origin is invalid too, retain the last valid history pose.
+            if !self.player.pose().valid(){
+                self.player.feet=fallback.feet;self.player.spawn=fallback.feet;
+                self.player.crouched=fallback.eye_height==CROUCH_EYE;
+            }
+            self.snap_presentation();self.clock.discard_pending();self.pending_jump=false;
+            self.world.sync_player(self.player.feet,self.player.crouched);
+        }else if current!=self.presentation.current()||self.player.motion_epoch!=self.presentation_epoch{
             // A direct reset already cleared velocity. External writes to
             // the public feet/stance fields must also clear old kinematics.
             if self.player.motion_epoch==self.presentation_epoch{self.player.reset_kinematics();}
             self.snap_presentation();self.clock.discard_pending();self.pending_jump=false;
+            self.world.sync_player(self.player.feet,self.player.crouched);
         }
     }
     pub fn timing_stats(&self)->StepClockStats{self.clock.stats()}
     /// Visual position is one fixed tick behind at most. Direct edits of
     /// the public authoritative pose never get blended across the world.
-    pub fn presentation_pose(&self)->CharacterPose{
+    pub fn presentation_pose(&self)->CharacterPose{self.presentation_sample().pose}
+    /// Fetch pose and motion together, including between a public pose edit
+    /// and the next physics step. The predicted discontinuity epoch matches
+    /// reconciliation so animation resets at most once for that boundary.
+    pub fn presentation_sample(&self)->PresentationSample{
         let current=self.player.pose();
-        if current.valid()&&(current!=self.presentation.current()||self.player.motion_epoch!=self.presentation_epoch){current}
-        else if !current.valid(){self.presentation.current()}
-        else{self.presentation.sample(self.clock.stats().interpolation)}
+        let motion=self.player.motion_sample();
+        if !current.valid(){
+            let pose=self.presentation.current();
+            return PresentationSample{pose,motion:MotionSample{epoch:motion.epoch.wrapping_add(1),crouched:pose.eye_height==CROUCH_EYE,..Default::default()}};
+        }
+        if current!=self.presentation.current()||motion.epoch!=self.presentation_epoch{
+            let epoch=if motion.epoch==self.presentation_epoch{motion.epoch.wrapping_add(1)}else{motion.epoch};
+            return PresentationSample{pose:current,motion:MotionSample{epoch,crouched:motion.crouched,..Default::default()}};
+        }
+        PresentationSample{pose:self.presentation.sample(self.clock.stats().interpolation),motion}
     }
     /// Share a local support query with the physics controller.
     pub fn ground_material(&mut self)->Option<u16>{
@@ -480,15 +508,10 @@ mod object_tests{
 
 impl Session{
     pub fn validate_restore(&self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
-        let mut vitals=self.player.vitals;vitals.restore(health,stamina)?;
-        if self.world.below_world(feet)||!self.world.clear_static(feet,STAND){return Err("saved standing position is obstructed or invalid".into());}
-        Ok(())
+        self.validate_pose(feet,health,stamina,false)
     }
     pub fn restore(&mut self,feet:[f32;3],health:f32,stamina:f32)->Result<(),String>{
-        self.validate_restore(feet,health,stamina)?;
-        self.player.feet=feet;self.player.vitals.restore(health,stamina)?;self.player.crouched=false;self.player.reset_kinematics();
-        self.snap_presentation();
-        self.clock.reset();self.pending_jump=false;self.world.sync_player(feet,false);Ok(())
+        self.restore_pose(feet,health,stamina,false)
     }
 }
 
@@ -688,6 +711,52 @@ mod controller_integration_tests{
         s.suspend_timing();
         assert_eq!(s.presentation_pose(),s.player.pose());
         assert_eq!(s.player.motion_sample().velocity,[0.;3]);
+    }
+    #[test]fn presentation_handoff_zeroes_motion_before_external_edit_is_reconciled(){
+        let mut s=settled();s.advance_precise(1./60.,walk());
+        let old=s.presentation_sample();assert!(old.motion.horizontal_speed()>0.);
+        s.player.feet[0]+=2.;
+        let pending=s.presentation_sample();
+        assert_eq!(pending.pose,s.player.pose());assert_eq!(pending.motion.velocity,[0.;3]);
+        assert_ne!(pending.motion.epoch,old.motion.epoch);
+        s.advance_precise(0.,Input::default());
+        let reconciled=s.presentation_sample();
+        assert_eq!(pending,reconciled);
+    }
+    #[test]fn invalid_public_pose_recovers_even_while_paused(){
+        let mut s=settled();s.advance_precise(1./60.,walk());
+        let previous=s.presentation_sample().motion.epoch;
+        s.player.feet[0]=f32::NAN;
+        let pending=s.presentation_sample();
+        assert!(pending.pose.valid());assert_eq!(pending.motion.velocity,[0.;3]);
+        assert_ne!(pending.motion.epoch,previous);
+        s.suspend_timing();
+        let restored=s.presentation_sample();assert!(s.player.pose().valid());
+        assert_eq!(restored.pose,s.player.pose());assert_eq!(restored.motion.epoch,pending.motion.epoch);
+        assert_eq!(restored.motion.velocity,[0.;3]);
+        s.suspend_timing();assert_eq!(s.presentation_sample(),restored);
+    }
+    #[test]fn invalid_replacement_player_origin_falls_back_to_last_valid_pose(){
+        let mut s=settled();let previous=s.presentation.current();
+        s.player=Player::new([f32::NAN,0.,0.]);
+        s.suspend_timing();
+        assert_eq!(s.player.pose(),previous);
+        assert!(s.player.pose().valid());
+        s.suspend_timing();assert_eq!(s.player.pose(),previous);
+    }
+    #[test]fn legacy_and_explicit_standing_restore_use_same_boundary(){
+        let mut a=settled();let mut b=settled();let feet=a.player.feet;
+        a.advance_precise(1./60.,walk());b.advance_precise(1./60.,walk());
+        a.restore(feet,0.8,0.7).unwrap();b.restore_pose(feet,0.8,0.7,false).unwrap();
+        assert_eq!(a.presentation_sample(),b.presentation_sample());
+        assert_eq!(a.timing_stats(),b.timing_stats());
+        assert_eq!(a.player.vitals.stamina(),b.player.vitals.stamina());
+    }
+    #[test]fn rejected_restore_retains_presentation_and_clock(){
+        let mut s=settled();s.advance_precise(1./60.,walk());
+        let before=s.presentation_sample();let stats=s.timing_stats();
+        assert!(s.restore_pose([f32::NAN,0.,0.],1.,1.,false).is_err());
+        assert_eq!(s.presentation_sample(),before);assert_eq!(s.timing_stats(),stats);
     }
     #[test]fn blocked_motion_reports_resolved_speed_not_input_speed(){
         let mut s=settled();

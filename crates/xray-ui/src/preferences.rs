@@ -1,7 +1,9 @@
 //! Independent, bounded user preferences; no changes to retail user.ltx.
 use crate::Settings;
 use serde::{Serialize,Deserialize};
-use std::{path::{Path,PathBuf},io::{Read,Write}};
+use std::path::{Path,PathBuf};
+use xray_core::bounded_io::{BoundedBytes,read_bounded,replace_file};
+const MAX_PREFERENCES:usize=16384;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize,Default)]
 pub enum Renderer{#[default] Forward,Deferred,Hdr}
 impl Renderer{
@@ -37,18 +39,18 @@ impl Graphics{
 pub struct Preferences{pub settings:Settings,pub graphics:Graphics}
 pub fn path(base:&Path)->PathBuf{base.with_extension("xrsettings.json")}
 pub fn read(base:&Path)->Result<Preferences,String>{
-    let mut bytes=Vec::new();std::fs::File::open(path(base)).map_err(|e|e.to_string())?.take(16385).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.len()>16384{return Err("settings exceed byte budget".into());}
+    let file=std::fs::File::open(path(base)).map_err(|e|e.to_string())?;
+    let bytes=read_bounded(file,MAX_PREFERENCES).map_err(|e|e.to_string())?;
     let p:Preferences=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;p.settings.validate()?;Ok(p)
 }
-pub fn write(base:&Path,p:&Preferences)->Result<(),String>{p.settings.validate()?;write_bytes(&path(base),&serde_json::to_vec_pretty(p).map_err(|e|e.to_string())?)}
+pub fn write(base:&Path,p:&Preferences)->Result<(),String>{
+    p.settings.validate()?;
+    let mut bytes=BoundedBytes::new(MAX_PREFERENCES);
+    serde_json::to_writer_pretty(&mut bytes,p).map_err(|e|e.to_string())?;
+    write_bytes(&path(base),bytes.as_slice())
+}
 pub(crate) fn write_bytes(path:&Path,bytes:&[u8])->Result<(),String>{
-    static SEQUENCE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
-    let id=SEQUENCE.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-    let mut tmp=path.as_os_str().to_os_string();tmp.push(format!(".tmp-{}-{id}",std::process::id()));let tmp=PathBuf::from(tmp);
-    let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e|e.to_string())?;
-    let result=(||{f.write_all(bytes)?;f.sync_all()?;drop(f);std::fs::rename(&tmp,path)})();
-    if result.is_err(){let _=std::fs::remove_file(&tmp);}result.map_err(|e|e.to_string())
+    replace_file(path,bytes).map_err(|e|e.to_string())
 }
 #[cfg(test)]
 mod tests{

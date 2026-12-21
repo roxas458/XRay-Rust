@@ -458,11 +458,11 @@ impl State {
         let dt=self.visual_clock.sample(Instant::now(),simulation_active).as_secs_f32();
         // Both camera and visible/shadow body use the same presentation pose.
         // Game logic, collisions and saved positions keep the current fixed pose.
-        let presentation=self.player.as_ref().map(|p|(p.presentation_pose(),p.player.motion_sample()));
-        if let (Some((pose,motion)),Some(v))=(presentation,self.live.as_mut().and_then(|l|l.player_visual.as_mut())){
-            v.update(dt,pose.feet,motion,self.yaw,self.third_person,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref());
+        let presentation=self.player.as_ref().map(Session::presentation_sample);
+        if let (Some(sample),Some(v))=(presentation,self.live.as_mut().and_then(|l|l.player_visual.as_mut())){
+            v.update(dt,sample.pose.feet,sample.motion,self.yaw,self.third_person,&mut self.meshes,&self.queue,&self.device,self.skinning.as_ref());
         }
-        let presentation_eye=presentation.map_or(self.eye,|(pose,_)|Vec3::from_array(pose.eye()));
+        let presentation_eye=presentation.map_or(self.eye,|sample|Vec3::from_array(sample.pose.eye()));
         let dir=Vec3::new(self.yaw.sin()*self.pitch.cos(),self.pitch.sin(),self.yaw.cos()*self.pitch.cos());
         let aspect=self.config.width as f32/self.config.height as f32;
         let eye=self.center+dir*self.radius*self.zoom/aspect.min(1.0);
@@ -849,6 +849,10 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                                         println!("XRAY_FIXED_CLOCK: batches={}; steps={}; discarded_ms={:.3}; phase={:.6}",timing.batches,timing.total_steps,timing.dropped_seconds*1000.,timing.interpolation);
                                         let motion=session.player.motion_sample();let support=session.player.support_stats();
                                         println!("XRAY_CHARACTER_MOTION: horizontal_speed={:.3}; vertical_speed={:.3}; grounded={}; support_rays={}; support_cache_hits={}; presentation_offset={:.6}",motion.horizontal_speed(),motion.velocity[1],motion.grounded,support.rays,support.cache_hits,Vec3::from_array(session.presentation_pose().feet).distance(Vec3::from_array(session.player.feet)));
+                                    }
+                                    if let Some(inventory)=state.inventory.as_ref(){
+                                        let events=inventory.event_queue_stats();
+                                        println!("XRAY_LIFECYCLE_QUEUE: pending={}; high_water={}; accepted={}; dequeued={}; rejected={}; discarded={}",events.pending,events.high_water,events.accepted,events.delivered,events.rejected,events.discarded);
                                     }
                                     println!("XRAY_CULL: draw_calls={visible}; excluded_triangles_cull_and_lod={}; cpu_draw_present_ms={:.2}",state.perf_cull.0,state.perf_cull.1);
                                     let (opaque,transparent,ranges)=state.draw_list.counts();

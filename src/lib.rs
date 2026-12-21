@@ -60,3 +60,39 @@ mod shared_resource_contract {
         assert_eq!(&*hot,&[255;16]);
     }
 }
+
+#[cfg(test)]
+mod lifecycle_integration {
+    use super::*;
+    use xray_core::event_queue::EventQueue;
+    use game::lifecycle::{Observation,Tracker,EventKind};
+    use script::ui_events::{EventQueue as LuaQueue,UiEvent,Handler};
+
+    fn observed(id:u32,online:bool)->Observation{
+        Observation{id,online,job_arrived:false,scheme:None}
+    }
+
+    #[test]
+    fn snapshot_batch_backpressure_and_reset_are_consistent(){
+        let mut tracker=Tracker::default();
+        let mut queue=EventQueue::new(3);
+        assert!(queue.try_extend(&tracker.observe([observed(1,true)]).unwrap()));
+        let next=tracker.observe([observed(2,true)]).unwrap();
+        assert_eq!(next.len(),4);
+        assert!(!queue.try_extend(&next));
+        assert_eq!(queue.len(),2);
+        assert_eq!(queue.stats().rejected,4);
+        assert_eq!(queue.pop().unwrap().kind,EventKind::Registered);
+        assert_eq!(queue.pop().unwrap().kind,EventKind::Online);
+        // Recreate the transient consumer at an explicit session boundary.
+        tracker.clear();queue.reset();
+        assert!(queue.try_extend(&tracker.observe([observed(7,false)]).unwrap()));
+        let event=queue.pop().unwrap();assert_eq!(event.id,7);
+        let mut bridge=LuaQueue::new(2);
+        bridge.push(UiEvent::Activated{name:event.kind.as_str().into()}).unwrap();
+        let handler=Handler::new("local event=...; return event.kind=='activated' and event.id=='registered'").unwrap();
+        assert_eq!(bridge.dispatch(&handler,1)[0].1,Ok(true));
+        assert_eq!(queue.stats().delivered,1);
+        assert!(queue.is_empty());
+    }
+}

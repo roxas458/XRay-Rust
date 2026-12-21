@@ -150,6 +150,15 @@ impl CharacterPose {
     }
 }
 
+/// Consistent read-only handoff to presentation consumers. The pose may be
+/// interpolated, while motion is the latest resolved physics tick. On a
+/// discontinuity it is explicitly zeroed rather than reusing stale velocity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PresentationSample {
+    pub pose: CharacterPose,
+    pub motion: MotionSample,
+}
+
 /// Two consecutive fixed-step poses, bounded to one tick of interpolation.
 /// An external teleport/restore must snap history rather than blend through
 /// the intervening world.

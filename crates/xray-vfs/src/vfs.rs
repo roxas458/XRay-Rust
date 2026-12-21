@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
+use std::{fs::{self, File}, path::{Path, PathBuf}};
 
 pub const DEFAULT_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -41,11 +41,8 @@ impl Vfs {
             return Err("not a regular file".into());
         }
         let f = File::open(target).map_err(|e| e.to_string())?;
-        let limit = max_bytes.min(DEFAULT_LIMIT);
-        let mut bytes = Vec::new();
-        f.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.len() > limit { return Err("resource exceeds size limit".into()); }
-        Ok(bytes)
+        xray_core::bounded_io::read_bounded(f,max_bytes.min(DEFAULT_LIMIT))
+            .map_err(|e| format!("resource read: {e}"))
     }
 }
 #[cfg(test)]
