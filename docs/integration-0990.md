@@ -59,3 +59,19 @@ Before distributing Windows x64:
 ### Validation limits
 
 No new third-party dependencies, copied upstream implementations, game content or original runtime DLLs. No Cargo build, compilation, test execution, Windows artifact, or GPU/CPU/RAM/VRAM benchmarks were performed. The source-level reuse and bounds are not measured performance gains. The existing toolchain and manual build instructions apply. The changes above address a subset of this integration milestone, not complete engine or game equivalence.
+
+## Follow-up within 0.99.0 — Engine Runtime Stabilization & Native Subsystem Validation
+
+Baseline: `dfaca89cf362473968dcc42d9e9f6399549d1212`. Scope: independent engine infrastructure, not game-content reconstruction. Keep the module reference map and current Rust runtime dependencies.
+
+### Runtime changes
+
+- `xray-core::background::Task` separates latest progress (one UTF-8-bounded label, monotonic validated fraction) from exactly one terminal result. The deferred session loader uses it rather than an unbounded progress channel. Owner drop requests cancellation without joining a worker; pending completion is discarded. CPU preparation callbacks propagate cancellation between stages, including material-batch error handling. Neither blocking resource reads nor GPU initialization can be interrupted mid-operation.
+- Lua binder reconciliation releases dropped registry keys with the pinned mlua API. Callback failure clears native binder ownership and pending attachment references and disables writes. No additional scripted lifecycle callbacks run on this failure path. This does not roll back earlier successful callbacks or arbitrary Lua-owned references.
+- Runtime restore prepares validated timer values and zone membership before native scene mutation, and applies that plan without a second fallible timer/zone check. Format 2 is unchanged. The overall multi-subsystem save restore is not yet a fully atomic transaction.
+- Successful animation restore resets the presentation stamp and upload clock and hides old actor/NPC meshes and shadows until new simulation samples are rendered. A brief visibility delay before the next animation update is expected; no extra GPU allocation is required.
+- Ten new synthetic regression tests cover coalesced progress and terminal delivery, invalid progress, cancellation and drop, worker failure, Lua reference reclamation and failure cleanup, transactional preparation of timer/zone restore state, and player visual invalidation.
+
+### Remaining manual validation
+
+Use the existing Windows x64 validation workflow with its manual trigger. First check workspace/all-feature compilation and run tests; then test window exit during preparation, repeated startup and resource release, callback errors with synthetic scripts, save round-trips and restored animation/shadow state. Measure CPU, RAM and VRAM before drawing performance conclusions. No automatic workflow dispatch, build, test execution, game-content validation or measured benchmark was performed. No new dependencies, original runtime DLLs or copied upstream implementations.

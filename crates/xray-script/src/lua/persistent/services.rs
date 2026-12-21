@@ -64,7 +64,7 @@ impl SessionVm{
         })();
         // Native context is read-only. Lua local mutations are not reversible;
         // use deterministic adapters and recompute terms at confirmation.
-        if result.is_err(){self.failed=true;}
+        if result.is_err(){self.disable();}
         result
     }
 }

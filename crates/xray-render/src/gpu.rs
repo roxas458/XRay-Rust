@@ -635,10 +635,9 @@ pub struct PreparedSession{
     pub inventory:inventory::PreparedInventory,pub environment:environment::PreparedEnvironment,pub config:ui::UiConfig,
 }
 pub struct DeferredLoader{
-    pub prepare:Arc<dyn Fn(u8,&mut dyn FnMut(f32,&str))->Result<PreparedSession,String>+Send+Sync>,
+    pub prepare:Arc<dyn Fn(u8,&mut dyn FnMut(f32,&str)->Result<(),String>)->Result<PreparedSession,String>+Send+Sync>,
 }
-enum LoadMessage{Progress(f32,String),Ready(Result<PreparedSession,String>)}
-struct PendingLoad{request:ui::StartRequest,receiver:std::sync::mpsc::Receiver<LoadMessage>}
+struct PendingLoad{request:ui::StartRequest,worker:xray_core::background::Task<PreparedSession>}
 #[cfg(test)]
 #[test]fn prepared_session_can_cross_worker_boundary(){
     fn assert_send<T:Send>(){}
@@ -680,37 +679,31 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
                         if let Some(request)=state.ui.as_mut().and_then(|u|u.take_start()){
                             if let Some(loader)=deferred.as_ref(){
                                 let prepare=Arc::clone(&loader.prepare);let difficulty=request.difficulty;
-                                let (tx,receiver)=std::sync::mpsc::channel();
-                                match std::thread::Builder::new().name("xray-session-loader".into()).stack_size(32*1024*1024).spawn(move||{
+                                match xray_core::background::Task::spawn("xray-session-loader",32*1024*1024,move |reporter|{
                                     let started=Instant::now();let mut last=started;let mut previous=String::from("startup");
                                     let result=prepare(difficulty,&mut |fraction,label|{
+                                        reporter.publish(fraction,label)?;
                                         let now=Instant::now();
                                         println!("XRAY_LOAD_STAGE: previous={previous}; stage_ms={}; total_ms={}; next={label}",now.duration_since(last).as_millis(),now.duration_since(started).as_millis());
                                         last=now;previous=label.to_owned();
-                                        let _=tx.send(LoadMessage::Progress(fraction,label.to_owned()));
+                                        Ok(())
                                     });
                                     println!("XRAY_LOAD_CPU: success={}; last_stage={previous}; stage_ms={}; total_ms={}",result.is_ok(),last.elapsed().as_millis(),started.elapsed().as_millis());
-                                    let _=tx.send(LoadMessage::Ready(result));
+                                    result
                                 }){
-                                    Ok(_)=>{pending=Some(PendingLoad{request,receiver});}
+                                    Ok(worker)=>{pending=Some(PendingLoad{request,worker});}
                                     Err(e)=>{if let Some(u)=state.ui.as_mut(){u.fail_start(e.to_string());}}
                                 }
                             }else if let Some(u)=state.ui.as_mut(){u.fail_start("session loader unavailable".into());}
                         }
                     }
                     let mut ready=None;
-                    if let Some(work)=pending.as_ref(){
-                        for _ in 0..32{
-                            match work.receiver.try_recv(){
-                                Ok(LoadMessage::Progress(fraction,label))=>{
-                                    println!("XRAY_LOADING: {:.0}%; {label}",fraction*100.);
-                                    if let Some(u)=state.ui.as_mut(){u.set_loading(fraction,&label);}
-                                },
-                                Ok(LoadMessage::Ready(result))=>{ready=Some(result);break;}
-                                Err(std::sync::mpsc::TryRecvError::Empty)=>break,
-                                Err(std::sync::mpsc::TryRecvError::Disconnected)=>{ready=Some(Err("session loader worker stopped".into()));break;}
-                            }
+                    if let Some(work)=pending.as_mut(){
+                        if let Some(progress)=work.worker.take_progress(){
+                            println!("XRAY_LOADING: {:.0}%; {}",progress.fraction*100.,progress.label);
+                            if let Some(u)=state.ui.as_mut(){u.set_loading(progress.fraction,&progress.label);}
                         }
+                        ready=work.worker.poll();
                     }
                     if let Some(prepared)=ready{
                         let request=pending.take().expect("pending session").request;
@@ -776,7 +769,7 @@ fn run_mode_inner(scene:Scene,free:bool,player:Option<Session>,animation:Option<
             if window_id!=window.id(){return;}
             if let Some(u)=state.ui.as_mut(){u.event(&window,&event);}
             match event{
-                WindowEvent::CloseRequested=>target.exit(),
+                WindowEvent::CloseRequested=>{drop(pending.take());target.exit();},
                 WindowEvent::Resized(s)=>{
                     state.resize(s.width,s.height);
                     if !state.drawable{previous_frame=None;frame_stats.reset();perf_time=Instant::now();performance_label.clear();}

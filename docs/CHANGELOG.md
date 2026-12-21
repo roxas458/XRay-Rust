@@ -8,6 +8,10 @@
 
 - Reuse bounded lifecycle snapshot buffers and merge ordered transitions; use a common bounded event FIFO for script consumers with all-or-none capacity admission and reset diagnostics. Pair presentation pose with motion metadata and reset old timing/input on successful restore. Share bounded reads, serialization and staged replacement across save, preferences and VFS paths. Author 23 additional synthetic regression tests. Save format and external dependencies unchanged; compile/test/benchmark pending. [Integration audit](integration-0990.md).
 
+### Follow-up: Engine Runtime Stabilization & Native Subsystem Validation
+
+- Replace unbounded session progress delivery with a latest-value mailbox and a separate single-result channel. Check cancellation between CPU preparation stages and stop on window exit. Release deferred Lua registry roots and clear native binder ownership on failure. Prepare validated campaign timing/zone state before scene mutation and invalidate old NPC/player presentation on restore. Add 10 synthetic regression tests (not executed). No dependency or save-format change; Windows validation remains manual. [Integration audit](integration-0990.md).
+
 ## 0.98.0 — Advanced Character Controller & Physics Architecture
 
 - Add validated generic character-controller tuning, collision-resolved horizontal velocity, fixed-step pose history, support-query reuse keyed by collision-world identity/revision, and a shared camera/body presentation pose. Character animation samples measured physics speed rather than frame-to-frame graphics displacement. Author 28 new synthetic regression tests and revise one animation test. Existing dependency versions and save payload format retained. No build, test execution or performance measurement. [Notes](controller-0980.md).

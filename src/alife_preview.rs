@@ -2,9 +2,9 @@ use xray_rust::{alife::{Simulation,distance},game::Motion,render::{Scene,Vertex,
 use std::{collections::BTreeMap,sync::Arc};
 
 pub fn attach(install:&Installation,sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>)->Result<LivePreview,String>{
-    attach_with_progress(install,sim,scene,observer,fallback,&mut |_,_|{})
+    attach_with_progress(install,sim,scene,observer,fallback,&mut |_,_|Ok(()))
 }
-pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>,progress:&mut dyn FnMut(f32,&str))->Result<LivePreview,String>{
+pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut Scene,observer:[f32;3],fallback:Option<&str>,progress:&mut dyn FnMut(f32,&str)->Result<(),String>)->Result<LivePreview,String>{
     let first_model=scene.meshes.len();
     let budget=scene.remaining_bytes().min(24*1024*1024);
     let mut authored=std::collections::BTreeSet::new();
@@ -46,7 +46,7 @@ pub fn attach_with_progress(install:&Installation,mut sim:Simulation,scene:&mut 
         let Some(path)=agent_models[index].clone() else{missing_model+=1;continue;};
         if !models.contains_key(&path){
             model_count+=1;let started=std::time::Instant::now();
-            let label=format!("NPC model {model_count}: {path}");progress(0.66+0.019*((ordinal.min(total) as f32)/total as f32),&label);
+            let label=format!("NPC model {model_count}: {path}");progress(0.66+0.019*((ordinal.min(total) as f32)/total as f32),&label)?;
             let model_budget=npc_model_budget(frame_bytes,visuals.len());
             let value=(||{
                 let mut clips=[None,None,None];let mut named=BTreeMap::new();

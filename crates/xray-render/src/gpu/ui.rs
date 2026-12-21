@@ -99,7 +99,7 @@ impl GameUi{
         let i=s.inventory.as_ref().ok_or("no inventory")?;
         let mut inventory=i.inventory.clone();inventory.restore(&data.inventory)?;
         if !i.campaign.objects.is_empty(){i.campaign.objects.validate_inventory(&inventory)?;}
-        let mut story=i.story.clone();story.restore(&data.story)?;i.campaign.validate_timers(&story,&data.campaign_timers)?;i.campaign.validate_actor_sample(data.feet)?;
+        let mut story=i.story.clone();story.restore(&data.story)?;let runtime_state=i.campaign.prepare_restore(&story,&data.campaign_timers,data.feet)?;
         let sim=&s.live.as_ref().ok_or("no A-Life")?.sim;sim.validate_nodes(&data.npc_nodes)?;sim.validate_motion_save(&data.npc_motion,&data.npc_nodes)?;sim.validate_logic_save(&data.npc_logic)?;sim.validate_game_timers(&data.npc_game_timers,&data.npc_logic)?;sim.validate_exit_save(&data.npc_exits,&data.npc_logic,&data.npc_nodes)?;s.live.as_ref().unwrap().validate_animation_save(&data.npc_animations,&data.npc_logic)?;s.live.as_ref().unwrap().validate_channels(&data.npc_channels)?;
         // Validate the target pose with target door colliders, rolling back if invalid.
         let previous=s.doors.iter().map(|d|d.open).collect::<Vec<_>>();
@@ -118,8 +118,8 @@ impl GameUi{
         }
         for d in &mut s.doors{d.open=data.doors.iter().find(|r|r.0==d.id).unwrap().1;}
         s.apply_door_visuals();
-        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.restore_timers(&i.story,&data.campaign_timers)?;i.campaign.rebase_actor(data.feet)?;i.reset_lua();i.clear_last();i.refresh(&mut s.meshes,&s.queue);
-        let live=s.live.as_mut().unwrap();live.sim.restore_nodes(&data.npc_nodes)?;live.sim.restore_logic(&data.npc_logic)?;live.sim.restore_game_timers(&data.npc_game_timers)?;live.restore_animations(&data.npc_animations)?;live.restore_graph_cycles(&data.npc_graph_cycles);live.sim.restore_exits(&data.npc_exits)?;live.sim.restore_motion(&data.npc_motion)?;live.restore_channels(&data.npc_channels);
+        let i=s.inventory.as_mut().unwrap();i.inventory=inventory;i.story=story;i.campaign.commit_restore(runtime_state);i.reset_lua();i.clear_last();i.refresh(&mut s.meshes,&s.queue);
+        let live=s.live.as_mut().unwrap();live.sim.restore_nodes(&data.npc_nodes)?;live.sim.restore_logic(&data.npc_logic)?;live.sim.restore_game_timers(&data.npc_game_timers)?;live.restore_animations(&data.npc_animations)?;live.restore_graph_cycles(&data.npc_graph_cycles);live.sim.restore_exits(&data.npc_exits)?;live.sim.restore_motion(&data.npc_motion)?;live.restore_channels(&data.npc_channels);live.invalidate_presentation(&mut s.meshes);
         if let Some(p)=s.player.as_mut(){p.world.clear_character_registry();p.world.sync_player(p.player.feet,p.player.crouched);}
         s.environment.as_mut().unwrap().restore_time(data.time)?;
         s.yaw=data.yaw.rem_euclid(std::f32::consts::TAU);s.pitch=data.pitch;s.eye=super::Vec3::from_array(s.player.as_ref().unwrap().player.eye());

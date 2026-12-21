@@ -194,6 +194,35 @@ mod tests{
         vm.binder_tick(&mut story,&campaign,&[npc],[0.;3],0.1).unwrap();
         assert!(!story.has("bad"));assert!(vm.binders.live.is_empty());assert!(vm.binders.declined.contains_key(&7));
     }
+    #[test]fn declined_binder_registry_root_is_released(){
+        let code=br#"local weak=setmetatable({}, {__mode='v'})
+            function start() end
+            function bind(o)
+                local t={net_spawn=function() return false end}
+                weak[1]=t
+                return t
+            end
+            function released() return weak[1]==nil end"#;
+        let (mut vm,_,campaign,mut story,npc)=setup(code);
+        vm.binder_tick(&mut story,&campaign,std::slice::from_ref(&npc),[0.;3],0.1).unwrap();
+        vm.lua.gc_collect().unwrap();vm.lua.gc_collect().unwrap();
+        assert!(vm.predicate("intro.released",&story,&campaign,&[npc],[0.;3]).unwrap());
+        assert!(vm.binders.live.is_empty());
+    }
+    #[test]fn failed_update_releases_all_live_binders(){
+        let code=br#"function start() end
+            function bind(o)
+                return {update=function() xray.give_info('uncommitted'); error('fixture') end,
+                        net_destroy=function() xray.give_info('unexpected_destroy') end}
+            end"#;
+        let (mut vm,_,campaign,mut story,npc)=setup(code);
+        vm.binder_tick(&mut story,&campaign,std::slice::from_ref(&npc),[0.;3],0.05).unwrap();
+        assert_eq!(vm.binders.live.len(),1);
+        assert!(vm.binder_tick(&mut story,&campaign,&[npc],[0.;3],0.1).is_err());
+        assert!(vm.failed&&vm.binders.live.is_empty());
+        assert!(!vm.has_callback("intro.bind"));
+        assert!(!story.has("uncommitted")&&!story.has("unexpected_destroy"));
+    }
     #[test]fn failing_callback_rolls_back_and_disables(){
         let code=b"function start() end; function bind(o) return {net_spawn=function(self,p) xray.give_info('bad'); error('fail') end} end";
         let (mut vm,_,campaign,mut story,npc)=setup(code);

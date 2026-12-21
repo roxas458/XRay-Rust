@@ -80,6 +80,18 @@ impl PartialOrd for DistanceOrder{fn partial_cmp(&self,o:&Self)->Option<std::cmp
 impl Ord for DistanceOrder{fn cmp(&self,o:&Self)->std::cmp::Ordering{self.0.total_cmp(&o.0)}}
 impl LivePreview{
     pub(super) fn reset_animations(&mut self){self.playbacks.clear();self.pending_channels.clear();for v in &mut self.visuals{v.elapsed=0.;v.blend.reset();}}
+    // Do not display mesh transforms or shadows from the previous simulation
+    // snapshot while the newly restored collision/animation state catches up.
+    pub(super) fn invalidate_presentation(&mut self,meshes:&mut [GpuMesh]){
+        self.upload_clock=0.;
+        for visual in &self.visuals{
+            for mesh in meshes.iter_mut().skip(visual.first).take(visual.model.rest.len()){mesh.hidden=true;mesh.actor_shadow_only=false;}
+        }
+        if let Some(player)=self.player_visual.as_mut(){
+            player.invalidate();
+            for mesh in meshes.iter_mut().skip(player.first).take(player.model.rest.len()){mesh.hidden=true;mesh.actor_shadow_only=false;}
+        }
+    }
     fn named_clip(&self,id:u32,name:&str)->Option<&Clip>{
         let key=self.agent_models.get(&id)?;
         self.visuals.iter().find(|v|&v.key==key)?.model.named.get(name).filter(|c|c.valid())
@@ -365,6 +377,15 @@ mod tests{
         assert!(!skip_far_pose(false,true,true,0.16,0.04));
     }
     #[test]fn pose_lod_preserves_rotation_and_timing(){assert!(!same_yaw(None,0.));assert!(!same_yaw(Some(0.),0.2));assert!(same_yaw(Some(0.),0.0001));assert!(same_yaw(Some(std::f32::consts::TAU-0.0001),0.0001));assert!(skip_pose_at_rate(true,true,true,0.15,0.05,5.));assert!(!skip_pose_at_rate(true,true,true,0.21,0.05,5.));}
+    #[test]fn player_visual_invalidation_discards_previous_pose_stamp(){
+        let model=Arc::new(Model{rest:vec![],clips:[None,None,None],named:Default::default(),rig:None,masks:Default::default(),metadata:Default::default()});
+        let mut visual=PlayerVisual::new(0,model);
+        visual.elapsed=5.;
+        visual.last_upload=Some(PlayerVisualStamp{feet:[1.,2.,3.],yaw:0.,visible:true,mode:0,epoch:1});
+        visual.blend.update(&Sample{key:ClipKey::Rest,frame:0.,wrap:false},0.1);
+        visual.invalidate();
+        assert_eq!(visual.elapsed,0.);assert!(visual.last_upload.is_none());assert!(visual.blend.last.is_none());
+    }
     #[test]fn crossfade_changes_clip_without_vertex_storage(){
         let mut b=Crossfade::default();
         let a=Sample{key:ClipKey::Motion(0),frame:0.,wrap:true};let c=Sample{key:ClipKey::Motion(1),frame:0.,wrap:true};
@@ -379,6 +400,7 @@ struct PlayerVisualStamp{feet:[f32;3],yaw:f32,visible:bool,mode:usize,epoch:u64}
 pub struct PlayerVisual{pub(super) first:usize,pub(super) model:Arc<Model>,elapsed:f32,last_upload:Option<PlayerVisualStamp>,blend:Crossfade}
 impl PlayerVisual{
     pub fn new(first:usize,model:Arc<Model>)->Self{Self{first,model,elapsed:0.,last_upload:None,blend:Default::default()}}
+    fn invalidate(&mut self){self.elapsed=0.;self.last_upload=None;self.blend.reset();}
     pub(super) fn update(&mut self,dt:f32,feet:[f32;3],motion:xray_physics::MotionSample,yaw:f32,visible:bool,meshes:&mut [GpuMesh],queue:&wgpu::Queue,device:&wgpu::Device,skinning:Option<&super::skinning::Skinning>){
         if !yaw.is_finite()||feet.iter().any(|v|!v.is_finite()){return;}
         let dt=if dt.is_finite(){dt.clamp(0.,0.1)}else{0.};

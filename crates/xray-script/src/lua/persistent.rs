@@ -282,6 +282,14 @@ impl SessionVm{
         lua.load("function has_alife_info(k) return xray.has_info(k) end; function dont_has_alife_info(k) return not xray.has_info(k) end; function give_info_portion(k) xray.give_info(k) end; function disable_info_portion(k) xray.disable_info(k) end").exec().map_err(err)?;
         Ok(Self{lua,context,steps,modules:Default::default(),failed:false,binders:Default::default(),inventory_counts,inventory_owners,inventory_status})
     }
+    // Release native registry roots immediately on a callback error. Do not
+    // invoke any further user code while tearing down a failed VM.
+    fn disable(&mut self){
+        self.failed=true;
+        self.binders=Default::default();
+        {let mut c=self.context.borrow_mut();c.writable=false;c.binding_target=None;c.pending_binder=None;}
+        self.lua.expire_registry_values();
+    }
     fn prepare(&self,story:&Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],writable:bool)->Result<(),String>{
         if self.failed{return Err("Lua session disabled after callback failure".into());}
         if feet.iter().any(|v|!v.is_finite()){return Err("invalid actor position".into());}
@@ -306,7 +314,7 @@ impl SessionVm{
             }
             Ok(())
         })();
-        if result.is_err(){self.failed=true;}
+        if result.is_err(){self.disable();}
         result
     }
     /// Call an explicitly named initializer once per saved campaign. Failed
@@ -320,14 +328,14 @@ impl SessionVm{
             let mut next=self.context.borrow().story.clone();next.set_info(&marker,true)?;*story=next;Ok(())
         })();
         self.context.borrow_mut().writable=false;
-        if result.is_err(){self.failed=true;}result
+        if result.is_err(){self.disable();}result
     }
     pub fn update(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],dt:f32)->Result<(),String>{
         if !dt.is_finite()||dt<=0.||dt>0.5{return Err("invalid Lua update delta".into());}
         self.prepare(story,campaign,npcs,feet,true)?;
         let result=self.function(path).and_then(|f|f.call::<_,()>(dt).map_err(err));
         self.context.borrow_mut().writable=false;
-        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
+        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.disable();}result
     }
     /// Explicit event adapter, not an original NPC binder. Uses the latest
     /// native context and commits only successful callbacks.
@@ -336,7 +344,7 @@ impl SessionVm{
         self.prepare(story,campaign,npcs,feet,true)?;
         let result=self.function(path).and_then(|f|f.call::<_,()>((id,event)).map_err(err));
         self.context.borrow_mut().writable=false;
-        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
+        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.disable();}result
     }
     /// Explicit authored NPC factories. The original C++ class/packet
     /// bindings are not emulated; unsupported callbacks disable this VM.
@@ -359,7 +367,7 @@ impl SessionVm{
         let mut binders=std::mem::take(&mut self.binders);
         let result=binders.tick(self,story,campaign,npcs,feet,dt.min(0.25));
         self.binders=binders;
-        if result.is_err(){self.failed=true;}
+        if result.is_err(){self.disable();}else{self.lua.expire_registry_values();}
         result
     }
     pub fn has_callback(&self,path:&str)->bool{!self.failed&&self.function(path).is_ok()}
@@ -371,7 +379,7 @@ impl SessionVm{
             let n=self.lua.create_userdata(GameObject{key:ObjectKey::Npc(speaker),context:self.context.clone()}).map_err(err)?;
             match self.function(path)?.call::<_,Value>((a,n)).map_err(err)?{Value::Boolean(v)=>Ok(v),_=>Err("dialogue predicate must return boolean".into())}
         })();
-        if result.is_err(){self.failed=true;}result
+        if result.is_err(){self.disable();}result
     }
     pub fn dialogue_action(&mut self,path:&str,story:&mut Story,campaign:&Runtime,npcs:&[Npc],feet:[f32;3],speaker:u32)->Result<(),String>{
         if !npcs.iter().any(|n|n.id==speaker&&n.online){return Err("dialogue speaker unavailable".into());}
@@ -382,7 +390,7 @@ impl SessionVm{
             self.function(path)?.call::<_,()>((a,n)).map_err(err)
         })();
         self.context.borrow_mut().writable=false;
-        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.failed=true;}result
+        if result.is_ok(){*story=self.context.borrow().story.clone();}else{self.disable();}result
     }
     /// Explicit Rust adapter contract for a selected status functor:
     /// task ID in, nil/active/complete/fail out. Not the complete retail
@@ -401,7 +409,7 @@ impl SessionVm{
                 _=>Err("status functor must return nil or a supported status string".into()),
             }
         })();
-        if result.is_err(){self.failed=true;}
+        if result.is_err(){self.disable();}
         result
     }
     /// Predicate bridge for supported no-argument functions. Native story
@@ -411,7 +419,7 @@ impl SessionVm{
         let result=(||->Result<bool,String>{match self.function(path)?.call::<_,Value>(()).map_err(err)?{
             Value::Boolean(v)=>Ok(v),_=>Err("predicate must return boolean".into())
         }})();
-        if result.is_err(){self.failed=true;}result
+        if result.is_err(){self.disable();}result
     }
 }
 

@@ -97,6 +97,9 @@ pub struct StoryObject{pub spawn_id:u16,pub name:String,pub section:String}
 #[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimerSave{pub elapsed:f32,pub states:Vec<(String,String,f32)>}
+/// A validated restore plan for the runtime that prepared it. Use before
+/// any native scene mutation, and commit without further validation.
+pub struct PreparedRuntimeState{elapsed:f32,ages:BTreeMap<String,(String,f32)>,inside:BTreeSet<String>}
 #[derive(Clone,Debug)]
 pub struct Difficulty{pub name:String,pub factors:BTreeMap<String,f32>}
 #[derive(Clone,Debug)]
@@ -181,6 +184,14 @@ impl Runtime{
                 !story.has(&marker(id,state)){return Err("invalid saved campaign timer".into());}
         }
         Ok(())
+    }
+    pub fn prepare_restore(&self,story:&Story,save:&TimerSave,point:[f32;3])->Result<PreparedRuntimeState,String>{
+        self.validate_timers(story,save)?;
+        let inside=self.membership(point)?;
+        Ok(PreparedRuntimeState{elapsed:save.elapsed,ages:save.states.iter().map(|(id,state,age)|(id.clone(),(state.clone(),*age))).collect(),inside})
+    }
+    pub fn commit_restore(&mut self,prepared:PreparedRuntimeState){
+        self.elapsed=prepared.elapsed;self.ages=prepared.ages;self.inside=Some(prepared.inside);
     }
     pub fn restore_timers(&mut self,story:&Story,save:&TimerSave)->Result<(),String>{
         self.validate_timers(story,save)?;
@@ -346,6 +357,22 @@ mod campaign_event_tests{
     #[test]fn invalid_actor_sample_does_not_change_zone_state(){
         let mut r=Runtime::default();r.zones.insert("test".into(),zone());r.rebase_actor([2.,0.,0.]).unwrap();
         assert!(r.validate_actor_sample([f32::NAN,0.,0.]).is_err());assert_eq!(r.zone_status("test"),Some(true));
+    }
+    #[test]fn prepared_restore_rejects_bad_time_or_position_without_mutation(){
+        let mut r=Runtime::default();r.zones.insert("test".into(),zone());r.rebase_actor([2.,0.,0.]).unwrap();
+        let s=Story::default();let saved=TimerSave{elapsed:0.1,states:vec![]};
+        assert!(r.prepare_restore(&s,&saved,[0.,f32::NAN,0.]).is_err());
+        assert!(r.prepare_restore(&s,&TimerSave{elapsed:0.25,states:vec![]},[0.;3]).is_err());
+        assert_eq!(r.zone_status("test"),Some(true));assert_eq!(r.timer_snapshot(&s).elapsed,0.);
+    }
+    #[test]fn prepared_restore_rebases_without_synthetic_zone_events(){
+        let mut r=Runtime::default();r.zones.insert("test".into(),zone());r.rebase_actor([0.;3]).unwrap();
+        let mut s=Story::default();let saved=TimerSave{elapsed:0.125,states:vec![]};
+        let plan=r.prepare_restore(&s,&saved,[2.,0.,0.]).unwrap();
+        assert_eq!(r.zone_status("test"),Some(false));
+        r.commit_restore(plan);
+        assert_eq!(r.zone_status("test"),Some(true));assert_eq!(r.timer_snapshot(&s).elapsed,0.125);
+        r.sample_actor(&mut s,[2.,0.,0.]).unwrap();assert!(s.drain().is_empty());
     }
     #[test]fn zone_edges_and_rebase(){
         let mut r=Runtime::default();r.zones.insert("test".into(),zone());let mut s=Story::default();

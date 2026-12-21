@@ -393,7 +393,7 @@ fn run() -> Result<(), String> {
             if let Some((cycle,hour,save,background,dialog))=session_args{
                 return session_preview::launch(std::path::PathBuf::from(root),install,level.to_owned(),quality,cycle,hour,save,background,dialog);
             }
-            let (mut scene,session)=prepare_scene(&install,level,quality,physics,false,&mut |_,_|{})?;
+            let (mut scene,session)=prepare_scene(&install,level,quality,physics,false,&mut |_,_|Ok(()))?;
             if let Some(mut session)=session{
                 if let Some((cycle,hour,clips))=env_args{
                     let view=environment_preview::attach(&install,level,&cycle,hour,clips)?;
@@ -452,10 +452,10 @@ fn main() -> ExitCode {
 }
 
 #[cfg(all(feature="viewer",feature="native-xrf"))]
-fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,quality:xray_rust::render::world::Quality,physics:bool,authored:bool,report:&mut dyn FnMut(f32,&str))->Result<(xray_rust::render::Scene,Option<xray_rust::physics::Session>),String>{
+fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,quality:xray_rust::render::world::Quality,physics:bool,authored:bool,report:&mut dyn FnMut(f32,&str)->Result<(),String>)->Result<(xray_rust::render::Scene,Option<xray_rust::physics::Session>),String>{
     use xray_rust::{render::{world::{Part,batch_quality_sized,light_channel,pack_baked_light,terrain_with_scale,terrain_atlas,terrain_placeholder,shrink},Vertex,Texture,DrawMode},upstream::native::{decode_texture,MAX_RESOURCE}};
     use std::collections::BTreeMap;
-            report(0.08,"collision");
+            report(0.08,"collision")?;
     let session=if physics{
                 let data=install.load_collision(level)?;
                 let mut collision=xray_rust::physics::CollisionWorld::new_with_materials(data.vertices,data.faces,data.sectors,data.materials)?;
@@ -475,7 +475,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 println!("XRAY_PHYSICS: static triangles={}; spawn={:?}",session.world.triangles,session.player.feet);
                 Some(session)
             }else{None};
-            report(0.22,"world geometry");
+            report(0.22,"world geometry")?;
             let world=if physics{install.load_world_for_session(level)?}else{install.load_world(level)?};
             println!("World {level}: {:?}",world.stats);
             let read=|path:&str|->Result<Texture,String>{
@@ -492,7 +492,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             let impostor_children=world.impostors.iter().flat_map(|g|g.children.iter().map(move |&id|(id,g.id))).collect::<BTreeMap<_,_>>();
             let mesh_count=world.meshes.len().max(1);
             for (ordinal,entry) in world.meshes.into_iter().enumerate(){
-                if ordinal%2048==0{let label=format!("world mesh {ordinal}/{mesh_count}");report(0.22+0.17*(ordinal as f32/mesh_count as f32),&label);}
+                if ordinal%2048==0{let label=format!("world mesh {ordinal}/{mesh_count}");report(0.22+0.17*(ordinal as f32/mesh_count as f32),&label)?;}
                 let s=&world.surfaces[entry.surface];
                 let light=if let Some(path)=&s.lightmap {
                     if !lightmaps.contains_key(path){
@@ -519,14 +519,17 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
             println!("Lightmaps loaded: {}",lightmaps.values().filter(|t|t.is_some()).count());
             for (id,(min,max)) in terrain_uv{println!("XRAY_TERRAIN_UV: surface={id}; min={min:?}; max={max:?}");}
             drop(lightmaps);
-            report(0.40,"materials and lightmaps");
+            report(0.40,"materials and lightmaps")?;
             let mut terrain_baked=0usize;
             let mut terrain_fallback=0usize;
             let mut terrain_gpu=BTreeMap::<String,(Texture,Texture,f32)>::new();let mut terrain_bytes=0usize;
             let terrain_budget=match quality{xray_rust::render::world::Quality::Low=>9,xray_rust::render::world::Quality::Medium=>15,xray_rust::render::world::Quality::High=>24}*1024*1024;
             let mut material_count=0usize;
-            let (mut scene,missing)=batch_quality_sized(parts,quality,|key,cap|{
-                material_count+=1;if material_count%64==0{let label=format!("material batch {material_count}");report(0.40+0.06*(material_count as f32/(material_count+64) as f32),&label);}
+            // Texture resolution failures may be recoverable inside batching; cancellation is not.
+            let mut cancelled:Option<String>=None;
+            let batch=batch_quality_sized(parts,quality,|key,cap|{
+                if let Some(error)=&cancelled{return Err(error.clone());}
+                material_count+=1;if material_count%64==0{let label=format!("material batch {material_count}");if let Err(error)=report(0.40+0.06*(material_count as f32/(material_count+64) as f32),&label){cancelled=Some(error.clone());return Err(error);}}
                 let id=key.strip_prefix("terrain:").or_else(||key.strip_prefix("foliage:")).unwrap_or(key).parse::<usize>().map_err(|e|e.to_string())?;
                 let s=world.surfaces.get(id).ok_or("invalid surface")?;
                 let base=s.base.as_deref().and_then(|p|if s.terrain{read(p).ok()}else{sized(p,cap).ok()});
@@ -552,7 +555,10 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
                 if s.name.is_empty(){return Ok(Texture::white());}
                 base.ok_or_else(||format!("unresolved material {} (path {:?})",s.name,s.base))
-            })?;
+            });
+            if let Some(error)=cancelled{return Err(error);}
+            let (mut scene,missing)=batch?;
+            report(0.46,"finalizing geometry")?;
             let mut impostor_bytes=0usize;
             for g in world.impostors{
                 if scene.meshes.len()>=4096{break;}
@@ -607,6 +613,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_MATERIAL_FLAGS: clamped={}; shadowless={}; emissive={}",scene.surface_properties.values().filter(|s|s.clamped).count(),scene.surface_properties.values().filter(|s|s.shadowless).count(),scene.surface_properties.values().filter(|s|s.emission!=0).count());
+            report(0.47,"normal maps")?;
             // Optional linear normal maps: bounded by both quality and remaining scene budget.
             let normal_cap=quality.normal_budget().min(scene.remaining_bytes());
             let mut used=0usize;let mut pairs=BTreeMap::<(String,String),Option<std::sync::Arc<Texture>>>::new();
@@ -626,6 +633,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_BUMP: surfaces={}; unique_pairs={}; bytes={used}; budget={normal_cap}",scene.normal_maps.len(),pairs.values().filter(|p|p.is_some()).count());
+            report(0.48,"height maps")?;
             let height_cap=scene.remaining_bytes().min(2*1024*1024);
             let mut height_used=0usize;let mut height_cache=BTreeMap::<String,Option<std::sync::Arc<Texture>>>::new();
             if std::env::var("XRAY_PARALLAX").as_deref()==Ok("1"){
@@ -642,6 +650,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_PARALLAX: surfaces={}; bytes={height_used}; budget={height_cap}",scene.height_maps.keys().filter(|k|!k.starts_with("terrain:")).count());
+            report(0.49,"detail maps")?;
             let detail_cap=scene.remaining_bytes().min(match quality{ xray_rust::render::world::Quality::Low=>4,xray_rust::render::world::Quality::Medium=>8,xray_rust::render::world::Quality::High=>12}*1024*1024);
             let mut detail_used=0usize;let mut detail_cache=BTreeMap::<String,Option<std::sync::Arc<Texture>>>::new();
             if std::env::var("XRAY_DISABLE_DETAIL").as_deref()!=Ok("1"){
@@ -657,6 +666,7 @@ fn prepare_scene(install:&xray_rust::upstream::native::Installation,level:&str,q
                 }
             }
             println!("XRAY_DETAIL_MAPS: surfaces={}; bytes={detail_used}; budget={detail_cap}",scene.detail_maps.keys().filter(|k|!k.starts_with("terrain:")).count());
+            report(0.50,"finalizing materials")?;
             // Extra scene headroom only, after existing material allocations.
             let bump_budget=scene.remaining_bytes().saturating_sub(24*1024*1024).min(8*1024*1024);
             let mut terrain_bump_bytes=0usize;let mut terrain_bump_layers=0usize;let mut terrain_bump_count=0usize;

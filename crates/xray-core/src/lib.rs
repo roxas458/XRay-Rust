@@ -7,3 +7,5 @@ pub mod cache;
 
 pub mod event_queue;
 pub mod bounded_io;
+
+pub mod background;
